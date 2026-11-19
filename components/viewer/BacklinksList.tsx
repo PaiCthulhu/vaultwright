@@ -53,7 +53,7 @@ export function BacklinksList({ slug, currentPath, graphData, headless }: Backli
             <button
               onClick={() => router.push(`/vault/${slug}/${node.id.split('/').map(encodeURIComponent).join('/')}`)}
               className="text-[0.83rem] text-left w-full hover:underline"
-              style={{ color: 'rgb(165,168,255)' }}
+              style={{ color: 'var(--link)' }}
             >
               {node.label}
             </button>

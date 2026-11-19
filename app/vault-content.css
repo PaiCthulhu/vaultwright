@@ -82,7 +82,7 @@
   line-height: 1;
 }
 
-.vault-prop-val a { color: rgb(165, 168, 255); text-decoration: none; }
+.vault-prop-val a { color: var(--link); text-decoration: none; }
 .vault-prop-val a:hover { text-decoration: underline; }
 
 .vault-prop-checkbox { margin: 0; vertical-align: middle; }
@@ -125,7 +125,7 @@
   color: var(--vault-chip-text);
   background: var(--vault-chip-gray);
 }
-/* Wikilink dentro do chip: herda a cor do texto do chip, não o lilás fixo do valor,
+/* Wikilink dentro do chip: herda a cor do texto do chip, não a --link do valor,
    com um sublinhado discreto para continuar parecendo link. */
 .vault-prop-val .vault-prop-chip a {
   color: inherit;
@@ -704,7 +704,7 @@ details.vault-callout:not([open]) .vault-callout-fold {
 
 .canvas-text a,
 .canvas-card a {
-  color: rgb(165, 168, 255);
+  color: var(--link);
   text-decoration: none;
 }
 

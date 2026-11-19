@@ -10,6 +10,10 @@
   --text-muted: #6b7280;
   --accent: rgb(99, 102, 241);
   --accent-bg: rgba(99, 102, 241, 0.1);
+  /* Cor dos links do conteúdo (corpo, propriedades, tabela Dataview, canvas, backlinks). No claro é um
+     índigo mais escuro que o lilás do escuro, que aqui dava 2:1: este dá 5,4:1 no
+     --bg-secondary, 5,7:1 no --bg e 3,1:1 contra o --text, porque o link só se sublinha no hover. */
+  --link: rgb(84, 80, 232);
 }
 
 .dark {
@@ -21,6 +25,7 @@
   --text-muted: rgba(255, 255, 255, 0.45);
   --accent: rgb(99, 102, 241);
   --accent-bg: rgba(99, 102, 241, 0.15);
+  --link: rgb(165, 168, 255);
 }
 
 /* Obsidian's variable names, so vault CSS written for the app (a DataviewJS
@@ -376,7 +381,7 @@ body.vault-resizing * {
 .vault-article code { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 3px; padding: 0.15em 0.4em; font-size: 0.88em; }
 .vault-article pre  { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 6px; padding: 1rem; overflow-x: auto; margin: 1rem 0; }
 .vault-article pre code { background: none; border: none; padding: 0; }
-.vault-article a { color: rgb(165, 168, 255); text-decoration: none; }
+.vault-article a { color: var(--link); text-decoration: none; }
 .vault-article a:hover { text-decoration: underline; }
 .vault-article hr { border: none; border-top: 1px solid var(--border); margin: 2rem 0; }
 .vault-article table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
@@ -694,7 +699,7 @@ body.vault-resizing * {
 
 .dv-table tr:hover td { background: var(--bg-secondary); }
 
-.dv-table a { color: rgb(165,168,255); text-decoration: none; }
+.dv-table a { color: var(--link); text-decoration: none; }
 .dv-table a:hover { text-decoration: underline; }
 
 .dv-list {
