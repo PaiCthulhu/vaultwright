@@ -4,132 +4,346 @@ import vm from 'vm'
 import type { PageMeta } from '../types'
 
 // ─── DQL ─────────────────────────────────────────────────────────────────────
+//
+// Um subconjunto do DQL do Dataview. O resultado usa o MESMO placeholder de dv.table e
+// dv.list, que o DataviewTable e o DataviewList hidratam: na tabela, uma lista de linhas,
+// cada linha um array de células HTML na ordem das colunas; na lista, uma lista de itens
+// HTML. Consulta com alguma cláusula fora do subconjunto vira um aviso: um resultado que
+// ignorasse o que não entendeu (o filtro, por exemplo) mostraria o que o Obsidian não mostra.
+
+// Rótulo da coluna da nota (o `tableIdColumnName` padrão do Dataview).
+const DQL_ID_COLUMN = 'File'
 
 interface ParsedDQLCol {
   field: string
   label: string
 }
 
+interface WherePredicate {
+  negated: boolean
+  field: string
+  value: string
+  op: 'AND' | 'OR'
+}
+
 interface ParsedDQL {
   type: 'TABLE' | 'LIST' | 'TASK' | 'UNKNOWN'
+  withoutId: boolean
+  // TABLE: as colunas; LIST: a expressão, quando há.
   columns: ParsedDQLCol[]
+  // Pasta (ou nota) do FROM, sem a barra final; null sem FROM.
   from: string | null
-  where: string | null
+  where: WherePredicate[] | null
   sort: { field: string; direction: 'ASC' | 'DESC' } | null
   limit: number | null
+  // O texto de cada parte que o viewer não sabe avaliar.
+  unsupported: string[]
+}
+
+// Caminho de campo: `Patamar`, `file.name`, `data-de-início`.
+const FIELD_PATH = /^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*$/u
+const WORD_BEFORE = '(?<![\\p{L}\\p{N}_.-])'
+const WORD_AFTER = '(?![\\p{L}\\p{N}_.-])'
+const CLAUSE_RX = new RegExp(`${WORD_BEFORE}(FROM|WHERE|SORT|LIMIT|GROUP\\s+BY|FLATTEN)${WORD_AFTER}`, 'iyu')
+const BOOL_RX = new RegExp(`${WORD_BEFORE}(AND|OR)${WORD_AFTER}`, 'iyu')
+const COMMA_RX = /,/y
+const CONTAINS_RX = /^(!?)\s*contains\s*\(\s*([\p{L}\p{N}_.-]+)\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)$/iu
+const COLUMN_AS_RX = /^([\s\S]+?)\s+AS\s+(?:"([^"]*)"|([^\s"]+))$/iu
+// As cláusulas aceitas, na ordem em que o viewer as aplica. O Dataview roda os comandos na
+// ordem escrita (um LIMIT antes do SORT corta antes de ordenar), então outra ordem é aviso.
+const CLAUSE_RANK = new Map([['FROM', 0], ['WHERE', 1], ['SORT', 2], ['LIMIT', 3]])
+// Os campos de `file` que o viewer sabe dar (fora `frontmatter`, que pede um subcampo).
+const DQL_FILE_FIELDS = new Set(['name', 'path', 'folder', 'ext', 'link', 'tags', 'etags'])
+
+// Um campo que o viewer sabe resolver: um caminho de nomes, sem `this` (a nota atual, que o
+// DQL daqui não conhece), sem literal (`5`, `true`) e, dentro de `file`, só o que ele tem.
+// Um `file.mtime` daria uma coluna vazia e um SORT que não ordena.
+function isDqlField(field: string): boolean {
+  if (!FIELD_PATH.test(field)) return false
+  const segs = field.split('.')
+  const head = canonicalKey(segs[0])
+  if (/^\d/.test(head) || ['this', 'true', 'false', 'null'].includes(head)) return false
+  if (head !== 'file') return true
+  const sub = segs.length > 1 ? canonicalKey(segs[1]) : ''
+  if (sub === 'frontmatter') return segs.length > 2
+  return segs.length === 2 && DQL_FILE_FIELDS.has(sub)
+}
+
+// Corta `text` onde `rx` (com a flag `y`) casa fora de aspas e de parênteses. Devolve os
+// pedaços entre os cortes e o texto de cada corte.
+function splitTopLevel(text: string, rx: RegExp): { parts: string[]; seps: string[] } {
+  const parts: string[] = []
+  const seps: string[] = []
+  let quote = false
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quote) {
+      if (c === '\\') i++
+      else if (c === '"') quote = false
+      continue
+    }
+    if (c === '"') { quote = true; continue }
+    if (c === '(') { depth++; continue }
+    if (c === ')') { depth = Math.max(0, depth - 1); continue }
+    if (depth > 0) continue
+    rx.lastIndex = i
+    const m = rx.exec(text)
+    if (!m) continue
+    parts.push(text.slice(start, i))
+    seps.push(m[0])
+    start = i + m[0].length
+    i = start - 1
+  }
+  parts.push(text.slice(start))
+  return { parts, seps }
+}
+
+function oneLine(s: string): string {
+  return s.replace(/\s+/g, ' ').trim()
+}
+
+// `!contains(campo, "texto")` ligados por AND/OR, e nada mais; null se sobrar outra coisa.
+function parseWhere(clause: string): WherePredicate[] | null {
+  const { parts, seps } = splitTopLevel(clause, BOOL_RX)
+  const predicates: WherePredicate[] = []
+  for (let i = 0; i < parts.length; i++) {
+    const m = CONTAINS_RX.exec(parts[i].trim())
+    if (!m || !isDqlField(m[2])) return null
+    const op = i > 0 && seps[i - 1].toUpperCase() === 'OR' ? 'OR' : 'AND'
+    predicates.push({ negated: m[1] === '!', field: m[2], value: m[3].replace(/\\(.)/g, '$1'), op })
+  }
+  return predicates
+}
+
+function parseColumn(expr: string): ParsedDQLCol & { as: boolean } {
+  const m = COLUMN_AS_RX.exec(expr)
+  if (m) return { field: m[1].trim(), label: m[2] ?? m[3], as: true }
+  return { field: expr, label: expr, as: false }
+}
+
+// Aplica uma cláusula aceita; false quando o corpo dela está fora do subconjunto.
+function applyClause(parsed: ParsedDQL, keyword: string, body: string): boolean {
+  if (keyword === 'FROM') {
+    const m = /^"([^"]*)"$/.exec(body)
+    if (!m) return false
+    parsed.from = m[1].replace(/\.md$/i, '').replace(/\/+$/, '')
+    return true
+  }
+  if (keyword === 'WHERE') {
+    parsed.where = parseWhere(body)
+    return parsed.where !== null
+  }
+  if (keyword === 'SORT') {
+    const m = /^([\p{L}\p{N}_.-]+)(?:\s+(ASC|DESC|ASCENDING|DESCENDING))?$/iu.exec(body)
+    if (!m || !isDqlField(m[1])) return false
+    parsed.sort = { field: m[1], direction: m[2]?.toUpperCase().startsWith('DESC') ? 'DESC' : 'ASC' }
+    return true
+  }
+  if (keyword === 'LIMIT' && /^\d+$/.test(body)) {
+    parsed.limit = parseInt(body, 10)
+    return true
+  }
+  return false
 }
 
 function parseDQL(query: string): ParsedDQL {
-  const typeMatch = /^\s*(TABLE|LIST|TASK)\b/i.exec(query)
-  const type = (typeMatch?.[1]?.toUpperCase() ?? 'UNKNOWN') as ParsedDQL['type']
+  const parsed: ParsedDQL = {
+    type: 'UNKNOWN', withoutId: false, columns: [], from: null, where: null, sort: null, limit: null, unsupported: [],
+  }
+  const { parts, seps } = splitTopLevel(query, CLAUSE_RX)
+  const typeMatch = /^\s*(TABLE|LIST|TASK)(?![\p{L}\p{N}_])/iu.exec(parts[0])
+  if (!typeMatch) {
+    parsed.unsupported.push(oneLine(query))
+    return parsed
+  }
+  parsed.type = typeMatch[1].toUpperCase() as ParsedDQL['type']
+  if (parsed.type === 'TASK') return parsed
 
-  const fromMatch = /\bFROM\s+"([^"]+)"/i.exec(query)
-  const from = fromMatch?.[1] ?? null
-
-  const whereMatch = /\bWHERE\s+([\s\S]+?)(?:\bSORT\b|\bLIMIT\b|$)/i.exec(query)
-  const where = whereMatch?.[1]?.trim() ?? null
-
-  const sortMatch = /\bSORT\s+(\S+)\s+(ASC|DESC)/i.exec(query)
-  const sort = sortMatch
-    ? { field: sortMatch[1], direction: sortMatch[2].toUpperCase() as 'ASC' | 'DESC' }
-    : null
-
-  const limitMatch = /\bLIMIT\s+(\d+)/i.exec(query)
-  const limit = limitMatch ? parseInt(limitMatch[1], 10) : null
-
-  // Parse TABLE columns: between TABLE and FROM
-  let columns: ParsedDQLCol[] = []
-  if (type === 'TABLE') {
-    const colsRaw = query.replace(/^\s*TABLE\b/i, '').split(/\bFROM\b/i)[0].trim()
-    if (colsRaw) {
-      columns = colsRaw.split(',').map(c => {
-        const asMatch = /(.+?)\s+AS\s+"([^"]+)"/i.exec(c.trim())
-        if (asMatch) return { field: asMatch[1].trim(), label: asMatch[2] }
-        const field = c.trim()
-        return { field, label: field }
-      })
-    }
+  let head = parts[0].slice(typeMatch[0].length)
+  const withoutId = /^\s*WITHOUT\s+ID(?![\p{L}\p{N}_])/iu.exec(head)
+  if (withoutId) {
+    parsed.withoutId = true
+    head = head.slice(withoutId[0].length)
+  }
+  const exprs = splitTopLevel(head, COMMA_RX).parts.map(s => s.trim()).filter(Boolean)
+  if (parsed.type === 'LIST' && exprs.length > 1) parsed.unsupported.push(oneLine(head))
+  // Uma tabela sem nenhuma coluna não tem o que mostrar.
+  if (parsed.type === 'TABLE' && parsed.withoutId && exprs.length === 0) parsed.unsupported.push(oneLine(parts[0]))
+  for (const expr of exprs) {
+    const { as, ...col } = parseColumn(expr)
+    // O LIST do Dataview não aceita AS.
+    if (isDqlField(col.field) && !(as && parsed.type === 'LIST')) parsed.columns.push(col)
+    else parsed.unsupported.push(oneLine(expr))
   }
 
-  return { type, columns, from, where, sort, limit }
+  let lastRank = -1
+  for (let i = 0; i < seps.length; i++) {
+    const keyword = oneLine(seps[i]).toUpperCase()
+    const body = parts[i + 1].trim()
+    const rank = CLAUSE_RANK.get(keyword)
+    if (rank !== undefined && rank > lastRank && applyClause(parsed, keyword, body)) {
+      lastRank = rank
+      continue
+    }
+    parsed.unsupported.push(oneLine(`${seps[i]} ${body}`))
+  }
+  return parsed
 }
 
-function evaluateWhere(page: PageMeta, clause: string): boolean {
-  // Extract individual contains() predicates, ignoring AND/OR within quoted strings
-  const predicateRx = /(!?)contains\s*\(\s*([^,]+?)\s*,\s*"([^"]+)"\s*\)/gi
-  const predicates: Array<{ negated: boolean; field: string; value: string; op: 'AND' | 'OR' }> = []
+// O Dataview acha um campo sem diferenciar maiúsculas e com espaço no lugar de `-`.
+function canonicalKey(k: string): string {
+  return k.trim().toLowerCase().replace(/\s+/g, '-')
+}
 
-  // Find all predicates and the operators between them
-  let lastIdx = 0
-  let m: RegExpExecArray | null
-  predicateRx.lastIndex = 0
-  while ((m = predicateRx.exec(clause)) !== null) {
-    // Look for AND/OR between lastIdx and this match's start
-    const between = clause.slice(lastIdx, m.index).trim().toUpperCase()
-    const op: 'AND' | 'OR' = between.includes('OR') ? 'OR' : 'AND'
-    predicates.push({ negated: m[1] === '!', field: m[2].trim(), value: m[3], op })
-    lastIdx = m.index + m[0].length
+function lookupKey(obj: Record<string, unknown>, key: string): unknown {
+  if (Object.hasOwn(obj, key)) return obj[key]
+  const want = canonicalKey(key)
+  for (const k of Object.keys(obj)) if (canonicalKey(k) === want) return obj[k]
+  return undefined
+}
+
+// Valor de `file.name`, `Patamar`… sobre o mesmo objeto que o DataviewJS recebe (pageToProxy).
+function resolveField(row: Record<string, unknown>, field: string): unknown {
+  let cur: unknown = row
+  for (const seg of field.split('.')) {
+    if (cur === null || typeof cur !== 'object' || Array.isArray(cur)) return undefined
+    cur = lookupKey(cur as Record<string, unknown>, seg)
   }
+  return cur
+}
 
-  if (predicates.length === 0) return true
-
+function evaluateWhere(row: Record<string, unknown>, predicates: WherePredicate[]): boolean {
   let result = false
-  let initialized = false
-  for (const pred of predicates) {
-    const raw = page.allFields[pred.field] ?? page.frontmatter[pred.field] ?? page.tags
+  predicates.forEach((pred, i) => {
+    const raw = resolveField(row, pred.field)
     const arr = Array.isArray(raw) ? raw.map(String) : [String(raw ?? '')]
     const found = arr.some(v => v.toLowerCase().includes(pred.value.toLowerCase()))
     const match = pred.negated ? !found : found
-
-    if (!initialized) {
-      result = match
-      initialized = true
-    } else {
-      result = pred.op === 'OR' ? result || match : result && match
-    }
-  }
+    if (i === 0) result = match
+    else result = pred.op === 'OR' ? result || match : result && match
+  })
   return result
 }
 
-function filterPages(pages: PageMeta[], parsed: ParsedDQL): PageMeta[] {
-  let result = [...pages]
-  if (parsed.from) {
-    result = result.filter(p => p.path.startsWith(parsed.from!))
+const pad2 = (n: number) => String(n).padStart(2, '0')
+
+// Data como o bloco Propriedades a mostra (dd/MM/yyyy, com HH:mm quando há hora), nas horas
+// UTC em que o js-yaml lê a data do frontmatter. `String(date)` daria o fuso da máquina.
+function dqlDate(d: Date): string {
+  if (Number.isNaN(d.getTime())) return ''
+  const day = `${pad2(d.getUTCDate())}/${pad2(d.getUTCMonth() + 1)}/${String(d.getUTCFullYear()).padStart(4, '0')}`
+  const hasTime = d.getUTCHours() + d.getUTCMinutes() + d.getUTCSeconds() + d.getUTCMilliseconds() > 0
+  return hasTime ? `${day} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}` : day
+}
+
+function dqlCellValue(v: unknown): unknown {
+  if (v instanceof Date) return dqlDate(v)
+  if (Array.isArray(v)) return v.map(dqlCellValue)
+  return v
+}
+
+// Ordem total: números, depois datas, depois o resto como texto (pt-BR). Comparar número com
+// texto pelo valor de um e pelo texto do outro não seria transitivo.
+function sortKey(v: unknown): [number, number | string] {
+  if (typeof v === 'number' && !Number.isNaN(v)) return [0, v]
+  if (v instanceof Date && !Number.isNaN(v.getTime())) return [1, v.getTime()]
+  return [2, renderCell(dqlCellValue(v))]
+}
+
+function compareValues(a: unknown, b: unknown): number {
+  const [ra, ka] = sortKey(a)
+  const [rb, kb] = sortKey(b)
+  if (ra !== rb) return ra - rb
+  return typeof ka === 'number' ? ka - (kb as number) : ka.localeCompare(kb as string, 'pt-BR')
+}
+
+function inFolder(page: PageMeta, from: string): boolean {
+  return from === '' || page.path === from || page.path.startsWith(`${from}/`)
+}
+
+// A linha que o DQL avalia: o objeto do DataviewJS com o `file` do Dataview por cima (o nome
+// do arquivo, o caminho com extensão, as tags com `#` e as tags-pai) e por último, para uma
+// chave `file` no frontmatter não apagar a coluna File.
+function dqlRow(p: PageMeta, vaultSlug: string): Record<string, unknown> {
+  const etags = p.tags.map(t => t.trim().replace(/^#/, '')).filter(Boolean)
+  const tags = new Set<string>()
+  for (const t of etags) {
+    const parts = t.split('/')
+    for (let i = 1; i <= parts.length; i++) tags.add(`#${parts.slice(0, i).join('/')}`)
   }
-  if (parsed.where) {
-    result = result.filter(p => evaluateWhere(p, parsed.where!))
+  return {
+    ...pageToProxy(p, vaultSlug),
+    file: {
+      ...proxyFile(p, vaultSlug),
+      name: p.path.slice(p.path.lastIndexOf('/') + 1),
+      path: `${p.path}.md`,
+      tags: [...tags],
+      etags: etags.map(t => `#${t}`),
+    },
   }
-  if (parsed.sort) {
-    const { field, direction } = parsed.sort
-    result.sort((a, b) => {
-      const av = String(a.allFields[field] ?? a.frontmatter[field] ?? '')
-      const bv = String(b.allFields[field] ?? b.frontmatter[field] ?? '')
-      return direction === 'ASC' ? av.localeCompare(bv, 'pt-BR') : bv.localeCompare(av, 'pt-BR')
-    })
-  }
-  if (parsed.limit) result = result.slice(0, parsed.limit)
-  return result
+}
+
+// O placeholder entra no markdown antes do obsidian-compat, que reescreve `*`, `_` e `~`
+// até dentro de atributo: nas colunas só sobram letra, número e `%`.
+function encodeColumns(columns: string[]): string {
+  return encodeURIComponent(JSON.stringify(columns)).replace(/[!'()*~_.-]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+}
+
+const NOTICE_ENTITIES = new Map([['&', '&amp;'], ['<', '&lt;'], ['>', '&gt;'], ['"', '&quot;']])
+
+// O texto do aviso, escapado, e com os sinais que os passos seguintes do pipeline reescrevem
+// mesmo dentro de <code> (wikilink, legenda, ==destaque==, **ênfase**) em entidade numérica.
+function noticeText(s: string): string {
+  return s.replace(/[&<>"'[\]=*_~!|`$^#\\]/g, c => NOTICE_ENTITIES.get(c) ?? `&#${c.charCodeAt(0)};`)
+}
+
+function dqlUnsupported(parts: string[]): string {
+  return '<div class="dataview-error"><span data-i18n="dv.unsupported">Dataview query not supported by the viewer:</span> '
+    + `<code>${noticeText(parts.join(' · '))}</code></div>`
 }
 
 export function executeDQL(query: string, allPages: PageMeta[], vaultSlug: string): string {
   const parsed = parseDQL(query)
-  const filtered = filterPages(allPages, parsed)
+  if (parsed.type === 'TASK') {
+    return `<div class="dataview-result" data-type="task" data-vault="${vaultSlug}"><p class="text-muted">TASK queries não implementadas</p></div>`
+  }
+  if (parsed.unsupported.length > 0) return dqlUnsupported(parsed.unsupported)
+
+  const from = parsed.from
+  let rows = (from === null ? allPages : allPages.filter(p => inFolder(p, from))).map(p => dqlRow(p, vaultSlug))
+  const where = parsed.where
+  if (where) rows = rows.filter(r => evaluateWhere(r, where))
+  const sort = parsed.sort
+  if (sort) {
+    const dir = sort.direction === 'ASC' ? 1 : -1
+    rows.sort((a, b) => dir * compareValues(resolveField(a, sort.field), resolveField(b, sort.field)))
+  }
+  if (parsed.limit !== null) rows = rows.slice(0, parsed.limit)
+
+  const cell = (value: unknown) => rewriteInternalLinks(renderCell(dqlCellValue(value)), vaultSlug)
+  const fileLink = (r: Record<string, unknown>) => cell(resolveField(r, 'file.link'))
 
   if (parsed.type === 'TABLE') {
-    const dataset = filtered.map(p => ({ ...p.allFields, title: p.title, path: p.path, tags: p.tags }))
-    const encoded = Buffer.from(JSON.stringify(dataset)).toString('base64')
-    const colLabels = parsed.columns.map(c => c.label)
-    const colsEncoded = encodeURIComponent(JSON.stringify(colLabels))
-    return `<div class="dataview-result" data-type="table" data-columns="${colsEncoded}" data-result="${encoded}" data-vault="${vaultSlug}"></div>`
+    const labels = parsed.columns.map(c => c.label)
+    const columns = parsed.withoutId ? labels : [DQL_ID_COLUMN, ...labels]
+    const data = rows.map(r => {
+      const cells = parsed.columns.map(c => cell(resolveField(r, c.field)))
+      return parsed.withoutId ? cells : [fileLink(r), ...cells]
+    })
+    const encoded = Buffer.from(JSON.stringify(data)).toString('base64')
+    return `<div class="dataview-result" data-type="table" data-columns="${encodeColumns(columns)}" data-result="${encoded}" data-vault="${vaultSlug}"></div>`
   }
 
-  if (parsed.type === 'LIST') {
-    const dataset = filtered.map(p => ({ title: p.title, path: p.path }))
-    const encoded = Buffer.from(JSON.stringify(dataset)).toString('base64')
-    return `<div class="dataview-result" data-type="list" data-result="${encoded}" data-vault="${vaultSlug}"></div>`
-  }
-
-  return `<div class="dataview-result" data-type="task" data-vault="${vaultSlug}"><p class="text-muted">TASK queries não implementadas</p></div>`
+  const expr = parsed.columns[0]
+  const items = rows.map(r => {
+    if (!expr) return fileLink(r)
+    const value = cell(resolveField(r, expr.field))
+    return parsed.withoutId ? value : `${fileLink(r)}: ${value}`
+  })
+  const encoded = Buffer.from(JSON.stringify(items)).toString('base64')
+  return `<div class="dataview-result" data-type="list" data-result="${encoded}" data-vault="${vaultSlug}"></div>`
 }
 
 // ─── DataviewJS ───────────────────────────────────────────────────────────────
@@ -172,21 +386,25 @@ function makeDvArray<T>(arr: T[]): DvArray<T> {
   return base
 }
 
-function pageToProxy(p: PageMeta, vaultSlug: string): Record<string, unknown> {
+function proxyFile(p: PageMeta, vaultSlug: string): Record<string, unknown> {
   const lastSlash = p.path.lastIndexOf('/')
   const folder = lastSlash === -1 ? '' : p.path.slice(0, lastSlash)
   return {
-    file: {
-      name: p.title,
-      path: p.path,
-      folder,
-      ext: 'md',
-      link: `<a href="/vault/${vaultSlug}/${encodeURIComponent(p.path).replace(/%2F/gi, '/')}">${p.title}</a>`,
-      tags: p.tags,
-      // O frontmatter cru, como o file.frontmatter do Dataview (o resto do proxy
-      // espalha allFields no topo).
-      frontmatter: p.frontmatter,
-    },
+    name: p.title,
+    path: p.path,
+    folder,
+    ext: 'md',
+    link: `<a href="/vault/${vaultSlug}/${encodeURIComponent(p.path).replace(/%2F/gi, '/')}">${p.title}</a>`,
+    tags: p.tags,
+    // O frontmatter cru, como o file.frontmatter do Dataview (o resto do proxy
+    // espalha allFields no topo).
+    frontmatter: p.frontmatter,
+  }
+}
+
+function pageToProxy(p: PageMeta, vaultSlug: string): Record<string, unknown> {
+  return {
+    file: proxyFile(p, vaultSlug),
     ...p.allFields,
     tags: p.tags,
   }

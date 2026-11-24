@@ -147,6 +147,7 @@ export const ptBR: Record<string, string> = {
   'dv.resultsMany': '{count} resultados',
   'dv.itemsOne': '{count} item',
   'dv.itemsMany': '{count} itens',
+  'dv.unsupported': 'Consulta Dataview que o viewer não sabe mostrar:',
 
   // ── Lista de vaults ──
   'vaultList.title': 'Seus Vaults',

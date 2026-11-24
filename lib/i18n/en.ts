@@ -148,6 +148,7 @@ export const en: Record<string, string> = {
   'dv.resultsMany': '{count} results',
   'dv.itemsOne': '{count} item',
   'dv.itemsMany': '{count} items',
+  'dv.unsupported': 'Dataview query not supported by the viewer:',
 
   // ── Vault list ──
   'vaultList.title': 'Your Vaults',

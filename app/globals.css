@@ -646,6 +646,17 @@ body.vault-resizing * {
 
 .dv-wrapper { margin: 1.25rem 0; }
 
+/* Consulta DQL fora do subconjunto que o viewer avalia, e erro de DataviewJS. */
+.dataview-error {
+  margin: 1.25rem 0;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
 .dv-controls {
   display: flex;
   align-items: center;

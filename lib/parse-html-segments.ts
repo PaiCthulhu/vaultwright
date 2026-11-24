@@ -91,10 +91,17 @@ function pushDataviewSplit(segments: HtmlSegment[], html: string): void {
       continue
     }
 
+    // Fora do formato (uma página gerada antes do conserto do TABLE DQL gravava as linhas
+    // como objetos), o bloco é descartado como malformado: o DataviewTable faz `row.map`, e
+    // um objeto ali derrubava a página inteira. Ele também renderiza `{col}`, então a coluna
+    // que não é texto (um `dv.table([{}], …)` de DataviewJS) vira texto.
     if (type === 'table') {
-      segments.push({ type: 'dataview-table', columns, rows: data as unknown[][], vault })
-    } else {
-      segments.push({ type: 'dataview-list', items: data as unknown[], vault })
+      if (Array.isArray(columns) && Array.isArray(data) && data.every(Array.isArray)) {
+        const labels = (columns as unknown[]).map(c => (typeof c === 'string' ? c : String(c ?? '')))
+        segments.push({ type: 'dataview-table', columns: labels, rows: data, vault })
+      }
+    } else if (Array.isArray(data)) {
+      segments.push({ type: 'dataview-list', items: data, vault })
     }
 
     lastIndex = match.index + match[0].length

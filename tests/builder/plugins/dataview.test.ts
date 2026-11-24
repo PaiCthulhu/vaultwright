@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import { executeDQL, executeDataviewJS } from '../../../builder/plugins/dataview'
 import type { PageMeta } from '../../../builder/types'
+import { parseHtmlSegments } from '../../../lib/parse-html-segments'
+import { LinkResolver } from '../../../builder/link-resolver'
+import { applyObsidianCompat } from '../../../builder/plugins/obsidian-compat'
+import { renderCaptions } from '../../../builder/plugins/captions'
+import { renderMarkdown } from '../../../builder/markdown'
 
 function makePage(overrides: Partial<PageMeta> & { path: string; title: string }): PageMeta {
   return {
@@ -23,6 +28,25 @@ const current = pages[0]
 
 const noopResolve = (p: string) => p
 
+// O placeholder que o builder escreve, lido como o cliente lê (`parseHtmlSegments`).
+function dqlTable(query: string, from: PageMeta[] = pages): { columns: string[]; rows: unknown[][] } {
+  const segs = parseHtmlSegments(executeDQL(query, from, 'myvault'))
+  expect(segs).toHaveLength(1)
+  const seg = segs[0]
+  if (seg.type !== 'dataview-table') throw new Error(`esperava dataview-table, veio ${seg.type}`)
+  return { columns: seg.columns, rows: seg.rows }
+}
+
+function dqlList(query: string, from: PageMeta[] = pages): unknown[] {
+  const segs = parseHtmlSegments(executeDQL(query, from, 'myvault'))
+  expect(segs).toHaveLength(1)
+  const seg = segs[0]
+  if (seg.type !== 'dataview-list') throw new Error(`esperava dataview-list, veio ${seg.type}`)
+  return seg.items
+}
+
+const link = (path: string, title: string) => `<a href="/vault/myvault/${path}">${title}</a>`
+
 describe('executeDQL', () => {
   it('TABLE retorna div.dataview-result com data-type=table', () => {
     const query = 'TABLE Patamar FROM "Exemplares"'
@@ -31,39 +55,251 @@ describe('executeDQL', () => {
     expect(result).toContain('data-type="table"')
   })
 
-  it('TABLE FROM filtra por pasta', () => {
-    const query = 'TABLE Patamar FROM "Exemplares"'
-    const result = executeDQL(query, pages, 'myvault')
-    // O dataset codificado deve conter Alfa e Sigma, mas não Gama
-    const encoded = result.match(/data-result="([^"]+)"/)?.[1] ?? ''
-    const decoded = JSON.parse(Buffer.from(encoded, 'base64').toString('utf-8'))
-    expect(decoded).toHaveLength(2)
-    expect(decoded.map((p: PageMeta) => p.title)).toContain('Alfa')
-    expect(decoded.map((p: PageMeta) => p.title)).not.toContain('Gama')
+  // O contrato do placeholder é o do dv.table: uma lista de linhas, cada linha um array
+  // na ordem das colunas. O formato antigo (lista de objetos) derrubava a página.
+  it('TABLE grava cada linha como array na ordem das colunas, com a coluna File do Dataview', () => {
+    const { columns, rows } = dqlTable('TABLE Patamar AS "Escalão", file.name AS Nome FROM "Exemplares"')
+    expect(columns).toEqual(['File', 'Escalão', 'Nome'])
+    expect(rows).toEqual([
+      [link('Exemplares/Alfa', 'Alfa'), 'Ápice', 'Alfa'],
+      [link('Exemplares/Sigma', 'Sigma'), 'Alto', 'Sigma'],
+    ])
+  })
+
+  it('TABLE aceita o rótulo do AS sem aspas', () => {
+    const { columns, rows } = dqlTable('TABLE file.name AS Name, Patamar AS Nível FROM "Exemplares"')
+    expect(columns).toEqual(['File', 'Name', 'Nível'])
+    expect(rows[0]).toEqual([link('Exemplares/Alfa', 'Alfa'), 'Alfa', 'Ápice'])
+  })
+
+  it('TABLE WITHOUT ID não tem a coluna File', () => {
+    const { columns, rows } = dqlTable('TABLE WITHOUT ID Patamar FROM "Exemplares"')
+    expect(columns).toEqual(['Patamar'])
+    expect(rows).toEqual([['Ápice'], ['Alto']])
+  })
+
+  it('TABLE sem colunas mostra só a coluna File', () => {
+    const { columns, rows } = dqlTable('TABLE FROM "Ensaios"')
+    expect(columns).toEqual(['File'])
+    expect(rows).toEqual([[link('Ensaios/Gama', 'Gama')]])
+  })
+
+  it('o campo do frontmatter é achado sem diferenciar maiúsculas, como no Dataview', () => {
+    const { columns, rows } = dqlTable('TABLE WITHOUT ID patamar FROM "Exemplares"')
+    expect(columns).toEqual(['patamar'])
+    expect(rows).toEqual([['Ápice'], ['Alto']])
+  })
+
+  it('campo ausente sai vazio e lista sai separada por vírgula', () => {
+    const { rows } = dqlTable('TABLE WITHOUT ID Inexistente, Tags, file.folder FROM "Exemplares"')
+    expect(rows[0]).toEqual(['', 'Exemplar', 'Exemplares'])
+  })
+
+  it('TABLE FROM filtra por pasta, sem pegar pasta de nome parecido', () => {
+    const vizinha = makePage({ path: 'ExemplaresAntigos/Delta', title: 'Delta', frontmatter: { Patamar: 'Médio' } })
+    const { rows } = dqlTable('TABLE WITHOUT ID file.name FROM "Exemplares"', [...pages, vizinha])
+    expect(rows).toEqual([['Alfa'], ['Sigma']])
+  })
+
+  it('FROM com o caminho de uma nota pega a própria nota', () => {
+    const { rows } = dqlTable('TABLE WITHOUT ID file.name FROM "Exemplares/Sigma"')
+    expect(rows).toEqual([['Sigma']])
+  })
+
+  it('palavra-chave dentro das aspas do FROM não corta a consulta', () => {
+    const p = makePage({ path: 'Sort and Limit/Beta', title: 'Beta', frontmatter: {} })
+    const { rows } = dqlTable('TABLE WITHOUT ID file.name FROM "Sort and Limit"', [p])
+    expect(rows).toEqual([['Beta']])
   })
 
   it('WHERE contains() filtra corretamente', () => {
-    const query = 'TABLE Patamar FROM "Exemplares" WHERE contains(Tags, "Exemplar")'
-    const result = executeDQL(query, pages, 'myvault')
-    const encoded = result.match(/data-result="([^"]+)"/)?.[1] ?? ''
-    const decoded = JSON.parse(Buffer.from(encoded, 'base64').toString('utf-8'))
-    expect(decoded.every((p: PageMeta) => (p.tags as string[]).includes('Exemplar'))).toBe(true)
+    const { rows } = dqlTable('TABLE WITHOUT ID file.name FROM "Exemplares" WHERE contains(Patamar, "Ápice")')
+    expect(rows).toEqual([['Alfa']])
   })
 
-  it('data-columns contém as colunas da query', () => {
-    const query = 'TABLE Patamar AS "Escalão", Tags FROM "Exemplares"'
-    const result = executeDQL(query, pages, 'myvault')
-    const encoded = result.match(/data-columns="([^"]+)"/)?.[1] ?? ''
-    const cols = JSON.parse(decodeURIComponent(encoded))
-    expect(cols).toContain('Escalão')
-    expect(cols).toContain('Tags')
+  it('SORT resolve file.name e aceita DESC', () => {
+    const { rows } = dqlTable('TABLE WITHOUT ID file.name FROM "Exemplares" SORT file.name DESC')
+    expect(rows).toEqual([['Sigma'], ['Alfa']])
+  })
+
+  it('SORT sem direção é ascendente', () => {
+    const { rows } = dqlTable('TABLE WITHOUT ID file.name FROM "Exemplares" SORT Patamar')
+    expect(rows).toEqual([['Sigma'], ['Alfa']]) // Alto < Ápice
+  })
+
+  it('SORT compara número como número', () => {
+    const ps = [
+      makePage({ path: 'N/Dez', title: 'Dez', frontmatter: { Ordem: 10 } }),
+      makePage({ path: 'N/Nove', title: 'Nove', frontmatter: { Ordem: 9 } }),
+    ]
+    const { rows } = dqlTable('TABLE WITHOUT ID file.name FROM "N" SORT Ordem ASC', ps)
+    expect(rows).toEqual([['Nove'], ['Dez']])
+  })
+
+  it('LIMIT corta o resultado', () => {
+    const { rows } = dqlTable('TABLE WITHOUT ID file.name FROM "Exemplares" SORT file.name ASC LIMIT 1')
+    expect(rows).toEqual([['Alfa']])
   })
 
   it('LIST retorna div.dataview-result com data-type=list', () => {
     const result = executeDQL('LIST FROM "Exemplares"', pages, 'myvault')
     expect(result).toContain('data-type="list"')
   })
+
+  // O DataviewList aplica cada item como HTML: um objeto virava "[object Object]".
+  it('LIST grava cada item como o link da nota', () => {
+    expect(dqlList('LIST FROM "Exemplares"')).toEqual([link('Exemplares/Alfa', 'Alfa'), link('Exemplares/Sigma', 'Sigma')])
+  })
+
+  it('LIST com expressão mostra "link: valor"', () => {
+    expect(dqlList('LIST Patamar FROM "Exemplares"')).toEqual([
+      `${link('Exemplares/Alfa', 'Alfa')}: Ápice`,
+      `${link('Exemplares/Sigma', 'Sigma')}: Alto`,
+    ])
+  })
+
+  it('LIST WITHOUT ID com expressão mostra só o valor', () => {
+    expect(dqlList('LIST WITHOUT ID Patamar FROM "Exemplares"')).toEqual(['Ápice', 'Alto'])
+  })
+
+  // Cláusula que o viewer não sabe avaliar vira aviso: listar a pasta inteira, ignorando o
+  // filtro, mostraria um resultado que o Obsidian não mostra.
+  describe('consulta fora do subconjunto suportado', () => {
+    const unsupported = [
+      ['WHERE com =', 'LIST FROM "Exemplares" WHERE Patamar = "Alto"'],
+      ['contains() com this.file.link', 'LIST FROM "Exemplares" WHERE contains(Local, this.file.link)'],
+      ['contains() junto de um predicado desconhecido', 'TABLE FROM "Exemplares" WHERE contains(Tags, "Exemplar") AND Patamar = "Alto"'],
+      ['FROM por tag', 'LIST FROM #Exemplar'],
+      ['GROUP BY', 'TABLE Patamar FROM "Exemplares" GROUP BY Patamar'],
+      ['FLATTEN', 'TABLE Tags FROM "Exemplares" FLATTEN Tags'],
+      ['coluna com função', 'TABLE length(file.outlinks) FROM "Exemplares"'],
+      ['SORT com duas chaves', 'TABLE FROM "Exemplares" SORT Patamar ASC, file.name DESC'],
+    ]
+    it.each(unsupported)('%s vira aviso, sem resultado', (_, query) => {
+      const html = executeDQL(query, pages, 'myvault')
+      expect(html).not.toContain('dataview-result')
+      expect(html).toContain('class="dataview-error"')
+      expect(html).toContain('data-i18n="dv.unsupported"')
+    })
+
+    it.each([
+      ['this.file.name num WHERE', 'LIST FROM "Exemplares" WHERE !contains(this.file.name, "A")'],
+      ['this.file.name numa coluna', 'TABLE this.file.name FROM "Exemplares"'],
+      ['campo de file que o viewer não tem', 'TABLE file.mtime FROM "Exemplares"'],
+      ['SORT por campo de file que o viewer não tem', 'TABLE FROM "Exemplares" SORT file.mtime DESC'],
+      ['file sozinho', 'TABLE file FROM "Exemplares"'],
+      ['literal numérico numa coluna', 'TABLE 5 FROM "Exemplares"'],
+      ['literal booleano numa coluna', 'TABLE true FROM "Exemplares"'],
+      ['campo inválido no contains', 'LIST FROM "Exemplares" WHERE contains(.x, "a")'],
+      ['LIMIT antes do SORT', 'TABLE FROM "Exemplares" LIMIT 1 SORT file.name DESC'],
+      ['FROM depois do WHERE', 'LIST WHERE contains(Patamar, "A") FROM "Exemplares"'],
+      ['LIST com AS', 'LIST Patamar AS "P" FROM "Exemplares"'],
+      ['TABLE WITHOUT ID sem colunas', 'TABLE WITHOUT ID FROM "Exemplares"'],
+    ])('%s vira aviso, sem resultado', (_, query) => {
+      const html = executeDQL(query, pages, 'myvault')
+      expect(html).not.toContain('dataview-result')
+      expect(html).toContain('data-i18n="dv.unsupported"')
+    })
+
+    it('o aviso mostra a consulta escapada', () => {
+      const html = executeDQL('LIST FROM "Exemplares" WHERE Patamar = "<b>"', pages, 'myvault')
+      expect(decodeEntities(noticeCode(html))).toBe('WHERE Patamar = "<b>"')
+      expect(html).not.toContain('<b>')
+    })
+
+    it('o aviso fica numa linha só, para o markdown não o partir', () => {
+      const html = executeDQL('LIST FROM "Exemplares"\nWHERE Patamar = "Alto"\nSORT file.name ASC', pages, 'myvault')
+      expect(html).not.toContain('\n')
+    })
+
+    // O aviso entra no markdown antes do obsidian-compat e dos wikilinks, que reescrevem
+    // `[[x]]`, `==x==` e `**x**` sem saber que estão dentro de um <code>.
+    it.each([
+      ['LIST FROM [[Cidade]]', 'FROM [[Cidade]]'],
+      ['LIST FROM "Exemplares" WHERE a == "x=="', 'WHERE a == "x=="'],
+      ['LIST FROM "Exemplares" WHERE a = "**b**c"', 'WHERE a = "**b**c"'],
+      ['LIST FROM "Exemplares" WHERE a = "![[img.png|legenda]]"', 'WHERE a = "![[img.png|legenda]]"'],
+    ])('o aviso sai literal depois do resto do pipeline (%s)', async (query, expected) => {
+      const html = await throughPipeline(executeDQL(query, pages, 'myvault'))
+      expect(html).not.toMatch(/<a |<mark>|<strong>|<img /)
+      expect(decodeEntities(noticeCode(html))).toBe(expected)
+    })
+  })
+
+  it('rótulo com ** chega inteiro à tabela depois do resto do pipeline', async () => {
+    const html = await throughPipeline(executeDQL('TABLE WITHOUT ID Patamar AS "**Nível** _x_ ~y~" FROM "Exemplares"', pages, 'myvault'))
+    const seg = parseHtmlSegments(html).find(s => s.type === 'dataview-table')
+    expect(seg).toMatchObject({ columns: ['**Nível** _x_ ~y~'] })
+  })
+
+  it('file.name é o nome do arquivo e file.path tem a extensão, como no Dataview', () => {
+    const p = makePage({ path: 'P/arquivo-01', title: 'Título Bonito', frontmatter: {} })
+    const { rows } = dqlTable('TABLE file.name, file.path, file.folder, file.ext FROM "P"', [p])
+    expect(rows).toEqual([[link('P/arquivo-01', 'Título Bonito'), 'arquivo-01', 'P/arquivo-01.md', 'P', 'md']])
+  })
+
+  it('file.tags tem # e as tags-pai, e file.etags só as escritas, como no Dataview', () => {
+    const p = makePage({ path: 'T/Jogo', title: 'Jogo', frontmatter: {}, tags: ['jogo/rpg', '#favorito'] })
+    const { rows } = dqlTable('TABLE WITHOUT ID file.tags, file.etags FROM "T"', [p])
+    expect(rows).toEqual([['#jogo, #jogo/rpg, #favorito', '#jogo/rpg, #favorito']])
+    expect(dqlList('LIST FROM "T" WHERE contains(file.tags, "#jogo")', [p])).toHaveLength(1)
+  })
+
+  it('uma chave file no frontmatter não apaga a coluna File', () => {
+    const p = makePage({ path: 'F/Nota', title: 'Nota', frontmatter: { file: 'texto' } })
+    const { rows } = dqlTable('TABLE file.name FROM "F"', [p])
+    expect(rows).toEqual([[link('F/Nota', 'Nota'), 'Nota']])
+  })
+
+  it('FROM com a extensão .md pega a nota', () => {
+    const { rows } = dqlTable('TABLE WITHOUT ID file.name FROM "Exemplares/Sigma.md"')
+    expect(rows).toEqual([['Sigma']])
+  })
+
+  it('data do YAML sai como no bloco Propriedades e ordena pela data', () => {
+    const ps = [
+      makePage({ path: 'D/A', title: 'A', frontmatter: { Data: new Date(Date.UTC(2024, 0, 2)) } }),
+      makePage({ path: 'D/B', title: 'B', frontmatter: { Data: new Date(Date.UTC(2023, 0, 3, 10, 30)) } }),
+      makePage({ path: 'D/C', title: 'C', frontmatter: { Data: new Date(Date.UTC(2022, 0, 5)) } }),
+    ]
+    const { rows } = dqlTable('TABLE WITHOUT ID file.name, Data FROM "D" SORT Data ASC', ps)
+    expect(rows).toEqual([['C', '05/01/2022'], ['B', '03/01/2023 10:30'], ['A', '02/01/2024']])
+  })
+
+  it('SORT com número e texto misturados dá a mesma ordem em qualquer ordem de entrada', () => {
+    const a = makePage({ path: 'M/a', title: 'a', frontmatter: { o: 9 } })
+    const b = makePage({ path: 'M/b', title: 'b', frontmatter: { o: 10 } })
+    const c = makePage({ path: 'M/c', title: 'c', frontmatter: { o: '5' } })
+    const q = 'TABLE WITHOUT ID file.name FROM "M" SORT o ASC'
+    const orders = [[a, b, c], [b, c, a], [c, a, b], [c, b, a]].map(ps => dqlTable(q, ps).rows.flat())
+    expect(new Set(orders.map(o => o.join()))).toEqual(new Set(['a,b,c']))
+  })
+
+  it('contains lê \\" e \\\\ dentro da string', () => {
+    const p = makePage({ path: 'E/x', title: 'x', frontmatter: { t: 'diz "oi" em a\\b' } })
+    expect(dqlList('LIST FROM "E" WHERE contains(t, "\\"oi\\"")', [p])).toHaveLength(1)
+    expect(dqlList('LIST FROM "E" WHERE contains(t, "a\\\\b")', [p])).toHaveLength(1)
+  })
 })
+
+// Os passos do pipeline que rodam depois do Dataview (ver `makeRenderBody`).
+async function throughPipeline(md: string): Promise<string> {
+  const lr = new LinkResolver([{ absolutePath: '/v/Cidade.md', relativePath: 'Notas/Cidade', title: 'Cidade' }])
+  return renderMarkdown(lr.replaceWikilinks(renderCaptions(applyObsidianCompat(md), p => p), 'myvault'))
+}
+
+function noticeCode(html: string): string {
+  const m = /<div class="dataview-error">[\s\S]*?<code>([\s\S]*?)<\/code><\/div>/.exec(html)
+  if (!m) throw new Error(`sem aviso em: ${html}`)
+  return m[1]
+}
+
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+}
 
 describe('executeDataviewJS', () => {
   it('dv.table() produz placeholder .dataview-result interativo', async () => {

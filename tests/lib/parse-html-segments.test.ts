@@ -40,6 +40,42 @@ describe('parseHtmlSegments', () => {
     expect(segs[3].type).toBe('dataview-list')
   })
 
+  // Página gerada antes do conserto do TABLE DQL (linhas como objetos): o DataviewTable faz
+  // `row.map` e a página respondia 500. Fora do formato, o bloco é descartado como malformado.
+  it.each([
+    ['linhas como objetos', [{ title: 'Alpha', path: 'P/Alpha' }]],
+    ['resultado que não é lista', { title: 'Alpha' }],
+    ['linha que não é array no meio', [['Alpha', 'done'], 'Beta']],
+  ])('descarta tabela fora do formato (%s) sem derrubar a página', (_, data) => {
+    const b64 = Buffer.from(JSON.stringify(data)).toString('base64')
+    const html = `<p>a</p><div class="dataview-result" data-type="table" data-columns="${COLS_ENC}" data-result="${b64}" data-vault="v"></div><p>b</p>`
+    expect(parseHtmlSegments(html)).toEqual([
+      { type: 'html', html: '<p>a</p>' },
+      { type: 'html', html: '<p>b</p>' },
+    ])
+  })
+
+  it('descarta tabela cujas colunas não são lista', () => {
+    const cols = encodeURIComponent(JSON.stringify('Arquivo'))
+    const html = `<div class="dataview-result" data-type="table" data-columns="${cols}" data-result="${ROWS_B64}" data-vault="v"></div>`
+    expect(parseHtmlSegments(html)).toEqual([])
+  })
+
+  // O DataviewTable renderiza `{col}`: um objeto ali (dv.table([{}], …) num DataviewJS)
+  // derrubaria a página.
+  it('coluna que não é texto vira texto', () => {
+    const cols = encodeURIComponent(JSON.stringify([{ a: 1 }, 5, null, 'x']))
+    const rows = Buffer.from(JSON.stringify([[1, 2, 3, 4]])).toString('base64')
+    const html = `<div class="dataview-result" data-type="table" data-columns="${cols}" data-result="${rows}" data-vault="v"></div>`
+    expect(parseHtmlSegments(html)).toMatchObject([{ type: 'dataview-table', columns: ['[object Object]', '5', '', 'x'] }])
+  })
+
+  it('descarta lista cujo resultado não é lista', () => {
+    const b64 = Buffer.from(JSON.stringify({ title: 'x' })).toString('base64')
+    const html = `<div class="dataview-result" data-type="list" data-result="${b64}" data-vault="v"></div>`
+    expect(parseHtmlSegments(html)).toEqual([])
+  })
+
   it('handles html with no content before first dataview', () => {
     const html = `<div class="dataview-result" data-type="list" data-result="${ITEMS_B64}" data-vault="v"></div><p>end</p>`
     const segs = parseHtmlSegments(html)
