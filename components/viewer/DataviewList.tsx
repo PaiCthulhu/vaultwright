@@ -2,6 +2,7 @@
 
 import { useState, useMemo } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
+import { visibleText } from '@/lib/dataview-text'
 
 interface DataviewListProps {
   items: unknown[]
@@ -14,11 +15,14 @@ export function DataviewList({ items }: DataviewListProps) {
 
   const stringItems = useMemo(() => items.map(i => String(i ?? '')), [items])
 
+  // Texto que o leitor vê em cada item; o filtro compara com ele, não com o HTML.
+  const textItems = useMemo(() => stringItems.map(visibleText), [stringItems])
+
   const filtered = useMemo(() => {
     if (!search) return stringItems
     const q = search.toLowerCase()
-    return stringItems.filter(s => s.toLowerCase().includes(q))
-  }, [stringItems, search])
+    return stringItems.filter((_, i) => textItems[i].toLowerCase().includes(q))
+  }, [stringItems, textItems, search])
 
   return (
     <div className="dv-wrapper">

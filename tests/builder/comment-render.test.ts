@@ -324,3 +324,12 @@ describe('limite de aninhamento', () => {
     }
   })
 })
+
+describe('renderComment: âncora que esconderia global', () => {
+  it('[[#__next_f]] aponta para o id novo', () => {
+    expect(renderComment('[[#__next_f]]', opts)).toContain('href="#user-content-__next_f"')
+  })
+  it('[[Notas/X#__init]] aponta para o id novo', () => {
+    expect(renderComment('[[Notas/X#__init]]', opts)).toMatch(/#user-content-__init"/)
+  })
+})

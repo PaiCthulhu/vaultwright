@@ -7,6 +7,8 @@ import rehypeRaw from 'rehype-raw'
 import rehypeKatex from 'rehype-katex'
 import rehypeSlug from 'rehype-slug'
 import rehypeStringify from 'rehype-stringify'
+import { rehypeSafeIds } from './anchor-id'
+import { rehypeDvSlots, type DvSlots } from './dataview-slots'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let _processor: any = null
@@ -19,14 +21,22 @@ function getProcessor() {
       .use(remarkMath, { singleDollarTextMath: false })
       .use(remarkRehype, { allowDangerousHtml: true })
       .use(rehypeRaw)
+      // Depois do rehype-raw (o marcador chega como HTML cru) e antes do katex e do slug (os
+      // cabeçalhos do Dataview ganham id como os do corpo).
+      .use(rehypeDvSlots)
       .use(rehypeKatex, { throwOnError: false, strict: false })
       .use(rehypeSlug)
+      // Depois do slug e alcança também o HTML que o Dataview inseriu.
+      .use(rehypeSafeIds)
       .use(rehypeStringify)
   }
   return _processor
 }
 
-export async function renderMarkdown(markdown: string): Promise<string> {
-  const result = await getProcessor().process(markdown)
+// `dvSlots` só vem do render de fora (corpo da página, nó de texto de canvas): é quando os
+// marcadores da saída do Dataview viram os nós dos blocos. O arquivo vai em forma de objeto, para
+// o processador seguir em cache.
+export async function renderMarkdown(markdown: string, opts: { dvSlots?: DvSlots } = {}): Promise<string> {
+  const result = await getProcessor().process({ value: markdown, data: { dvSlots: opts.dvSlots } })
   return String(result)
 }

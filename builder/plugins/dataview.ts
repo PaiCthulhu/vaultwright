@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import vm from 'vm'
 import type { PageMeta } from '../types'
+import { sanitizeDataviewHtml } from '../dataview-sanitize'
 
 // ─── DQL ─────────────────────────────────────────────────────────────────────
 //
@@ -322,7 +323,7 @@ export function executeDQL(query: string, allPages: PageMeta[], vaultSlug: strin
   }
   if (parsed.limit !== null) rows = rows.slice(0, parsed.limit)
 
-  const cell = (value: unknown) => rewriteInternalLinks(renderCell(dqlCellValue(value)), vaultSlug)
+  const cell = (value: unknown) => sanitizeDataviewHtml(rewriteInternalLinks(renderCell(dqlCellValue(value)), vaultSlug))
   const fileLink = (r: Record<string, unknown>) => cell(resolveField(r, 'file.link'))
 
   if (parsed.type === 'TABLE') {
@@ -394,7 +395,7 @@ function proxyFile(p: PageMeta, vaultSlug: string): Record<string, unknown> {
     path: p.path,
     folder,
     ext: 'md',
-    link: `<a href="/vault/${vaultSlug}/${encodeURIComponent(p.path).replace(/%2F/gi, '/')}">${p.title}</a>`,
+    link: `<a href="/vault/${vaultSlug}/${encodeURIComponent(p.path).replace(/%2F/gi, '/')}">${escapeHtml(p.title)}</a>`,
     tags: p.tags,
     // O frontmatter cru, como o file.frontmatter do Dataview (o resto do proxy
     // espalha allFields no topo).
@@ -425,6 +426,9 @@ function decodeHtmlEntities(s: string): string {
     .replace(/&amp;/g, '&')
 }
 
+// Só nas células e itens de `dv.table`/`dv.list`/DQL, que vão em base64 e que a árvore do bloco não
+// alcança. Roda antes do `sanitizeDataviewHtml`, que reparseia e filtra: um deslocamento de aspas
+// aqui não solta handler. A saída do El não passa por aqui (ver `prepareDvBlock`).
 function rewriteInternalLinks(html: string, vaultSlug: string): string {
   return html.replace(/<a\b[^>]*>/gi, (tag) => {
     const classMatch = /\bclass="([^"]*)"/i.exec(tag)
@@ -440,6 +444,20 @@ function rewriteInternalLinks(html: string, vaultSlug: string): string {
       return `${ws}href="/vault/${vaultSlug}/${encoded}"`
     })
   })
+}
+
+// O texto de `dv.header`/`paragraph`/`span`: `undefined` e `null` saem vazios (um campo ausente não
+// imprime "undefined"); `0` e `false` continuam aparecendo.
+function dvText(text: unknown): string {
+  return text == null ? '' : String(text)
+}
+
+// O nível de `dv.header`, que vira o nome da tag: inteiro de 1 a 6. Um valor que não é número
+// finito vira 1. Sem isto, um nível vindo de propriedade (`"2 onmouseover=…"`) entrava cru na tag.
+function headerLevel(level: unknown): number {
+  const n = Math.trunc(Number(level))
+  if (!Number.isFinite(n)) return 1
+  return Math.min(6, Math.max(1, n))
 }
 
 function renderCell(value: unknown): string {
@@ -590,8 +608,12 @@ function escapeHtml(s: string): string {
     .replace(/>/g, '&gt;')
 }
 
+// `<` e `>` também: a saída do bloco é parseada (`prepareDvBlock`), e um `</textarea>` cru no
+// atributo de um elemento aninhado em `textarea`, `title`, `style`… fecharia o pai ali, soltando o
+// resto do valor como markup. Na página não muda nada: o parse decodifica as entidades, e o
+// `hast-util-to-html` grava o atributo de novo do jeito dele.
 function escapeAttr(s: string): string {
-  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 // Propriedades DOM que são espelho de um atributo (`a.href = x` grava `href`).
@@ -724,7 +746,7 @@ class El {
     if (this.innerHTML) {
       content = this.innerHTML
     } else {
-      content = (this.textContent ? escapeHtml(this.textContent) : '') +
+      content = (this.textContent ? escapeHtml(String(this.textContent)) : '') +
         this.children.map(c => c.toHTML()).join('')
     }
     return `<${tag}${attrStr}>${content}</${tag}>`
@@ -897,9 +919,9 @@ function createDvContext(
       // Emite o MESMO placeholder que executeDQL usa, para o componente cliente
       // interativo (DataviewTable: filtro + ordenação) hidratar. Cada célula é
       // normalizada via renderCell e tem os internal-links reescritos ANTES do
-      // base64 — o rewrite final de executeDataviewJS NÃO cobre o payload base64.
+      // base64 — o rewrite da árvore do bloco (prepareDvBlock) NÃO cobre o payload base64.
       const normRows = rows.map(r =>
-        (Array.isArray(r) ? r : [r]).map(c => rewriteInternalLinks(renderCell(c), vaultSlug)),
+        (Array.isArray(r) ? r : [r]).map(c => sanitizeDataviewHtml(rewriteInternalLinks(renderCell(c), vaultSlug))),
       )
       const encoded = Buffer.from(JSON.stringify(normRows)).toString('base64')
       const colsEncoded = encodeURIComponent(JSON.stringify(cols))
@@ -913,20 +935,20 @@ function createDvContext(
       // Mesmo placeholder (data-type="list"). O componente cliente DataviewList
       // renderiza cada item via dangerouslySetInnerHTML, então emitimos strings
       // já renderizadas (com internal-links reescritos antes do base64).
-      const normItems = items.map(i => rewriteInternalLinks(renderCell(i), vaultSlug))
+      const normItems = items.map(i => sanitizeDataviewHtml(rewriteInternalLinks(renderCell(i), vaultSlug)))
       const encoded = Buffer.from(JSON.stringify(normItems)).toString('base64')
       const el = container.createEl('div', { cls: 'dataview-result' })
       el.attrs['data-type'] = 'list'
       el.attrs['data-result'] = encoded
       el.attrs['data-vault'] = vaultSlug
     },
-    header(level: number, text: string) {
-      const h = container.createEl(`h${level}`, { cls: 'dataview-header' })
-      h.innerHTML = text
+    header(level: unknown, text: unknown) {
+      const h = container.createEl(`h${headerLevel(level)}`, { cls: 'dataview-header' })
+      h.innerHTML = sanitizeDataviewHtml(dvText(text))
     },
-    paragraph(text: string) {
+    paragraph(text: unknown) {
       const p = container.createEl('p')
-      p.innerHTML = text
+      p.innerHTML = sanitizeDataviewHtml(dvText(text))
     },
     // Returns the created element (like Obsidian's dv.el) so scripts can keep
     // mutating it — e.g. `.empty()`, `.createEl(...)`, `.setText(...)`.
@@ -935,9 +957,9 @@ function createDvContext(
       if (content) el.textContent = content
       return el
     },
-    span(text: string) {
+    span(text: unknown) {
       const s = container.createEl('span')
-      s.innerHTML = text
+      s.innerHTML = sanitizeDataviewHtml(dvText(text))
     },
   }
 
@@ -1103,9 +1125,11 @@ export async function executeDataviewJS(
     })
     await Promise.race([done, expired])
   } catch (err) {
-    return { html: `<div class="dataview-error">DataviewJS error: ${err}</div>`, css: '' }
+    return { html: `<div class="dataview-error">DataviewJS error: ${escapeHtml(String(err))}</div>`, css: '' }
   } finally {
     clearTimeout(timer)
   }
-  return { html: rewriteInternalLinks(getOutput(), vaultSlug), css: getCss() }
+  // O `href` de `a.internal-link` é reescrito na árvore do bloco (`prepareDvBlock`), não aqui: regex
+  // sobre o HTML serializado do El deslocava as aspas com um valor terminado em ` href=`.
+  return { html: getOutput(), css: getCss().replace(/<\/style/gi, m => '<\\' + m.slice(1)) }
 }

@@ -7,40 +7,65 @@ function isImage(filePath: string): boolean {
   return IMAGE_EXTS.has(ext)
 }
 
+// `![[caminho]]`, `![[caminho|legenda]]`, `![[caminho|legenda|120x80]]`. Global: o chamador usa
+// com `replace`, que reinicia o `lastIndex`.
+export const IMAGE_EMBED_RX = /!\[\[([^\]|]+?)((?:\|[^\]|]*)*)\]\]/g
+
+// Um embed de imagem lido: o `src` já resolvido, a legenda (texto puro, como o alt do Obsidian) e o
+// tamanho, se a última parte for `120` ou `120x80`. Os valores vêm crus: quem grava escapa.
+export interface ImageEmbed {
+  src: string
+  caption: string
+  width?: string
+  height?: string
+}
+
+// As partes de um casamento de `IMAGE_EMBED_RX`; null quando o alvo não é imagem (`![[Nota]]`).
+export function parseImageEmbed(
+  imgPath: string,
+  pipePart: string,
+  resolveImage: (p: string) => string,
+): ImageEmbed | null {
+  if (!isImage(imgPath.trim())) return null
+  const src = resolveImage(imgPath.trim())
+
+  // pipePart é algo como "" ou "|legenda" ou "|legenda|120" — separa as partes.
+  const parts: string[] = pipePart
+    ? pipePart.split('|').slice(1) // remove o primeiro vazio antes do primeiro `|`
+    : []
+
+  // Se a ÚLTIMA parte for um tamanho (`120` ou `120x80`), trata como width/height.
+  let width: string | undefined
+  let height: string | undefined
+  if (parts.length > 0) {
+    const last = parts[parts.length - 1].trim()
+    const sizeMatch = last.match(/^(\d+)(?:x(\d+))?$/)
+    if (sizeMatch) {
+      width = sizeMatch[1]
+      height = sizeMatch[2]
+      parts.pop()
+    }
+  }
+
+  return { src, caption: parts.join('|').trim(), width, height }
+}
+
 export function renderCaptions(
   markdown: string,
   resolveImage: (p: string) => string,
 ): string {
   return markdown.replace(
-    /!\[\[([^\]|]+?)((?:\|[^\]|]*)*)\]\]/g,
+    IMAGE_EMBED_RX,
     (original, imgPath, pipePart, offset: number, full: string) => {
-      if (!isImage(imgPath.trim())) return original
+      const embed = parseImageEmbed(imgPath, pipePart, resolveImage)
+      if (!embed) return original
 
       // A legenda é texto puro (no Obsidian ela é só o alt) e o src é atributo: os dois saem
       // escapados, como texto e como atributo.
-      const src = escapeHtml(resolveImage(imgPath.trim()))
-
-      // pipePart é algo como "" ou "|legenda" ou "|legenda|120" — separa as partes.
-      const parts: string[] = pipePart
-        ? pipePart.split('|').slice(1) // remove o primeiro vazio antes do primeiro `|`
-        : []
-
-      // Se a ÚLTIMA parte for um tamanho (`120` ou `120x80`), trata como width/height.
-      let width: string | undefined
-      let height: string | undefined
-      if (parts.length > 0) {
-        const last = parts[parts.length - 1].trim()
-        const sizeMatch = last.match(/^(\d+)(?:x(\d+))?$/)
-        if (sizeMatch) {
-          width = sizeMatch[1]
-          height = sizeMatch[2]
-          parts.pop()
-        }
-      }
-
-      const caption = escapeHtml(parts.join('|').trim())
+      const src = escapeHtml(embed.src)
+      const caption = escapeHtml(embed.caption)
       const sizeAttrs =
-        (width ? ` width="${width}"` : '') + (height ? ` height="${height}"` : '')
+        (embed.width ? ` width="${embed.width}"` : '') + (embed.height ? ` height="${embed.height}"` : '')
 
       let replacement: string
       if (caption) {

@@ -1,13 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import { executeDQL, executeDataviewJS } from '../../builder/plugins/dataview'
-import { renderColumns } from '../../builder/plugins/columns'
-import { renderCallouts } from '../../builder/plugins/callouts'
-import { applyObsidianCompat } from '../../builder/plugins/obsidian-compat'
-import { renderMarkdown } from '../../builder/markdown'
-import { replaceAsync } from '../../builder/pipeline'
+import { createBodyRenderer } from '../../builder/body-renderer'
+import { LinkResolver } from '../../builder/link-resolver'
 import type { PageMeta } from '../../builder/types'
 
-// Reproduz a composição do `makeRenderBody` do pipeline: o processamento de
+// O renderizador do corpo do pipeline (`createBodyRenderer`): o processamento de
 // dataview roda DENTRO da recursão (antes de columns/callouts), de modo que
 // blocos ```dataview / ```dataviewjs aninhados em callouts/columns — que só
 // perdem o prefixo `> ` (ou as cercas de coluna) após o desempacotamento —
@@ -32,30 +28,22 @@ const stubs: PageMeta[] = [
 const current = stubs[0]
 const noopResolve = (p: string) => p
 
-// Mesma ordem de passos do pipeline real (dataview PRIMEIRO, recursivo).
-function makeRenderBody(css: string[]) {
-  async function renderBody(md: string): Promise<string> {
-    md = await replaceAsync(md, /^```dataviewjs[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gm, async (_, code) => {
-      const { html, css: cssText } = await executeDataviewJS(code, stubs, current, 'myvault', noopResolve)
-      if (cssText) css.push(cssText)
-      return html
-    })
-    md = md.replace(/^```dataview[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gm, (_, query) =>
-      executeDQL(query.trim(), stubs, 'myvault'),
-    )
-    md = await renderColumns(md, renderBody)
-    md = await renderCallouts(md, renderBody)
-    md = applyObsidianCompat(md)
-    md = await renderMarkdown(md)
-    return md
-  }
-  return renderBody
+function renderBodyWith(css: string[]) {
+  return createBodyRenderer({
+    stubs,
+    current,
+    vaultSlug: 'myvault',
+    linkResolver: new LinkResolver([]),
+    resolveImage: noopResolve,
+    css,
+    nonce: 'n0',
+  })
 }
 
 describe('dataview aninhado (fix do pipeline)', () => {
   it('um bloco ```dataview dentro de um callout renderiza .dataview-result, não código bruto', async () => {
     const css: string[] = []
-    const renderBody = makeRenderBody(css)
+    const renderBody = renderBodyWith(css)
     const md = [
       '> [!info]+ Páginas relacionadas',
       '> ```dataview',
@@ -73,7 +61,7 @@ describe('dataview aninhado (fix do pipeline)', () => {
 
   it('um bloco ```dataview dentro de uma coluna renderiza .dataview-result', async () => {
     const css: string[] = []
-    const renderBody = makeRenderBody(css)
+    const renderBody = renderBodyWith(css)
     const md = [
       '````col',
       '```col-md',
@@ -93,7 +81,7 @@ describe('dataview aninhado (fix do pipeline)', () => {
 
   it('dataview de topo continua renderizando (sem regressão)', async () => {
     const css: string[] = []
-    const renderBody = makeRenderBody(css)
+    const renderBody = renderBodyWith(css)
     const md = ['```dataview', 'TABLE Tags FROM "Ensaios"', '```'].join('\n')
     const html = await renderBody(md)
     expect(html).toContain('class="dataview-result"')
@@ -102,7 +90,7 @@ describe('dataview aninhado (fix do pipeline)', () => {
 
   it('dataviewjs aninhado em callout captura CSS no array de contexto', async () => {
     const css: string[] = []
-    const renderBody = makeRenderBody(css)
+    const renderBody = renderBodyWith(css)
     const md = [
       '> [!info]+ Galeria',
       '> ```dataviewjs',

@@ -2,6 +2,7 @@
 
 import { useState, useMemo } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
+import { visibleText } from '@/lib/dataview-text'
 
 interface DataviewTableProps {
   columns: string[]
@@ -20,11 +21,14 @@ export function DataviewTable({ columns, rows }: DataviewTableProps) {
     [rows],
   )
 
+  // Texto que o leitor vê em cada célula; o filtro compara com ele, não com o HTML.
+  const textRows = useMemo(() => stringRows.map(row => row.map(visibleText)), [stringRows])
+
   const filtered = useMemo(() => {
     let r = stringRows
     if (search) {
       const q = search.toLowerCase()
-      r = r.filter(row => row.some(cell => cell.toLowerCase().includes(q)))
+      r = stringRows.filter((_, i) => textRows[i].some(cell => cell.toLowerCase().includes(q)))
     }
     if (sortCol !== null) {
       const idx = sortCol
@@ -35,7 +39,7 @@ export function DataviewTable({ columns, rows }: DataviewTableProps) {
       )
     }
     return r
-  }, [stringRows, search, sortCol, sortDir])
+  }, [stringRows, textRows, search, sortCol, sortDir])
 
   function toggleSort(i: number) {
     if (sortCol === i) setSortDir(d => (d === 'asc' ? 'desc' : 'asc'))

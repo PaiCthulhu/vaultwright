@@ -1,5 +1,7 @@
 import fs from 'fs'
 import path from 'path'
+import { fromHtml } from 'hast-util-from-html'
+import { toHtml } from 'hast-util-to-html'
 import type { VaultConfig } from '@/types'
 import type { PageMeta, PageComment, CommentThread } from './types'
 import { scanVault, scanCanvases, scanImages, noteTime } from './scanner'
@@ -8,16 +10,12 @@ import { extractFrontmatter, extractTags } from './frontmatter'
 import { LinkResolver } from './link-resolver'
 import { ImageHandler } from './image-handler'
 import { renderBanner, escapeTitleText } from './plugins/banners'
-import { renderColumns } from './plugins/columns'
-import { renderCaptions } from './plugins/captions'
-import { renderCallouts } from './plugins/callouts'
-import { applyObsidianCompat } from './plugins/obsidian-compat'
 import { renderCanvas, canvasTextSources } from './plugins/canvas'
 import { buildPageProperties, collectPropertyValues, PROPERTIES_MARKER, type PropertyRenderContext } from './plugins/properties'
 import { loadPropertyConfig } from './property-types'
 import { collectPropertyRelations } from './property-relations'
-import { executeDQL, executeDataviewJS } from './plugins/dataview'
-import { renderMarkdown } from './markdown'
+import { createBodyRenderer, type BodyRendererContext } from './body-renderer'
+import { newSlotNonce } from './dataview-slots'
 import { buildGraph } from './graph-builder'
 import { writeOutput, writePage, writeSummaries, writeAssets, toSummaries } from './writer'
 import { readPrevScanMs, selectFirstPages } from './first-pages'
@@ -50,21 +48,49 @@ function htmlToText(s: string): string {
     .toLowerCase()
 }
 
-// String.replace com substituto assíncrono. Os matches rodam em sequência, na
-// ordem do texto, para o CSS capturado sair na mesma ordem dos blocos.
-export async function replaceAsync(
-  s: string,
-  re: RegExp,
-  fn: (match: string, ...groups: string[]) => Promise<string>,
-): Promise<string> {
-  let out = ''
-  let last = 0
-  for (const m of s.matchAll(re)) {
-    out += s.slice(last, m.index) + await fn(m[0], ...m.slice(1))
-    last = m.index + m[0].length
-  }
-  return out + s.slice(last)
+// O valor de um atributo `id` como o rehype-stringify o grava entre aspas duplas (as mesmas
+// opções padrão do `hast-util-to-html`), para o título herdar o id byte a byte, mais `<` como
+// `&#x3C;` e `>` como `&#x3E;`, que o serializador deixa crus em atributo. O cliente corta o
+// banner no primeiro `</h1></div>` e o slot de Propriedades no primeiro `</h1>`
+// (`parseHtmlSegments`), e um id vindo de valor (`h.id = valor` num <h1> do El) com esses
+// caracteres cortava ali e soltava o resto como markup num segmento. O rehype-slug nunca os gera.
+function serializedId(id: string): string {
+  const html = toHtml({ type: 'element', tagName: 'h1', properties: { id }, children: [] })
+  return html.slice('<h1 id="'.length, -'"></h1>'.length).replace(/</g, '&#x3C;').replace(/>/g, '&#x3E;')
 }
+
+// Se o corpo começa por um <h1> cujo texto bate com o título, devolve o id dele (já escapado para
+// atributo entre aspas duplas) e o corpo sem ele; senão, null. A leitura é estrutural, pela árvore
+// com as posições na string, porque o serializador não escapa `<` nem `>` em atributo entre aspas
+// duplas: a regex de antes cortava num `</h1>` de dentro de um atributo e soltava o resto como
+// markup. O corpo restante é a string original fatiada no fim do <h1> (mais os espaços que a regex
+// engolia), sem reserializar, então uma página legítima sai byte a byte igual.
+export function splitTitleHeading(bodyHtml: string, title: string): { titleId: string; body: string } | null {
+  // Atalho: sem isto no começo, a árvore também não teria o <h1> como primeiro filho.
+  if (!/^\s*<h1\b/.test(bodyHtml)) return null
+  const tree = fromHtml(bodyHtml, { fragment: true, verbose: true })
+  const first = tree.children.find(c => !(c.type === 'text' && /^\s*$/.test(c.value)))
+  if (!first || first.type !== 'element' || first.tagName !== 'h1') return null
+  const start = first.position?.start.offset
+  const end = first.position?.end.offset
+  const tags = first.data?.position
+  // Só um <h1> no começo da string (nada de nó movido pelo parser) e com `</h1>` explícito.
+  if (start === undefined || end === undefined || !tags?.opening || !tags.closing) return null
+  if (!/^\s*$/.test(bodyHtml.slice(0, start))) return null
+  const contentStart = tags.opening.end.offset
+  const contentEnd = tags.closing.start.offset
+  if (contentStart === undefined || contentEnd === undefined) return null
+  // A mesma comparação de antes, sobre o conteúdo entre as tags de abrir e de fechar.
+  if (htmlToText(bodyHtml.slice(contentStart, contentEnd)) !== htmlToText(title)) return null
+  const id = first.properties.id
+  return {
+    titleId: typeof id === 'string' && id !== '' ? serializedId(id) : '',
+    body: bodyHtml.slice(end).replace(/^\s*/, ''),
+  }
+}
+
+// Mora em `body-renderer.ts`; re-exportado para quem já o importava daqui.
+export { replaceAsync } from './body-renderer'
 
 // Resolve a page's display title from the configured frontmatter property.
 // When `titleProperty` is a non-empty string and the frontmatter has a
@@ -149,43 +175,19 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
   // ── Passe 2: Renderização completa ──────────────────────────────────────────
   const pages: PageMeta[] = []
 
-  // Fábrica do renderizador recursivo do corpo, fechando sobre o contexto da
-  // página (`currentStub` para DataviewJS e `css` para coletar CSS capturado).
-  // O processamento de dataview roda DENTRO da recursão para também alcançar
-  // blocos ```dataview / ```dataviewjs aninhados em callouts/columns: estes só
-  // perdem o prefixo `> ` (ou as cercas de coluna) APÓS o desempacotamento, e
-  // só então as regexes ancoradas `^```...` casam.
-  function makeRenderBody(currentStub: PageMeta, css: string[]) {
-    // Renderizador recursivo do corpo: callouts e columns podem aninhar entre si.
-    // A recursão termina porque callouts removem o prefixo `> ` e columns removem as cercas.
-    async function renderBody(md: string): Promise<string> {
-      // 1. DataviewJS (recursivo — também pega blocos desempacotados de callouts/columns)
-      md = await replaceAsync(md, /^```dataviewjs[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gm, async (_, code) => {
-        const { html, css: cssText } = await executeDataviewJS(code, stubs, currentStub, vault.slug, p => imageHandler.resolve(p), { vaultRoot: vault.path })
-        if (cssText) css.push(cssText)
-        return html
-      })
-
-      // 2. DQL (dataview)
-      md = md.replace(/^```dataview[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gm, (_, query) => {
-        return executeDQL(query.trim(), stubs, vault.slug)
-      })
-
-      // 3-6. Render recursivo do corpo (callouts/columns aninham entre si).
-      // Cercas (````col / ```col-md) são limites mais fortes que blockquotes:
-      // extrair colunas ANTES dos callouts impede que a continuação lazy do
-      // callout engula a cerca de fechamento de uma coluna. As colunas internas a
-      // um callout são `> `-prefixadas (a regex de topo `^````col` as ignora);
-      // o callout remove o prefixo e a recursão de renderBody as processa.
-      md = await renderColumns(md, renderBody)
-      md = await renderCallouts(md, renderBody)
-      md = applyObsidianCompat(md)
-      md = renderCaptions(md, p => imageHandler.resolve(p))
-      md = linkResolver.replaceWikilinks(md, vault.slug)
-      return renderMarkdown(md)
-    }
-    return renderBody
-  }
+  // Contexto do renderizador do corpo (`createBodyRenderer`), comum a páginas e canvases. O nonce
+  // dos marcadores do Dataview é um por build.
+  const nonce = newSlotNonce()
+  const rendererCtx = (current: PageMeta, css: string[]): BodyRendererContext => ({
+    stubs,
+    current,
+    vaultSlug: vault.slug,
+    vaultRoot: vault.path,
+    linkResolver,
+    resolveImage: p => imageHandler.resolve(p),
+    css,
+    nonce,
+  })
 
   // Renderiza a nota `i`. Só lê stubs/imageHandler, então a ordem de chamada não muda o resultado.
   async function renderPage(i: number): Promise<PageMeta> {
@@ -202,7 +204,7 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
 
     // O renderizador recursivo do corpo processa dataview (incl. blocos aninhados
     // em callouts/columns), columns, callouts, compat, captions, wikilinks e md.
-    const renderBody = makeRenderBody(stub, pageCss)
+    const renderBody = createBodyRenderer(rendererCtx(stub, pageCss))
 
     // `md` é apenas o corpo sem frontmatter — sem pré-processamento de dataview.
     let bodyHtml = await renderBody(body)
@@ -212,18 +214,16 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
     // in-page anchors keep working) and the duplicate h1 is removed from the body.
     let titleId = ''
     {
-      const m = /^\s*<h1\b([^>]*)>([\s\S]*?)<\/h1>\s*/.exec(bodyHtml)
-      if (m && htmlToText(m[2]) === htmlToText(stub.title)) {
-        // `\s` antes do `id`: um `\b` também casaria o `id=` de um `data-id=`.
-        const idMatch = /\sid="([^"]*)"/.exec(m[1])
-        titleId = idMatch ? idMatch[1] : ''
-        bodyHtml = bodyHtml.slice(m[0].length)
+      const merged = splitTitleHeading(bodyHtml, stub.title)
+      if (merged) {
+        titleId = merged.titleId
+        bodyHtml = merged.body
       }
     }
 
     // With a banner, the title lives in the banner's <h1>; inherit the id there.
     // Without a banner, emit the special vault-page-title h1 (with the id).
-    // Só o id vem do <h1> do corpo (já escapado pelo rehype, entre aspas duplas); o texto do
+    // Só o id vem do <h1> do corpo (escapado de novo por `serializedId`, entre aspas duplas); o texto do
     // título é sempre o `stub.title` escapado. O substituto é função: `$&`/`$'` num id não
     // são padrões do String.replace.
     let banner = bannerHtml
@@ -380,7 +380,8 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
       tags: [],
       css: '',
     }
-    const canvasRenderBody = makeRenderBody(canvasStub, canvasCss)
+    // Um renderizador por canvas; cada nó de texto é uma chamada do render de fora.
+    const canvasRenderBody = createBodyRenderer(rendererCtx(canvasStub, canvasCss))
 
     const canvasHtml = await renderCanvas(
       jsonRaw,

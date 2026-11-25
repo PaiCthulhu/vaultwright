@@ -1,4 +1,5 @@
 import { slug } from 'github-slugger'
+import { safeAnchorId } from './anchor-id'
 import type { ScannedFile } from './scanner'
 
 const identity = (s: string): string => s
@@ -100,7 +101,7 @@ export class LinkResolver {
     if (!titleStr && headingStr) {
       const display = aliasStr || headingStr
       if (!display) return esc(original)
-      return `<a href="${esc(`#${slug(headingStr)}`)}">${esc(display)}</a>`
+      return `<a href="${esc(`#${safeAnchorId(slug(headingStr))}`)}">${esc(display)}</a>`
     }
 
     const resolved = this.resolve(titleStr)
@@ -108,7 +109,7 @@ export class LinkResolver {
     // Display vazio (ex.: leftover de embed não-imagem): mantém original.
     if (!display) return esc(original)
 
-    const fragment = headingStr ? `#${slug(headingStr)}` : ''
+    const fragment = headingStr ? `#${safeAnchorId(slug(headingStr))}` : ''
     if (resolved) {
       const href = `/vault/${vaultSlug}/${resolved.split('/').map(encodeURIComponent).join('/')}${fragment}`
       return `<a href="${esc(href)}">${esc(display)}</a>`

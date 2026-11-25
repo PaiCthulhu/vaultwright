@@ -154,3 +154,13 @@ describe('LinkResolver.replaceWikilinksEscaped', () => {
     expect(lr.replaceWikilinks('[[Notes/Xs]]', 's')).toBe('<span class="vault-dead-link">Notes/Xs</span>')
   })
 })
+
+describe('LinkResolver: âncora que esconderia global', () => {
+  it('[[#__next_f]] aponta para o id novo', () => {
+    expect(new LinkResolver([]).replaceWikilinks('[[#__next_f]]', 'test-vault')).toContain('href="#user-content-__next_f"')
+  })
+  it('[[Alvo#__init__]] aponta para o id novo', () => {
+    const lr = new LinkResolver([{ absolutePath: '/v/Alvo.md', relativePath: 'Notes/Alvo', title: 'Alvo' }])
+    expect(lr.replaceWikilinks('[[Alvo#__init__]]', 'test-vault')).toMatch(/#user-content-__init__"/)
+  })
+})

@@ -28,6 +28,8 @@ import remarkGfm from 'remark-gfm'
 import remarkRehype from 'remark-rehype'
 import rehypeStringify from 'rehype-stringify'
 import { slug } from 'github-slugger'
+import { safeAnchorId } from './anchor-id'
+import { isSafeUrl } from './url-safety'
 
 export interface CommentRenderOptions {
   vaultSlug: string
@@ -224,21 +226,6 @@ const FLOW_PARENTS = new Set(['root', 'blockquote', 'listItem'])
 const LINK_TYPES = new Set(['link', 'linkReference'])
 const WIKILINK = /\[\[([^\]|#]*)(?:#([^\]|]*))?(?:\|([^\]]*))?\]\]/g
 
-// Mesma lógica do `sanitizeUri` do micromark: sem `:` (ou com `/`, `?`, `#` antes dele) a URL
-// é relativa; senão o esquema tem de ser http, https ou mailto. Antes, a URL é limpa como o
-// navegador a lê (tab/LF/CR somem de qualquer posição, espaço e controles C0 das pontas), e o
-// que sobra começando com duas barras, normais ou invertidas em qualquer mistura (`//host`,
-// `/\host`, `\\host`), é relativo ao protocolo: aponta para outro site, então só o texto fica.
-function isSafeUrl(raw: string): boolean {
-  const url = raw.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '')
-  if (/^[/\\]{2}/.test(url)) return false
-  const colon = url.indexOf(':')
-  if (colon < 0) return true
-  const before = url.slice(0, colon)
-  if (/[/?#]/.test(before)) return true
-  return /^(https?|mailto)$/i.test(before)
-}
-
 const text = (value: string): MdNode => ({ type: 'text', value })
 
 // Link com href exato (como o `replaceWikilinks` do builder): o `normalizeUri` do
@@ -269,11 +256,11 @@ function wikilinkNodes(value: string, opts: CommentRenderOptions): MdNode[] {
     if (!titleStr && !headingStr) {
       node = null // wikilink inválido: mantém o original
     } else if (!titleStr) {
-      node = linkNode(`#${slug(headingStr)}`, aliasStr || headingStr)
+      node = linkNode(`#${safeAnchorId(slug(headingStr))}`, aliasStr || headingStr)
     } else {
       const display = aliasStr || titleStr
       const resolved = opts.resolveLink(titleStr)
-      const fragment = headingStr ? `#${slug(headingStr)}` : ''
+      const fragment = headingStr ? `#${safeAnchorId(slug(headingStr))}` : ''
       if (resolved) {
         const href = `/vault/${opts.vaultSlug}/${resolved.split('/').map(encodeURIComponent).join('/')}`
         node = linkNode(`${href}${fragment}`, display)

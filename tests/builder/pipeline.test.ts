@@ -3,8 +3,11 @@ import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import type { VaultConfig } from '../../types'
-import { buildVault } from '../../builder/pipeline'
+import { fromHtml } from 'hast-util-from-html'
+import type { Nodes } from 'hast'
+import { buildVault, splitTitleHeading } from '../../builder/pipeline'
 import { PROPERTIES_MARKER } from '../../builder/plugins/properties'
+import { parseHtmlSegments } from '../../lib/parse-html-segments'
 
 let TMP: string
 let vault: VaultConfig
@@ -544,5 +547,170 @@ describe('buildVault — banner tratado', () => {
         expect(read(B, f), f).toBe(read(A, f))
       }
     }
+  })
+})
+
+// S2: a fusão era regex sobre o HTML serializado, e o serializador não escapa `<` nem `>` em
+// atributo entre aspas duplas: um `</h1>` dentro de atributo cortava o cabeçalho no meio.
+describe('splitTitleHeading — fusão estrutural do <h1> com o título', () => {
+  it('h1 do corpo da nota: id herdado e o resto fatiado sem reserializar', () => {
+    expect(splitTitleHeading('<h1 id="minha-nota">Minha Nota</h1>\n<p>texto &#x26; mais</p>', 'Minha Nota'))
+      .toEqual({ titleId: 'minha-nota', body: '<p>texto &#x26; mais</p>' })
+  })
+
+  it('engole os espaços de antes e de depois, como a regex', () => {
+    expect(splitTitleHeading(' \n<h1 id="t">T</h1> \n\n<p>a</p>', 'T')).toEqual({ titleId: 't', body: '<p>a</p>' })
+  })
+
+  it('id reescapado como o rehype grava', () => {
+    expect(splitTitleHeading(`<h1 id="a$&#x27;b">Merge</h1>\n<p>x</p>`, 'Merge')?.titleId).toBe('a$&#x27;b')
+    expect(splitTitleHeading('<h1 id="a&#x26;b&#x22;c">M</h1>', 'M')?.titleId).toBe('a&#x26;b&#x22;c')
+  })
+
+  it('o id é o do atributo id, não o de um data-id', () => {
+    expect(splitTitleHeading('<h1 data-id="errado" id="certo">Dado</h1>', 'Dado')?.titleId).toBe('certo')
+  })
+
+  it('h1 sem id: funde sem id', () => {
+    expect(splitTitleHeading('<h1>Dado</h1><p>x</p>', 'Dado')).toEqual({ titleId: '', body: '<p>x</p>' })
+  })
+
+  it('mesma comparação de texto de hoje (entidades, traços, caixa)', () => {
+    expect(splitTitleHeading('<h1 id="a">A &#x26; B — c</h1>', 'a & b - C')?.titleId).toBe('a')
+    expect(splitTitleHeading('<h1 id="a"><b>X</b> Y</h1>', '<b>X</b> Y')?.titleId).toBe('a')
+  })
+
+  it('sem fusão: texto diferente, primeiro filho que não é h1, comentário antes', () => {
+    expect(splitTitleHeading('<h1 id="a">Outro</h1>', 'Título')).toBeNull()
+    expect(splitTitleHeading('<p>x</p><h1>Título</h1>', 'Título')).toBeNull()
+    expect(splitTitleHeading('<!-- c --><h1>Título</h1>', 'Título')).toBeNull()
+    expect(splitTitleHeading('<h2>Título</h2>', 'Título')).toBeNull()
+    expect(splitTitleHeading('', 'Título')).toBeNull()
+  })
+
+  it('</h1> dentro de atributo de um filho do h1 não corta o cabeçalho (dv.header)', () => {
+    const body = '<h1 class="dataview-header" id="ficha2"><b title="<x>Ficha2</h1><img src=x onerror=alert(8) "></b></h1>\n<p>Resto da ficha.</p>'
+    expect(splitTitleHeading(body, 'Ficha2')).toEqual({ titleId: 'ficha2', body: '<p>Resto da ficha.</p>' })
+  })
+
+  it('</h1> e > dentro de atributo do próprio h1 não cortam o cabeçalho (El)', () => {
+    const body = '<h1 title="<x>TituloEl</h1><img src=x onerror=alert(13) " id="tituloel">TituloEl</h1>\n<p>Resto.</p>'
+    expect(splitTitleHeading(body, 'TituloEl')).toEqual({ titleId: 'tituloel', body: '<p>Resto.</p>' })
+  })
+
+  it('h1 com o título só dentro de atributo e texto diferente: não funde, e o corpo fica inteiro', () => {
+    const body = '<h1 title="<x>Z</h1><img src=x onerror=alert(7) ">Outro</h1><p>r</p>'
+    expect(splitTitleHeading(body, 'Z')).toBeNull()
+  })
+})
+
+describe('buildVault — fusão do <h1> com valor hostil em atributo', () => {
+  const page = (out: string, p: string) => JSON.parse(fs.readFileSync(path.join(out, 'v', 'pages', p + '.json'), 'utf-8'))
+  const handlers = (html: string): string[] => {
+    const found: string[] = []
+    const stack: Nodes[] = [fromHtml(html, { fragment: true })]
+    while (stack.length > 0) {
+      const n = stack.pop()!
+      if (n.type === 'element') for (const k of Object.keys(n.properties)) if (/^on/i.test(k)) found.push(`${n.tagName} ${k}`)
+      if ('children' in n) stack.push(...n.children)
+    }
+    return found
+  }
+
+  it('dv.header(1, valor) e h1 do El com </h1> em atributo não soltam handler', async () => {
+    write('Fichas/Ficha2.md', [
+      '---',
+      'cabecalho: "<b title=\\"<x>Ficha2</h1><img src=x onerror=alert(8) \\"></b>"',
+      '---',
+      '```dataviewjs',
+      'dv.header(1, dv.current().cabecalho)',
+      '```',
+      '',
+      'Resto da ficha.',
+      '',
+    ].join('\n'))
+    write('Fichas/TituloEl.md', [
+      '---',
+      'dica: "<x>TituloEl</h1><img src=x onerror=alert(13) "',
+      '---',
+      '```dataviewjs',
+      "const h = dv.container.createEl('h1', { text: 'TituloEl' })",
+      'h.title = dv.current().dica',
+      '```',
+      '',
+      'Resto.',
+      '',
+    ].join('\n'))
+    const out = path.join(TMP, 'out')
+    await buildVault(vault, { dataRoot: out })
+    const ficha = page(out, 'Fichas/Ficha2').html as string
+    expect(handlers(ficha)).toEqual([])
+    // O h1 do bloco não tem texto visível (só o atributo), então o rehype-slug lhe dá id vazio.
+    expect(ficha).toContain('<h1 class="vault-page-title">Ficha2</h1>')
+    expect(ficha.match(/<h1/g)).toHaveLength(1)
+    expect(ficha).toContain('<p>Resto da ficha.</p></article>')
+    const el = page(out, 'Fichas/TituloEl').html as string
+    expect(handlers(el)).toEqual([])
+    expect(el).toContain('<h1 class="vault-page-title" id="tituloel">TituloEl</h1>')
+    expect(el.match(/<h1/g)).toHaveLength(1)
+  })
+
+  // N1: o id do <h1> fundido vai para o banner e para o título. O cliente corta o banner no
+  // primeiro `</h1></div>` e o slot de Propriedades no primeiro `</h1>`, então um id vindo de
+  // valor com `<`/`>` crus cortava ali e soltava o resto como markup num segmento.
+  it('id do h1 do El vindo de valor não corta o banner nem o título no cliente (N1)', async () => {
+    const note = (title: string, front: string[]) => [
+      '---', ...front, '---',
+      '```dataviewjs',
+      `const h = dv.container.createEl("h1", { text: "${title}" })`,
+      'h.id = dv.current().ancora',
+      '```', '', 'Resto.', '',
+    ].join(String.fromCharCode(10))
+    write('Notas/ComBanner.md', note('ComBanner', ['cover: capa.png', 'ancora: "a</h1></div><img src=x onerror=alert(91)>"']))
+    write('Notas/SemBanner.md', note('SemBanner', ['ancora: "c</h1><img src=x onerror=alert(93)>"']))
+    const out = path.join(TMP, 'out')
+    await buildVault(vault, { dataRoot: out })
+    for (const p of ['Notas/ComBanner', 'Notas/SemBanner']) {
+      const meta = page(out, p)
+      const segs = parseHtmlSegments(meta.html, { properties: Array.isArray(meta.properties) })
+      const found = segs.flatMap(s => (s.type === 'html' || s.type === 'banner' ? handlers(s.html) : []))
+      expect(found).toEqual([])
+      expect(segs.map(s => s.type)).toContain('properties')
+    }
+    const banner = page(out, 'Notas/ComBanner').html as string
+    expect(banner).toContain('<h1 class="vault-banner-title" id="a&#x3C;/h1&#x3E;&#x3C;/div&#x3E;&#x3C;img src=x onerror=alert(91)&#x3E;">ComBanner</h1></div>')
+    expect(parseHtmlSegments(banner, { properties: true })[0].type).toBe('banner')
+    const titled = page(out, 'Notas/SemBanner').html as string
+    expect(titled).toContain('<h1 class="vault-page-title" id="c&#x3C;/h1&#x3E;&#x3C;img src=x onerror=alert(93)&#x3E;">SemBanner</h1>' + PROPERTIES_MARKER)
+  })
+})
+
+describe('buildVault — saída do Dataview em marcador', () => {
+  it('página e canvas trocam os marcadores, e dois builds dão o mesmo HTML', async () => {
+    const block = (text: string) => '```dataviewjs\ndv.paragraph("' + text + '")\n```'
+    write('Notas/Dv.md', '# Dv\n\n' + block('no topo') + '\n\n> [!info]\n> ' + block('no callout').split('\n').join('\n> ') + '\n')
+    write('Mapas/Dv.canvas', JSON.stringify({
+      nodes: [
+        { id: '1', type: 'text', text: block('nó um'), x: 0, y: 0, width: 100, height: 50 },
+        { id: '2', type: 'text', text: block('nó dois'), x: 0, y: 100, width: 100, height: 50 },
+      ],
+      edges: [],
+    }))
+    const A = path.join(TMP, 'outA')
+    const B = path.join(TMP, 'outB')
+    await buildVault(vault, { dataRoot: A })
+    await buildVault(vault, { dataRoot: B })
+    const html = (root: string, page: string): string =>
+      JSON.parse(fs.readFileSync(path.join(root, 'v', 'pages', page + '.json'), 'utf-8')).html
+    const page = html(A, 'Notas/Dv')
+    expect(page).toContain('<p>no topo</p>')
+    expect(page).toContain('<p>no callout</p>')
+    const canvas = html(A, 'Mapas/Dv')
+    expect(canvas).toContain('<p>nó um</p>')
+    expect(canvas).toContain('<p>nó dois</p>')
+    for (const h of [page, canvas]) expect(h).not.toContain('data-dv-slot')
+    // Cada build tem o seu nonce, e ele não aparece na saída.
+    expect(html(B, 'Notas/Dv')).toBe(page)
+    expect(html(B, 'Mapas/Dv')).toBe(canvas)
   })
 })

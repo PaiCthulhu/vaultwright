@@ -26,3 +26,16 @@ describe('renderMarkdown — LaTeX math', () => {
     expect(html).toContain('$100')
   })
 })
+
+describe('renderMarkdown: ids que escondem globais', () => {
+  it('cabeçalho __next_f ganha prefixo', async () => {
+    expect(await renderMarkdown('## __next_f')).toContain('id="user-content-__next_f"')
+  })
+  it('name que começa com __ ganha prefixo', async () => {
+    expect(await renderMarkdown('<a name="__x"></a>')).toContain('name="user-content-__x"')
+  })
+  it('id legítimo com _ simples e o id de footnote não mudam', async () => {
+    expect(await renderMarkdown('## _x')).toContain('id="_x"')
+    expect(await renderMarkdown('oi[^1]\n\n[^1]: nota')).toContain('id="user-content-fn-1"')
+  })
+})

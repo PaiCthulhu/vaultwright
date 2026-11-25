@@ -6,6 +6,8 @@ import { LinkResolver } from '../../../builder/link-resolver'
 import { applyObsidianCompat } from '../../../builder/plugins/obsidian-compat'
 import { renderCaptions } from '../../../builder/plugins/captions'
 import { renderMarkdown } from '../../../builder/markdown'
+import { toHtml } from 'hast-util-to-html'
+import { prepareDvBlock } from '../../../builder/dataview-slots'
 
 function makePage(overrides: Partial<PageMeta> & { path: string; title: string }): PageMeta {
   return {
@@ -27,6 +29,13 @@ const pages: PageMeta[] = [
 const current = pages[0]
 
 const noopResolve = (p: string) => p
+
+// A saída de um bloco DataviewJS como entra na página: o `href` de `a.internal-link` é reescrito
+// na árvore do bloco (`prepareDvBlock`), não por regex sobre o HTML serializado.
+function asBlock(html: string, vaultSlug: string): string {
+  const lr = new LinkResolver([])
+  return toHtml(prepareDvBlock(html, { vaultSlug, wikilinks: t => lr.replaceWikilinksEscaped(t, vaultSlug), resolveImage: p => p }))
+}
 
 // O placeholder que o builder escreve, lido como o cliente lê (`parseHtmlSegments`).
 function dqlTable(query: string, from: PageMeta[] = pages): { columns: string[]; rows: unknown[][] } {
@@ -220,14 +229,14 @@ describe('executeDQL', () => {
       ['LIST FROM "Exemplares" WHERE a = "**b**c"', 'WHERE a = "**b**c"'],
       ['LIST FROM "Exemplares" WHERE a = "![[img.png|legenda]]"', 'WHERE a = "![[img.png|legenda]]"'],
     ])('o aviso sai literal depois do resto do pipeline (%s)', async (query, expected) => {
-      const html = await throughPipeline(executeDQL(query, pages, 'myvault'))
+      const html = await throughLegacyStringSteps(executeDQL(query, pages, 'myvault'))
       expect(html).not.toMatch(/<a |<mark>|<strong>|<img /)
       expect(decodeEntities(noticeCode(html))).toBe(expected)
     })
   })
 
   it('rótulo com ** chega inteiro à tabela depois do resto do pipeline', async () => {
-    const html = await throughPipeline(executeDQL('TABLE WITHOUT ID Patamar AS "**Nível** _x_ ~y~" FROM "Exemplares"', pages, 'myvault'))
+    const html = await throughLegacyStringSteps(executeDQL('TABLE WITHOUT ID Patamar AS "**Nível** _x_ ~y~" FROM "Exemplares"', pages, 'myvault'))
     const seg = parseHtmlSegments(html).find(s => s.type === 'dataview-table')
     expect(seg).toMatchObject({ columns: ['**Nível** _x_ ~y~'] })
   })
@@ -282,8 +291,11 @@ describe('executeDQL', () => {
   })
 })
 
-// Os passos do pipeline que rodam depois do Dataview (ver `makeRenderBody`).
-async function throughPipeline(md: string): Promise<string> {
+// Defesa redundante: os passos de string que, antes do `createBodyRenderer`, rodavam sobre a saída
+// do Dataview. Hoje ela vira marcador e o DQL não passa mais por eles (o render de verdade está em
+// `dataview-slots.test.ts`); o helper continua conferindo que o aviso do DQL sobreviveria a eles,
+// caso um passo de string volte a ver a saída.
+async function throughLegacyStringSteps(md: string): Promise<string> {
   const lr = new LinkResolver([{ absolutePath: '/v/Cidade.md', relativePath: 'Notas/Cidade', title: 'Cidade' }])
   return renderMarkdown(lr.replaceWikilinks(renderCaptions(applyObsidianCompat(md), p => p), 'myvault'))
 }
@@ -426,7 +438,8 @@ describe('executeDataviewJS', () => {
         attr: { 'data-href': 'Ensaios/Subpasta/Lambda', href: 'Ensaios/Subpasta/Lambda' },
       })
     `
-    const { html } = await executeDataviewJS(code, pages, current, 'my-vault', noopResolve)
+    const { html: raw } = await executeDataviewJS(code, pages, current, 'my-vault', noopResolve)
+    const html = asBlock(raw, 'my-vault')
     expect(html).toContain('href="/vault/my-vault/Ensaios/Subpasta/Lambda"')
     // The standalone href is rewritten (data-href may stay raw, which is fine).
     expect(html).not.toMatch(/(\s)href="Ensaios\/Subpasta\/Lambda"/)
@@ -444,7 +457,8 @@ describe('executeDataviewJS', () => {
         attr: { href: 'Pasta & Cia/Seção Ação/Nota Exemplo' },
       })
     `
-    const { html } = await executeDataviewJS(code, pages, current, 'my-vault', noopResolve)
+    const { html: raw } = await executeDataviewJS(code, pages, current, 'my-vault', noopResolve)
+    const html = asBlock(raw, 'my-vault')
     expect(html).toContain(
       'href="/vault/my-vault/Pasta%20%26%20Cia/Se%C3%A7%C3%A3o%20A%C3%A7%C3%A3o/Nota%20Exemplo"',
     )
@@ -604,9 +618,10 @@ describe('executeDataviewJS — data-props em .dv-card', () => {
   })
 
   it('usa o data-href cru (não o href reescrito) para resolver a página', async () => {
-    // Mesmo após rewriteInternalLinks alterar href, data-props deve ter sido
+    // Mesmo com o href reescrito na árvore do bloco, data-props deve ter sido
     // resolvido pelo caminho cru e estar presente.
-    const { html } = await executeDataviewJS(GALLERY, cardPages, cardPages[0], 'my-vault', noopResolve)
+    const { html: raw } = await executeDataviewJS(GALLERY, cardPages, cardPages[0], 'my-vault', noopResolve)
+    const html = asBlock(raw, 'my-vault')
     expect(html).toContain('href="/vault/my-vault/Exemplares/Alfa"')
     expect(html).toContain('data-props=')
   })
@@ -711,5 +726,146 @@ describe('executeDataviewJS — galeria de imagens inline', () => {
     // O guard de getElementById deve impedir a segunda injeção do <style>
     const occurrences = css.split('.dv-fotos-card').length - 1
     expect(occurrences).toBe(1)
+  })
+})
+
+describe('valores de propriedade (TASK-583)', () => {
+  const PROBE = '<img src=x onerror=alert(1)>'
+  const stubs: PageMeta[] = [
+    makePage({ path: 'Notes/Sonda', title: 'Sonda', frontmatter: { v: PROBE } }),
+    makePage({ path: 'Notes/Ok', title: 'Ok', frontmatter: { v: '<b>ok</b>' } }),
+    makePage({ path: 'Notes/Hostil/Nota', title: 'A <b>&</b>', frontmatter: {} }),
+  ]
+  const run = (code: string) => executeDataviewJS(code, stubs, stubs[0], 'test-vault', p => p)
+  const tableFrom = (html: string) => {
+    const b64 = html.match(/data-result="([^"]+)"/)?.[1] ?? ''
+    return JSON.parse(Buffer.from(b64, 'base64').toString('utf-8')) as unknown[]
+  }
+
+  it('DQL TABLE limpa a célula', () => {
+    const rows = dqlTable('TABLE v FROM "Notes/Sonda"', stubs).rows
+    const cell = String(rows[0][1])
+    expect(cell).not.toMatch(/onerror/i)
+    expect(cell).toContain('<img src="x">')
+  })
+
+  it('DQL LIST limpa o item', () => {
+    expect(JSON.stringify(dqlList('LIST v FROM "Notes/Sonda"', stubs))).not.toMatch(/onerror/i)
+  })
+
+  it('file.link escapa o título', () => {
+    const item = String(dqlList('LIST FROM "Notes/Hostil"', stubs)[0])
+    // O título é texto: nenhum <b> vivo; o limpador só reserializa as entidades.
+    expect(item).not.toContain('<b>')
+    expect(decodeEntities(item.replace(/^<a [^>]*>|<\/a>$/g, ''))).toBe('A <b>&</b>')
+  })
+
+  it('dv.table e dv.list limpam', async () => {
+    const { html } = await run(`dv.table(["v"], dv.pages('"Notes/Sonda"').map(p => [p.v])); dv.list(dv.pages('"Notes/Sonda"').map(p => p.v))`)
+    expect(JSON.stringify(tableFrom(html))).not.toMatch(/onerror/i)
+    expect(html).toContain('data-type="list"')
+  })
+
+  it('dv.list mantém file.link concatenado com HTML simples', async () => {
+    const { html } = await run(`dv.list(dv.pages('"Notes/Ok"').map(p => p.file.link + " — " + p.v))`)
+    const items = tableFrom(html.slice(html.indexOf('data-type="list"')))
+    expect(items[0]).toBe('<a href="/vault/test-vault/Notes/Ok">Ok</a> — <b>ok</b>')
+  })
+
+  it('header, paragraph e span limpam', async () => {
+    const { html } = await run('const v = dv.current().v; dv.header(2, v); dv.paragraph(v); dv.span(v)')
+    expect(html).not.toMatch(/onerror/i)
+  })
+
+  it('header com texto puro não muda', async () => {
+    expect((await run('dv.header(2, "Título")')).html).toBe('<h2 class="dataview-header">Título</h2>')
+  })
+
+  // S5: o nível ia cru para o nome da tag (`h${level}`).
+  it.each([
+    ['2 onmouseover=alert(1) x', 'h1'],
+    ['"3"', 'h3'],
+    ['2.7', 'h2'],
+    ['0', 'h1'],
+    ['-4', 'h1'],
+    ['9', 'h6'],
+    ['null', 'h1'],
+    ['undefined', 'h1'],
+    ['Infinity', 'h1'],
+    ['NaN', 'h1'],
+    ['[]', 'h1'],
+  ])('nível do header vira 1 a 6 (%s → %s)', async (level, tag) => {
+    const stubsNivel = [makePage({ path: 'Notes/N', title: 'N', frontmatter: { nivel: '2 onmouseover=alert(1) x' } })]
+    const code = level.startsWith('2 on') ? 'dv.header(dv.current().nivel, "Seção")' : `dv.header(${level}, "Seção")`
+    const { html } = await executeDataviewJS(code, stubsNivel, stubsNivel[0], 'test-vault', p => p)
+    expect(html).toBe(`<${tag} class="dataview-header">Seção</${tag}>`)
+  })
+
+  it.each([1, 2, 3, 4, 5, 6])('nível numérico válido sai como antes (%i)', async level => {
+    expect((await run(`dv.header(${level}, "S")`)).html).toBe(`<h${level} class="dataview-header">S</h${level}>`)
+  })
+
+  // Um `</textarea>` cru num atributo fecharia o pai `textarea` (ou `title`, `script`…) quando a
+  // saída do bloco é parseada; com `<` e `>` escapados, o valor fica inteiro no atributo.
+  it('o El escapa &, aspas, < e > em atributo', async () => {
+    const { html } = await run(
+      `const t = dv.container.createEl("textarea"); const a = t.createEl("a"); a.title = '</textarea><img src=x onerror=alert(1)> & "q"'`,
+    )
+    expect(html).toBe('<textarea><a title="&lt;/textarea&gt;&lt;img src=x onerror=alert(1)&gt; &amp; &quot;q&quot;"></a></textarea>')
+  })
+
+  // F1: `String(undefined)` mostrava "undefined".
+  it('header, paragraph e span com undefined ou null saem vazios', async () => {
+    expect((await run('dv.paragraph(dv.current().semcampo)')).html).toBe('<p></p>')
+    expect((await run('dv.header(3, null)')).html).toBe('<h3 class="dataview-header"></h3>')
+    expect((await run('dv.span(undefined)')).html).toBe('<span></span>')
+    expect((await run('dv.span(null); dv.paragraph(null); dv.header(2)')).html).toBe('<span></span><p></p><h2 class="dataview-header"></h2>')
+  })
+
+  it('header, paragraph e span com 0 e false mostram "0" e "false"', async () => {
+    expect((await run('dv.span(0); dv.paragraph(false); dv.header(2, 0)')).html)
+      .toBe('<span>0</span><p>false</p><h2 class="dataview-header">0</h2>')
+  })
+
+  // S1: a regex das células roda antes da limpeza, que reparseia e filtra; um deslocamento de
+  // aspas ali não solta handler.
+  it('célula com a.internal-link e valor terminado em " href=" sai sem handler', async () => {
+    const cell = '<a class="internal-link" title="Fulano href=" aria-label=" onmouseover=alert(1) x" href="Notes/Ok">abrir</a>'
+    const { html } = await run(`dv.table(["c"], [[${JSON.stringify(cell)}]]); dv.list([${JSON.stringify(cell)}])`)
+    const all = [...html.matchAll(/data-result="([^"]+)"/g)].map(m => Buffer.from(m[1], 'base64').toString('utf-8'))
+    expect(all).toHaveLength(2)
+    for (const payload of all) {
+      expect(payload).not.toMatch(/onmouseover/i)
+      expect(payload).not.toMatch(/\son\w+=/i)
+    }
+  })
+
+  it('célula DQL com a.internal-link e valor terminado em " href=" sai sem handler', () => {
+    const v = '<a class="internal-link" title="Fulano href=" aria-label=" onmouseover=alert(1) x" href="Notes/Ok">abrir</a>'
+    const s = [makePage({ path: 'Notes/C', title: 'C', frontmatter: { v } })]
+    const cell = String(dqlTable('TABLE v FROM "Notes/C"', s).rows[0][1])
+    expect(cell).not.toMatch(/onmouseover/i)
+  })
+
+  it('número em text: não derruba o bloco', async () => {
+    const { html } = await run('dv.container.createEl("b", { text: 7 }); dv.el("i", 8)')
+    expect(html).toContain('<b>7</b>')
+    expect(html).toMatch(/<i[^>]*>8<\/i>/)
+  })
+
+  it('mensagem de erro sai escapada', async () => {
+    const { html } = await run('throw new Error("<img src=x onerror=alert(1)>")')
+    expect(html).toContain('&lt;img')
+    expect(html).not.toContain('<img')
+  })
+
+  it('CSS capturado não fecha o <style>', async () => {
+    const { css } = await run(`
+      const s = document.createElement('style')
+      s.innerHTML = 'a{} </STYLE><img src=x onerror=alert(1)>'
+      document.head.appendChild(s)
+    `)
+    expect(css).not.toMatch(/<\/style/i)
+    expect(css).toContain('<\\/STYLE')
   })
 })

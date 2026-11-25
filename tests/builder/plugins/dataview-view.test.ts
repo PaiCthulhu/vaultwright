@@ -2,7 +2,9 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { toHtml } from 'hast-util-to-html'
 import { executeDataviewJS } from '../../../builder/plugins/dataview'
+import { prepareDvBlock } from '../../../builder/dataview-slots'
 import type { PageMeta } from '../../../builder/types'
 
 // Cobre o que as views do tipo `await dv.view("_views/cards", {...})` precisam
@@ -192,9 +194,11 @@ describe('executeDataviewJS — DOM de um renderizador compartilhado', () => {
       dv.container.appendChild(a);
       dv.container.appendChild(img);
     `)
-    expect(html).toContain('href="/vault/myvault/Pasta/Alfa"')
-    expect(html).toContain('title="dica"')
+    expect(html).toContain('<a class="internal-link" href="Pasta/Alfa" title="dica"></a>')
     expect(html).toContain('<img loading="lazy" src="capa.png">')
+    // O href cru do link interno é reescrito na árvore do bloco, ao entrar na página.
+    const block = toHtml(prepareDvBlock(html, { vaultSlug: 'myvault', wikilinks: t => t, resolveImage: p => p }))
+    expect(block).toContain('<a class="internal-link" href="/vault/myvault/Pasta/Alfa" title="dica"></a>')
   })
 
   it('classe no dv.container embrulha a saída num div com essa classe', async () => {
