@@ -24,6 +24,7 @@ import {
 import type { PageMeta, PageProperty, PropertyJson, PropertyLock, PropertyType, PropertyValue } from '../types'
 import { chipColor, type ChosenColors } from '@/lib/property-color'
 import { isNoteItem } from '@/lib/wikilink-label'
+import { nfc } from '@/lib/nfc'
 
 // Wikilink de imagem: `[[pasta/img.png]]` ou `[[img.png|alias]]`.
 const IMAGE_WIKILINK_RE = /^\[\[(.+\.(?:png|jpe?g|gif|webp|svg|avif))(?:\|[^\]]*)?\]\]$/i
@@ -241,18 +242,20 @@ export function compareText(a: string, b: string): number {
  * arquivo (usadas ou não), e depois os valores usados fora da lista, em pt-BR.
  * Linha travada não entra; uma string solta com
  * mismatch numa propriedade de lista entra aparada, porque vai virar item de lista
- * (e os itens de lista já vêm aparados da normalização).
+ * (e os itens de lista já vêm aparados da normalização). Valores iguais em NFC (acento
+ * composto ou decomposto) entram uma vez: com a grafia da opção, quando há uma; senão em NFC.
  */
 export function collectPropertyValues(
   pages: Pick<PageMeta, 'properties'>[],
   config: PropertyConfig = EMPTY_PROPERTY_CONFIG,
 ): Record<string, string[]> {
+  // Por chave exata, os valores já em NFC.
   const byKey = new Map<string, Set<string>>()
   const add = (key: string, v: string) => {
     if (v === '') return
     const values = byKey.get(key)
-    if (values) values.add(v)
-    else byKey.set(key, new Set([v]))
+    if (values) values.add(nfc(v))
+    else byKey.set(key, new Set([nfc(v)]))
   }
   for (const page of pages) {
     for (const row of page.properties ?? []) {
@@ -272,10 +275,13 @@ export function collectPropertyValues(
     [...byKey]
       .sort(([a], [b]) => compareText(a, b))
       .map(([key, values]) => {
-        const options = lookupSelectOptions(config, key)
-        if (!options) return [key, [...values].sort(compareText)]
-        // Opções na ordem do arquivo (usadas ou não), depois os usados fora delas.
-        const extra = [...values].filter(v => !options.includes(v)).sort(compareText)
+        const declared = lookupSelectOptions(config, key)
+        if (!declared) return [key, [...values].sort(compareText)]
+        // Opções na ordem do arquivo (usadas ou não, uma vez por forma NFC), depois os usados
+        // fora delas.
+        const seen = new Set<string>()
+        const options = declared.filter(o => !seen.has(nfc(o)) && seen.add(nfc(o)))
+        const extra = [...values].filter(v => !seen.has(v)).sort(compareText)
         return [key, [...options, ...extra]]
       }),
   )

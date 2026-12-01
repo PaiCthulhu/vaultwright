@@ -465,10 +465,17 @@ describe('collectPropertyValues', () => {
   })
 
   it('desempata por unidade de código quando o localeCompare empata', () => {
-    const nfc = 'é'
-    const nfd = 'é'
-    const out = collectPropertyValues([{ properties: [row('genres', 'multitext', [nfc, nfd])] }])
-    expect(out.genres).toEqual([nfd, nfc])
+    // O hífen suave é ignorado pelo collator: os dois empatam e a unidade de código decide.
+    const soft = 'a\u00ADb'
+    const out = collectPropertyValues([{ properties: [row('genres', 'multitext', [soft, 'ab'])] }])
+    expect(out.genres).toEqual(['ab', soft])
+  })
+
+  it('NFC e NFD do mesmo texto viram uma entrada, em NFC', () => {
+    const nfc = '\u00e9'
+    const nfd = 'e\u0301'
+    const out = collectPropertyValues([{ properties: [row('genres', 'multitext', [nfd, nfc])] }])
+    expect(out.genres).toEqual([nfc])
   })
 
   it('linha travada não entra', () => {

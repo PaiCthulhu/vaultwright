@@ -55,6 +55,12 @@ describe('relationCreate', () => {
   it('recusa nome inválido', () => {
     expect(relationCreate('a|b', rel, [])).toBeNull()
   })
+  it('grava o nome em NFC e compara em NFC', () => {
+    const nfd = 'Ação' // "Ação" decomposto
+    expect(relationCreate(`Nova ${nfd}`, null, [])).toBe('[[Nova Ação]]')
+    expect(relationCreate(nfd, rel, [])).toBeNull() // o candidato Games/Ação está em NFC
+    expect(relationCreate(`${nfd} Nova`, null, ['[[Ação Nova|X]]'])).toBeNull()
+  })
 })
 
 describe('relationExclude', () => {
@@ -79,6 +85,9 @@ describe('relationEnterPick', () => {
   })
   it('nome de nota já escolhida (item cru) conta como escolhido', () => {
     expect(relationEnterPick(entries, 'nova', ['[[Nova]]'], rel)).toEqual({ chosen: true })
+  })
+  it('o alvo do item escolhido compara em NFC com o texto digitado', () => {
+    expect(relationEnterPick(entries, 'ação nova', ['[[Ação Nova|X]]'], rel)).toEqual({ chosen: true })
   })
 })
 

@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import type { PageMeta, BuildGraph, PageSummary, RelationCandidate, RelationEntry } from '@/builder/types'
+import type { PageMeta, BuildGraph, PageSummary, RelationCandidate, RelationEntry, BaseSummary } from '@/builder/types'
 import type { TreeNode } from '@/lib/vault-tree'
 
 // Calculado na chamada (e não no carregamento do módulo) para que testes possam trocar o cwd.
@@ -136,6 +136,47 @@ export function getPropertyRelation(slug: string, key: string): RelationEntry | 
   } catch {
     return null
   }
+}
+
+// Bases do vault (bases.json). Ausente, ilegível ou de forma errada dá []; uma entrada de
+// forma errada sai, e das listas de chaves só ficam os itens texto.
+export function getBases(slug: string): BaseSummary[] {
+  const safe = sanitizeSlug(slug)
+  if (!safe) return []
+  let raw: unknown
+  try {
+    raw = JSON.parse(fs.readFileSync(path.join(dataRoot(), safe, 'bases.json'), 'utf-8'))
+  } catch {
+    return []
+  }
+  if (!Array.isArray(raw)) return []
+  const texts = (x: unknown): string[] | null =>
+    Array.isArray(x) ? x.filter((i): i is string => typeof i === 'string') : null
+  const out: BaseSummary[] = []
+  for (const e of raw) {
+    if (typeof e !== 'object' || e === null || Array.isArray(e)) continue
+    const b = e as Record<string, unknown>
+    const keys = texts(b.keys)
+    const filterKeys = texts(b.filterKeys)
+    const viewFilterKeys = texts(b.viewFilterKeys)
+    const formulaKeys = texts(b.formulaKeys)
+    if (
+      typeof b.path !== 'string' || typeof b.supported !== 'boolean' || typeof b.noteCount !== 'number' ||
+      (b.reason !== undefined && typeof b.reason !== 'string') ||
+      !keys || !filterKeys || !viewFilterKeys || !formulaKeys
+    ) continue
+    out.push({
+      path: b.path,
+      supported: b.supported,
+      ...(typeof b.reason === 'string' ? { reason: b.reason } : {}),
+      noteCount: b.noteCount,
+      keys,
+      filterKeys,
+      viewFilterKeys,
+      formulaKeys,
+    })
+  }
+  return out
 }
 
 // Índice de valores das propriedades de lista (property-values.json). Ausente, ilegível ou

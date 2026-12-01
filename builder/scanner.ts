@@ -85,6 +85,18 @@ export function scanCanvases(vaultPath: string, ig: VaultIgnore = NOOP_IGNORE): 
   return results
 }
 
+// As bases do Obsidian (`.base`), com a mesma regra de varredura. Aqui `relativePath` mantém a
+// extensão (`Notes/My Base.base`): é o nome da base em `bases.json` e em `PageMeta.base`.
+export function scanBases(vaultPath: string, ig: VaultIgnore = NOOP_IGNORE): ScannedFile[] {
+  const results: ScannedFile[] = []
+  walkVault(vaultPath, ig, (name, full, rel) => {
+    if (name.endsWith('.base')) {
+      results.push({ absolutePath: full, relativePath: rel, title: name.slice(0, -5) })
+    }
+  })
+  return results
+}
+
 export function scanImages(vaultPath: string, ig: VaultIgnore = NOOP_IGNORE): Map<string, string> {
   const result = new Map<string, string>()
   walkVault(vaultPath, ig, (name, _full, rel) => {

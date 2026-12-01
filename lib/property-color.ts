@@ -2,6 +2,8 @@
 // roda igual no builder e no browser, então a mesma etiqueta tem a mesma cor
 // nos dois lados.
 
+import { nfc } from './nfc'
+
 export const PROPERTY_COLORS = [
   'gray',
   'brown',
@@ -42,10 +44,18 @@ export function isChipColor(x: unknown): x is ChipColor {
 /** Cores escolhidas por valor (`colors` do `.vaultwright`), já validadas. */
 export type ChosenColors = Readonly<Record<string, ChipColor>>
 
-/** A cor escolhida para o valor, se houver; senão a do hash. */
+/**
+ * A cor escolhida para o valor, se houver; senão a do hash. O valor casa exato e, depois, em
+ * NFC: "Ação" gravado decomposto pega a cor escolhida para "Ação" composto.
+ */
 export function chipColor(key: string, value: string, colors?: ChosenColors): ChipColor {
-  if (colors && Object.hasOwn(colors, value)) {
-    const chosen: unknown = colors[value]
+  if (colors) {
+    let name: string | undefined = Object.hasOwn(colors, value) ? value : undefined
+    if (name === undefined) {
+      const n = nfc(value)
+      name = Object.keys(colors).find(k => nfc(k) === n)
+    }
+    const chosen: unknown = name === undefined ? undefined : colors[name]
     if (isChipColor(chosen)) return chosen
   }
   return propertyColor(key, value)

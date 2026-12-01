@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { CHIP_COLORS, isChipColor, type ChipColor } from '../lib/property-color'
+import { findKey } from '../lib/nfc'
 import type { PropertyJson, PropertyType, PropertyValue } from './types'
 
 // Tipos de propriedade do frontmatter: configuração do vault, inferência e
@@ -216,12 +217,11 @@ export function loadPropertyConfig(
   return config
 }
 
+// A chave da configuração que casa com a da nota: exata, depois em NFC, depois em NFC sem caixa.
 function lookupKey<T>(map: Map<string, T>, key: string): T | undefined {
-  const exact = map.get(key)
-  if (exact !== undefined) return exact
-  const lower = key.toLowerCase()
-  for (const [k, v] of map) if (k.toLowerCase() === lower) return v
-  return undefined
+  if (map.has(key)) return map.get(key)
+  const found = findKey(map.keys(), key)
+  return found === undefined ? undefined : map.get(found)
 }
 
 export function lookupPropertyType(config: PropertyConfig, key: string): PropertyType | undefined {
@@ -241,10 +241,7 @@ export function lookupRelationFolder(config: PropertyConfig, key: string): strin
 }
 
 export function isReadonlyProperty(config: PropertyConfig, key: string): boolean {
-  if (config.readonly.has(key)) return true
-  const lower = key.toLowerCase()
-  for (const k of config.readonly) if (k.toLowerCase() === lower) return true
-  return false
+  return config.readonly.has(key) || findKey(config.readonly, key) !== undefined
 }
 
 // ---- datas ----

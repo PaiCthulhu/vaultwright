@@ -151,6 +151,56 @@ describe('writeOutput', () => {
   })
 })
 
+describe('writeOutput: bases.json', () => {
+  const basesFile = () => path.join(TMP, 'test-vault', 'bases.json')
+  const summary = {
+    path: 'Notes/My Base.base', supported: true, noteCount: 1, keys: ['status'],
+    filterKeys: [], viewFilterKeys: [], formulaKeys: [],
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    fs.rmSync(TMP, { recursive: true, force: true })
+  })
+
+  it('grava a lista quando há bases', () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    writeOutput('test-vault', pages, graph, index, TMP, { bases: [summary] })
+    expect(JSON.parse(fs.readFileSync(basesFile(), 'utf-8'))).toEqual([summary])
+  })
+
+  it('lista vazia apaga o antigo; sem a opção, não mexe', () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    writeOutput('test-vault', pages, graph, index, TMP, { bases: [summary] })
+    writeOutput('test-vault', pages, graph, index, TMP)
+    expect(fs.existsSync(basesFile())).toBe(true)
+    writeOutput('test-vault', pages, graph, index, TMP, { bases: [] })
+    expect(fs.existsSync(basesFile())).toBe(false)
+  })
+
+  it('com zero páginas, lista vazia não apaga (varredura que falhou)', () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    writeOutput('test-vault', pages, graph, index, TMP, { bases: [summary] })
+    writeOutput('test-vault', [], graph, index, TMP, { bases: [] })
+    expect(fs.existsSync(basesFile())).toBe(true)
+  })
+
+  it('falha ao apagar só avisa, e o index.json sai', () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    writeOutput('test-vault', pages, graph, index, TMP, { bases: [summary] })
+    const realRm = fs.rmSync
+    vi.spyOn(fs, 'rmSync').mockImplementation((p, o) => {
+      if (String(p).endsWith('bases.json')) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      return realRm(p, o)
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    fs.rmSync(path.join(TMP, 'test-vault', 'index.json'))
+    expect(() => writeOutput('test-vault', pages, graph, index, TMP, { bases: [] })).not.toThrow()
+    expect(warn).toHaveBeenCalled()
+    expect(fs.existsSync(path.join(TMP, 'test-vault', 'index.json'))).toBe(true)
+  })
+})
+
 describe('writeFileAtomic', () => {
   afterEach(() => {
     vi.restoreAllMocks()

@@ -9,6 +9,7 @@ import {
   MAX_PROPERTY_TEXT, initialChecked, initialItems, initialText, isEditable, isListType, listDraftValue,
   provisionalRow, sameValue, textDraftValue, visibleText, type ScalarEditorType,
 } from '@/lib/property-edit'
+import { nfc } from '@/lib/nfc'
 import {
   NO_LOCAL_PROPERTIES, localWins, mergeProperties, pruneLocalProperties, staleValues, withLocal,
   type LocalProperties, type LocalProperty,
@@ -203,11 +204,13 @@ export function PropertiesBlock({ properties, showLocks = true, edit }: {
     commitValue(base, listDraftValue(items))
   }
 
-  // Seleção única: o mesmo valor de antes (aparado) só fecha, sem chamada; o × manda `null`.
+  // Seleção única: o mesmo valor de antes (aparado, comparado em NFC) só fecha, sem chamada;
+  // o × manda `null`.
   function commitSelect(base: PageProperty, value: string | null) {
     rememberFocus()
     if (value === null) return commitValue(base, null)
-    if (value === selectInitial(base)) {
+    const initial = selectInitial(base)
+    if (initial !== null && nfc(value) === nfc(initial)) {
       setActive(null)
       return
     }

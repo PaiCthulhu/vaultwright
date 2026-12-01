@@ -18,6 +18,22 @@ export interface PageMeta {
   comments?: CommentThread[]
   // Propriedades tipadas do frontmatter; presente só quando a página tem bloco Propriedades.
   properties?: PageProperty[]
+  // Caminho do `.base` (com a extensão) da única base suportada que aceita esta nota.
+  base?: string
+  // As bases suportadas (duas ou mais) que aceitam esta nota, em ordem pt-BR.
+  baseConflict?: string[]
+}
+
+/** Uma entrada de `data/<slug>/bases.json`. */
+export interface BaseSummary {
+  path: string                // caminho do `.base` no vault, com a extensão
+  supported: boolean
+  reason?: string             // só numa base não suportada: por quê, em pt-BR
+  noteCount: number
+  keys: string[]              // chaves das linhas de Propriedades do grupo, juntas em NFC sem caixa, em ordem pt-BR
+  filterKeys: string[]        // chaves que o filtro global lê
+  viewFilterKeys: string[]    // chaves que os filtros de visão parecem ler
+  formulaKeys: string[]       // chaves que as fórmulas parecem ler
 }
 
 export type PropertyType = 'text' | 'multitext' | 'number' | 'checkbox' | 'date' | 'datetime' | 'tags' | 'aliases'

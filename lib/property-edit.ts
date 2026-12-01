@@ -6,6 +6,7 @@ import { chipColor } from '@/lib/property-color'
 import { normalizeForSearch } from '@/lib/gallery-search'
 import { decodeEntities } from '@/lib/preview'
 import { isNoteItem, itemLabel } from '@/lib/wikilink-label'
+import { nfc } from '@/lib/nfc'
 
 export const MAX_PROPERTY_TEXT = 10_000
 
@@ -110,15 +111,17 @@ export function initialItems(p: PageProperty): string[] {
   return []
 }
 
-// `text` chega aparado ou não: aqui apara. Vazio limpa o valor (`null`).
+// `text` chega aparado ou não: aqui apara. Vazio limpa o valor (`null`). Texto sai em NFC.
 export function textDraftValue(type: ScalarEditorType, text: string): DraftResult {
   const s = text.trim()
   if (s === '') return { ok: true, value: null }
   switch (type) {
-    case 'text':
-      if (s.length > MAX_PROPERTY_TEXT) return { ok: false, errorKey: 'properties.error.tooLong' }
-      if (LINE_BREAK_RE.test(s)) return { ok: false, errorKey: 'properties.error.invalid' }
-      return { ok: true, value: s }
+    case 'text': {
+      const v = nfc(s)
+      if (v.length > MAX_PROPERTY_TEXT) return { ok: false, errorKey: 'properties.error.tooLong' }
+      if (LINE_BREAK_RE.test(v)) return { ok: false, errorKey: 'properties.error.invalid' }
+      return { ok: true, value: v }
+    }
     case 'number': {
       const n = Number(s)
       if (!NUMBER_RE.test(s) || !Number.isFinite(n)) return { ok: false, errorKey: 'properties.error.number' }
@@ -145,9 +148,11 @@ export function listDraftValue(items: string[]): string[] {
   return out
 }
 
-// Igualdade JSON profunda (a ordem das chaves de um objeto não conta).
+// Igualdade JSON profunda (a ordem das chaves de um objeto não conta). Textos comparam em NFC:
+// o mesmo texto em outra forma não é mudança, e a nota não é regravada só por isso.
 export function sameValue(a: PropertyValue, b: PropertyValue): boolean {
   if (a === b) return true
+  if (typeof a === 'string' && typeof b === 'string') return nfc(a) === nfc(b)
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
     return a.every((x, i) => sameValue(x, b[i]))
@@ -250,7 +255,9 @@ export interface MenuModel {
 
 // `exclude` some do menu (os itens já escolhidos); `taken` só barra o "Criar". O valor igual
 // ao digitado (ignorando caixa e acento, pelo cru ou pelo nome) vem primeiro: com o limite, ele
-// não pode ficar de fora do menu, onde o "Criar" também não aparece para ele.
+// não pode ficar de fora do menu, onde o "Criar" também não aparece para ele. As comparações
+// exatas são em NFC (um item gravado decomposto barra a sugestão composta), e o "Criar" é o
+// texto digitado em NFC.
 export function menuModel(
   entries: readonly MenuEntry[],
   text: string,
@@ -258,11 +265,13 @@ export function menuModel(
 ): MenuModel {
   const query = text.trim()
   const needle = normalizeForSearch(query)
-  const found = entries.filter(s => !opts.exclude.includes(s.value) && (s.search.includes(needle) || s.labelSearch.includes(needle)))
+  const excluded = new Set(opts.exclude.map(nfc))
+  const found = entries.filter(s => !excluded.has(nfc(s.value)) && (s.search.includes(needle) || s.labelSearch.includes(needle)))
   const same = (s: MenuEntry) => s.search === needle || s.labelSearch === needle
   const matches = needle === '' ? found : [...found.filter(same), ...found.filter(s => !same(s))]
+  const typed = nfc(query)
   const create =
-    query !== '' && !opts.taken.includes(query) && !entries.some(s => s.value === query) ? query : null
+    typed !== '' && !opts.taken.some(t => nfc(t) === typed) && !entries.some(s => nfc(s.value) === typed) ? typed : null
   return {
     suggested: matches.slice(0, MAX_SUGGESTIONS).map(s => s.value),
     hidden: Math.max(0, matches.length - MAX_SUGGESTIONS),
@@ -276,18 +285,19 @@ export function menuModel(
 // entra nada (`chosen: true`); se é uma sugestão, entra a sugestão. Não pega a primeira opção
 // do menu: "RPG" não vira "RPG Tático". O nome de um link conta como o valor: a ordem é cru
 // exato, nome exato, cru normalizado, nome normalizado, e o mais específico vence o mais frouxo.
+// "Exato" é em NFC; o texto novo, sem sugestão, sai em NFC.
 export function enterPick(
   entries: readonly MenuEntry[],
   text: string,
   chosen: readonly string[],
 ): { value: string; chosen: boolean } {
-  const query = text.trim()
+  const query = nfc(text.trim())
   const needle = normalizeForSearch(query)
   const taken = chosen.find(i => normalizeForSearch(i) === needle || normalizeForSearch(itemLabel(i)) === needle)
   if (taken !== undefined) return { value: taken, chosen: true }
   const hit =
-    entries.find(s => s.value === query) ??
-    entries.find(s => s.label === query) ??
+    entries.find(s => nfc(s.value) === query) ??
+    entries.find(s => nfc(s.label) === query) ??
     entries.find(s => s.search === needle) ??
     entries.find(s => s.labelSearch === needle)
   return { value: hit?.value ?? query, chosen: false }

@@ -4,7 +4,7 @@ import { fromHtml } from 'hast-util-from-html'
 import { toHtml } from 'hast-util-to-html'
 import type { VaultConfig } from '@/types'
 import type { PageMeta, PageComment, CommentThread } from './types'
-import { scanVault, scanCanvases, scanImages, noteTime } from './scanner'
+import { scanVault, scanCanvases, scanBases, scanImages, noteTime } from './scanner'
 import { loadVaultIgnore } from './vault-ignore'
 import { extractFrontmatter, extractTags } from './frontmatter'
 import { LinkResolver } from './link-resolver'
@@ -21,6 +21,8 @@ import { writeOutput, writePage, writeSummaries, writeAssets, toSummaries } from
 import { readPrevScanMs, selectFirstPages } from './first-pages'
 import { resolveFamilies, noteFamilyFields, isInCommentsFolder } from './note-family'
 import { COMMENTS_MARKER, groupComments, sortThreads, toPageComment } from './comments'
+import { resolveBases, summarizeBases } from './bases'
+import type { BaseNote } from './base-filter'
 import { buildTree, countTreeFolders } from '@/lib/vault-tree'
 
 // Normalize a rendered <h1>'s text (or a plain title) for a tolerant comparison:
@@ -172,6 +174,36 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
   const threadRefs = groupComments(families)
   const fileIndex = new Map(files.map((f, i) => [f.relativePath, i]))
 
+  // Bases (`.base`): o grupo de cada uma sai das notas que viram página e são listadas (sem
+  // abas, comentários nem `_comments/`). Resolvidas antes da frente do `--first`, porque
+  // `PageMeta.base` sai do render da página.
+  const baseNotes: BaseNote[] = files.flatMap((f, i) => {
+    if (families.hidden.has(f.relativePath)) return []
+    const slash = f.relativePath.lastIndexOf('/')
+    return [{
+      path: f.relativePath,
+      name: f.title,
+      folder: slash === -1 ? '/' : f.relativePath.slice(0, slash),
+      ext: 'md',
+      frontmatter: stubs[i].frontmatter,
+    }]
+  })
+  const baseFiles = scanBases(vault.path, ig)
+    .filter(b => !isInCommentsFolder(b.relativePath))
+    .map(b => {
+      try {
+        return { path: b.relativePath, text: fs.readFileSync(b.absolutePath, 'utf-8') }
+      } catch (e) {
+        console.warn(`[bases] ${b.relativePath}: não consegui ler: ${(e as Error).message}`)
+        return { path: b.relativePath, text: null }
+      }
+    })
+  const bases = resolveBases(baseFiles, baseNotes)
+  if (bases.groups.length > 0) {
+    const supported = bases.groups.filter(g => g.supported).length
+    console.log(`[${vault.slug}] Bases: ${bases.groups.length} (${supported} suportadas), ${bases.conflicts.size} notas em conflito`)
+  }
+
   // ── Passe 2: Renderização completa ──────────────────────────────────────────
   const pages: PageMeta[] = []
 
@@ -265,6 +297,11 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
       const threads = loadThreads(stub.path)
       if (threads.length > 0) page.comments = threads
     }
+    // `base` e `baseConflict` só existem em nota de base suportada.
+    const base = bases.baseOf.get(stub.path)
+    if (base !== undefined) page.base = base
+    const conflict = bases.conflicts.get(stub.path)
+    if (conflict) page.baseConflict = conflict
     return page
   }
 
@@ -353,12 +390,17 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
   const hiddenPages = new Set<PageMeta>()
   // Notas `.md` listadas (sem abas, comentários nem o que o .viewerignore esconde): os candidatos das relações.
   const listedNotes: { path: string; title: string }[] = []
+  // Páginas das notas listadas, pelo caminho: as linhas de Propriedades do grupo de cada base.
+  const listedNotePages = new Map<string, PageMeta>()
   for (let i = 0; i < files.length; i++) {
     if (families.noPage.has(files[i].relativePath)) continue
     process.stdout.write(`\r[${vault.slug}] Processando ${i + 1}/${files.length}: ${files[i].title.slice(0, 40).padEnd(40)}`)
     const page = rendered.get(i) ?? await renderPage(i)
     if (families.hidden.has(page.path)) hiddenPages.add(page)
-    else listedNotes.push({ path: page.path, title: files[i].title })
+    else {
+      listedNotes.push({ path: page.path, title: files[i].title })
+      listedNotePages.set(page.path, page)
+    }
     pages.push(page)
   }
 
@@ -426,12 +468,16 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
   // comentários e o resto de `_comments/` não, porque não viram página.
   const propertyValues = collectPropertyValues(pages, propertyCtx.config)
   const propertyRelations = collectPropertyRelations(pages, listedNotes, propertyCtx.config, linkResolver)
+  const baseSummaries = summarizeBases(bases, p => listedNotePages.get(p)?.properties)
   const builtAt = new Date().toISOString()
   writeOutput(
     vault.slug, pages, graph,
     { pageCount: pages.length, folderCount, builtAt, startedAt },
     opts.dataRoot,
-    { assets: imageHandler.assets(), alreadyWritten, summaries: listedSummaries, propertyValues, propertyRelations },
+    {
+      assets: imageHandler.assets(), alreadyWritten, summaries: listedSummaries, propertyValues, propertyRelations,
+      bases: baseSummaries,
+    },
   )
 
   console.log(`[${vault.slug}] Build concluído: ${pages.length} páginas, ${folderCount} pastas, ${graph.edges.length} edges`)

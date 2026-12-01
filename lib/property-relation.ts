@@ -4,6 +4,7 @@
 import type { RelationEntry } from '@/builder/types'
 import { enterPick, type MenuEntry } from '@/lib/property-edit'
 import { itemLabel, wikilinkTarget } from '@/lib/wikilink-label'
+import { foldKey, nfc } from '@/lib/nfc'
 
 /** O caminho da nota que o item cita, ou null quando o índice não a conhece. */
 export function candidateOf(item: string, rel: RelationEntry): string | null {
@@ -27,19 +28,26 @@ export function isValidNoteName(name: string): boolean {
   return !IMAGE_EXT.test(name)
 }
 
+// O alvo do link do item em NFC sem caixa, ou null quando o item não é um link.
+function targetFold(item: string): string | null {
+  const target = wikilinkTarget(item)
+  return target === null ? null : foldKey(target)
+}
+
 /** O item `[[texto]]` do "Criar nota", ou null quando o nome é inválido ou já existe (nota ou item). */
 export function relationCreate(
   text: string, rel: RelationEntry | null, items: readonly string[],
 ): string | null {
-  const name = text.trim()
+  // Texto novo sai em NFC, e as comparações são em NFC sem caixa.
+  const name = nfc(text.trim())
   if (!isValidNoteName(name)) return null
-  const low = name.toLowerCase()
+  const low = foldKey(name)
   // O nome não tem `/` e todo candidato está numa pasta: só o nome do arquivo pode coincidir, sem caixa.
   for (const c of rel?.candidates ?? []) {
     const file = c.path.slice(c.path.lastIndexOf('/') + 1)
-    if (file.toLowerCase() === low) return null
+    if (foldKey(file) === low) return null
   }
-  if (items.some(i => wikilinkTarget(i)?.toLowerCase() === low)) return null
+  if (items.some(i => targetFold(i) === low)) return null
   return `[[${name}]]`
 }
 
@@ -69,8 +77,8 @@ export function relationEnterPick(
     if (rel && path !== null && items.some(i => candidateOf(i, rel) === path)) return { chosen: true }
     return { value: p.value }
   }
-  const name = text.trim().toLowerCase()
-  if (items.some(i => wikilinkTarget(i)?.toLowerCase() === name)) return { chosen: true }
+  const name = foldKey(text.trim())
+  if (items.some(i => targetFold(i) === name)) return { chosen: true }
   const created = relationCreate(text, rel, items)
   return created === null ? null : { value: created }
 }
