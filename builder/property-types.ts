@@ -3,6 +3,7 @@ import path from 'node:path'
 import { CHIP_COLORS, isChipColor, type ChipColor } from '../lib/property-color'
 import { findKey } from '../lib/nfc'
 import type { PropertyJson, PropertyType, PropertyValue } from './types'
+import { parseBases, type BaseConfig } from './vaultwright'
 
 // Tipos de propriedade do frontmatter: configuração do vault, inferência e
 // normalização do valor. Tudo aqui é puro e determinístico, exceto o loader.
@@ -33,9 +34,16 @@ export interface PropertyConfig {
   colors: Map<string, Map<string, ChipColor>>
   /** Pasta das notas que uma lista pode citar, por chave (`relation` do `.vaultwright`), já normalizada. */
   relation: Map<string, string>
+  /**
+   * Configuração por base (`bases` da versão 2), pelo caminho do `.base` como está no arquivo.
+   * Opcional só para quem monta o objeto à mão: ausente é o mesmo que vazio.
+   */
+  bases?: Map<string, BaseConfig>
+  /** Versão do `.vaultwright/properties.json` lido (1 sem arquivo). Ausente é 1. */
+  version?: 1 | 2
 }
 
-export type VaultwrightConfig = Pick<PropertyConfig, 'readonly' | 'select' | 'colors' | 'relation'>
+export type VaultwrightConfig = Pick<PropertyConfig, 'readonly' | 'select' | 'colors' | 'relation' | 'bases' | 'version'>
 
 export const EMPTY_PROPERTY_CONFIG: PropertyConfig = {
   types: new Map(),
@@ -43,6 +51,8 @@ export const EMPTY_PROPERTY_CONFIG: PropertyConfig = {
   select: new Map(),
   colors: new Map(),
   relation: new Map(),
+  bases: new Map(),
+  version: 1,
 }
 
 const OBSIDIAN_TYPES_FILE = '.obsidian/types.json'
@@ -147,17 +157,27 @@ function parseColors(
 }
 
 /**
- * Lê o `.vaultwright/properties.json`: `readonly`, `select` e `colors` por chave. null =
- * ilegível. Uma entrada inválida sai com aviso e não derruba as vizinhas; nunca lança.
+ * Lê o `.vaultwright/properties.json`: `readonly`, `select`, `colors` e `relation` por chave e,
+ * na versão 2, `bases` (`builder/vaultwright.ts`). null = ilegível (outra versão, ou
+ * `properties`/`bases` que não são objeto). Uma entrada inválida sai com aviso e não derruba as
+ * vizinhas; nunca lança.
  */
 export function parseVaultwrightProperties(
   text: string,
   warn: (msg: string) => void = () => {},
 ): VaultwrightConfig | null {
   const json = parseJson(text)
-  if (!isPlainRecord(json) || json.version !== 1 || !isPlainRecord(json.properties)) return null
-  const out: VaultwrightConfig = { readonly: new Set(), select: new Map(), colors: new Map(), relation: new Map() }
-  for (const [key, settings] of Object.entries(json.properties)) {
+  if (!isPlainRecord(json) || (json.version !== 1 && json.version !== 2)) return null
+  const version = json.version
+  // Na v1, `properties` é obrigatório; na v2, `properties` e `bases` ausentes são vazios.
+  const properties = version === 2 && !Object.hasOwn(json, 'properties') ? {} : json.properties
+  const bases = version === 2 && Object.hasOwn(json, 'bases') ? json.bases : {}
+  if (!isPlainRecord(properties) || !isPlainRecord(bases)) return null
+  const out: VaultwrightConfig = {
+    readonly: new Set(), select: new Map(), colors: new Map(), relation: new Map(),
+    bases: parseBases(bases, warn), version,
+  }
+  for (const [key, settings] of Object.entries(properties)) {
     if (!isPlainRecord(settings)) continue
     if (settings.readonly === true) out.readonly.add(key)
     if (Object.hasOwn(settings, 'select')) {
@@ -198,6 +218,7 @@ export function loadPropertyConfig(
 ): PropertyConfig {
   const config: PropertyConfig = {
     types: new Map(), readonly: new Set(), select: new Map(), colors: new Map(), relation: new Map(),
+    bases: new Map(), version: 1,
   }
 
   const typesText = readOptional(vaultPath, OBSIDIAN_TYPES_FILE, warn)

@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import type { PageMeta, BuildGraph, PageSummary, RelationCandidate, RelationEntry, BaseSummary } from '@/builder/types'
 import type { TreeNode } from '@/lib/vault-tree'
+import { findKey } from '@/lib/nfc'
 
 // Calculado na chamada (e não no carregamento do módulo) para que testes possam trocar o cwd.
 function dataRoot(): string {
@@ -114,14 +115,23 @@ export function findHomePage(slug: string, homePageTitle: string): PageMeta | nu
   return null
 }
 
-// Candidatos e itens resolvidos de uma chave de relação; null sem índice para a chave.
+// A chave de um índice que casa com `key`: exata, depois `findKey` (NFC, depois sem caixa).
+// `Object.hasOwn`, porque uma chave pode se chamar `__proto__`.
+export function indexKey(index: object, key: string): string | undefined {
+  return Object.hasOwn(index, key) ? key : findKey(Object.keys(index), key)
+}
+
+// Candidatos e itens resolvidos de uma chave de relação (casada por `indexKey`); null sem
+// índice para a chave.
 export function getPropertyRelation(slug: string, key: string): RelationEntry | null {
   const safe = sanitizeSlug(slug)
   if (!safe) return null
   try {
     const raw: unknown = JSON.parse(fs.readFileSync(path.join(dataRoot(), safe, 'property-relations.json'), 'utf-8'))
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw) || !Object.hasOwn(raw, key)) return null
-    const entry = (raw as Record<string, unknown>)[key]
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+    const found = indexKey(raw, key)
+    if (found === undefined) return null
+    const entry = (raw as Record<string, unknown>)[found]
     if (typeof entry !== 'object' || entry === null) return null
     const { candidates, resolved } = entry as { candidates?: unknown; resolved?: unknown }
     if (!Array.isArray(candidates) || typeof resolved !== 'object' || resolved === null || Array.isArray(resolved)) return null
@@ -186,14 +196,34 @@ export function getPropertyValues(slug: string): Record<string, string[]> {
   const safe = sanitizeSlug(slug)
   if (!safe) return {}
   try {
-    const raw: unknown = JSON.parse(fs.readFileSync(path.join(dataRoot(), safe, 'property-values.json'), 'utf-8'))
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
-    return Object.fromEntries(
-      Object.entries(raw)
-        .filter(([, v]) => Array.isArray(v))
-        .map(([k, v]) => [k, (v as unknown[]).filter((i): i is string => typeof i === 'string')]),
-    )
+    return valuesIndex(JSON.parse(fs.readFileSync(path.join(dataRoot(), safe, 'property-values.json'), 'utf-8')))
   } catch {
     return {}
+  }
+}
+
+// Um índice de valores (`Record<chave, string[]>`) lido de JSON: só as chaves cujo valor é
+// lista, e dela só os itens texto.
+function valuesIndex(raw: unknown): Record<string, string[]> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
+  return Object.fromEntries(
+    Object.entries(raw)
+      .filter(([, v]) => Array.isArray(v))
+      .map(([k, v]) => [k, (v as unknown[]).filter((i): i is string => typeof i === 'string')]),
+  )
+}
+
+// Índice de valores de uma base (`base-values.json`): as opções da base, depois os valores
+// usados nas notas dela. `null` quando o arquivo falta, não parseia ou não tem a base.
+export function getBaseValues(slug: string, base: string): Record<string, string[]> | null {
+  const safe = sanitizeSlug(slug)
+  if (!safe) return null
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(path.join(dataRoot(), safe, 'base-values.json'), 'utf-8'))
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw) || !Object.hasOwn(raw, base)) return null
+    const entry = (raw as Record<string, unknown>)[base]
+    return typeof entry === 'object' && entry !== null && !Array.isArray(entry) ? valuesIndex(entry) : null
+  } catch {
+    return null
   }
 }

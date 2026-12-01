@@ -131,6 +131,15 @@ describe('fetchPropertyValues', () => {
     expect(init.cache).toBe('no-store')
   })
 
+  it('com base, manda o caminho da base codificado; sem ela, nem o parâmetro', async () => {
+    const fn = mockFetch(200, { values: ['a'] })
+    expect(await fetchPropertyValues('v', 'k', 'Notes/My Base.base')).toEqual(['a'])
+    expect((fn.mock.calls[0] as unknown as [string])[0])
+      .toBe('/api/vault/v/property-values?key=k&base=Notes%2FMy%20Base.base')
+    await fetchPropertyValues('v', 'k', undefined)
+    expect((fn.mock.calls[1] as unknown as [string])[0]).toBe('/api/vault/v/property-values?key=k')
+  })
+
   it('403, corpo sem array e redirecionamento dão null', async () => {
     mockFetch(403, { error: 'x' })
     expect(await fetchPropertyValues('v', 'k')).toBeNull()

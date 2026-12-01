@@ -141,6 +141,42 @@ export function withVaultLock<T>(slug: string, fn: () => Promise<T>): Promise<T>
   return run
 }
 
+// ─── Escrita de arquivo novo ──────────────────────────────────────────────────
+
+// Cria `file` já inteiro e sem sobrescrever. `false` = o nome já existe (sorteie outro).
+// O conteúdo vai para um temporário e o nome final nasce com `link`, que é atômico e falha
+// se o destino existe. Num disco sem hard link (exFAT, alguns compartilhamentos) o plano B
+// reserva o nome com `wx` e renomeia o temporário por cima: o nome final fica vazio por um
+// instante, e arquivo vazio em `_comments/` o builder ignora (um `.vaultwright` vazio o build
+// lê como malformado e ignora com aviso, e a API relê antes de recusar).
+export async function writeNewFile(file: string, content: string | Buffer): Promise<boolean> {
+  const temp = tempPath(file)
+  await fsp.writeFile(temp, content, { encoding: 'utf8', flag: 'wx' })
+  try {
+    try {
+      await fsp.link(temp, file)
+      return true
+    } catch (e) {
+      if (codeOf(e) === 'EEXIST') return false
+    }
+    try {
+      await (await fsp.open(file, 'wx')).close()
+    } catch (e) {
+      if (codeOf(e) === 'EEXIST') return false
+      throw e
+    }
+    try {
+      await overLocks(() => fsp.rename(temp, file))
+      return true
+    } catch (e) {
+      await fsp.unlink(file).catch(() => undefined)
+      throw e
+    }
+  } finally {
+    await dropTemp(temp)
+  }
+}
+
 // ─── Resolução de links ───────────────────────────────────────────────────────
 
 // O mesmo `LinkResolver` do build (`builder/pipeline.ts`): as notas e os canvases que o

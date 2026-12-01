@@ -1091,3 +1091,134 @@ describe('seleção única', () => {
     expect(res.json.property).toStrictEqual(builtRow(NOTE, 'status'))
   })
 })
+
+describe('base da nota (.vaultwright v2)', () => {
+  const BASE = 'Notas/Minha Base.base'
+  const CONFIG = JSON.stringify({
+    version: 2,
+    properties: { ID: { readonly: true } },
+    bases: {
+      [BASE]: {
+        properties: {
+          status: { options: [{ name: 'ok', color: 'green' }, { name: 'todo', color: 'blue', custom: { hex: '#123456', opacity: 50 } }] },
+          genres: { format: 'multi-select', options: [{ name: 'a', color: 'red' }] },
+          site: { format: 'url' },
+        },
+      },
+    },
+  }, null, 2)
+  const configText = () => fs.readFileSync(path.join(vaultDir, '.vaultwright', 'properties.json'), 'utf-8')
+  const options = (key: string) => JSON.parse(configText()).bases[BASE].properties[key].options
+
+  beforeEach(async () => {
+    write(BASE, 'filters:\n  and:\n    - file.inFolder("Notas")\n')
+    write('Notas/Site.md', '---\nsite: "https://a.b"\n---\nSite.\n')
+    write('.vaultwright/properties.json', CONFIG)
+    await build()
+    vi.mocked(console.log).mockClear()
+  })
+
+  it('a linha devolvida é igual à que o build grava depois, com a visão da base', async () => {
+    expect(builtPage(NOTE).base).toBe(BASE)
+    expect(builtRow(NOTE, 'status')).toMatchObject({ select: true, colors: { ok: 'green', todo: 'blue' } })
+    const cases: [string, string, unknown, unknown][] = [
+      [NOTE, 'status', 'todo', 'ok'],
+      [NOTE, 'genres', ['a', 'x'], ['a', 'b']],
+      ['Notas/Site', 'site', 'https://c.d', 'https://a.b'],
+    ]
+    const rows: PageProperty[] = []
+    for (const [p, key, value, expected] of cases) {
+      const res = await patch({ path: p, key, value, expected })
+      expect(res.status).toBe(200)
+      rows.push(res.json.property)
+    }
+    expect(rows[0]).toMatchObject({ select: true, custom: { todo: { hex: '#123456', opacity: 50 } } })
+    expect(rows[1]).toMatchObject({ format: 'multi-select', colors: { a: 'red' } })
+    expect(rows[2]).toMatchObject({ format: 'url', html: '<a href="https://c.d">https://c.d</a>' })
+    await build()
+    cases.forEach(([p, key], i) => expect(rows[i]).toStrictEqual(builtRow(p, key)))
+  })
+
+  it('manageProperties desligado: um valor novo não toca o .vaultwright', async () => {
+    expect((await edit('status', 'nova', 'ok')).status).toBe(200)
+    expect((await edit('genres', ['a', 'b', 'z'], ['a', 'b'])).status).toBe(200)
+    expect(configText()).toBe(CONFIG)
+  })
+
+  describe('manageProperties ligado', () => {
+    beforeEach(() => {
+      vault.manageProperties = true
+    })
+
+    it('valor novo de seleção vira opção no fim, sem cor e em NFC; o que não é novo não entra', async () => {
+      const nfd = 'Ac\u0327a\u0303o'
+      expect((await edit('status', nfd, 'ok')).status).toBe(200)
+      expect(options('status')).toEqual([
+        { name: 'ok', color: 'green' }, { name: 'todo', color: 'blue', custom: { hex: '#123456', opacity: 50 } }, { name: 'Ação' },
+      ])
+      // `b` já estava na nota: não é novo. `a` já é opção.
+      const res = await edit('genres', ['a', 'b', 'z'], ['a', 'b'])
+      expect(res.status).toBe(200)
+      expect(options('genres')).toEqual([{ name: 'a', color: 'red' }, { name: 'z' }])
+      await build()
+      expect(res.json.property).toStrictEqual(builtRow(NOTE, 'genres'))
+    })
+
+    it('valor que já é opção, ou chave sem options na base, não grava o .vaultwright', async () => {
+      expect((await edit('status', 'todo', 'ok')).status).toBe(200)
+      expect((await patch({ path: 'Notas/Site', key: 'site', value: 'https://x.y', expected: 'https://a.b' })).status).toBe(200)
+      expect(configText()).toBe(CONFIG)
+    })
+
+    it('falha ao gravar a opção não desfaz o valor: só avisa no log', async () => {
+      const { vaultwrightHooks } = await import('@/lib/vaultwright-store')
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      vaultwrightHooks.beforeCommit = () => {
+        throw new Error('falha simulada')
+      }
+      try {
+        const res = await edit('status', 'nova', 'ok')
+        expect(res.status).toBe(200)
+        expect(read()).toContain('status: "nova"')
+        expect(runRebuild).toHaveBeenCalledTimes(1)
+      } finally {
+        vaultwrightHooks.beforeCommit = () => {}
+      }
+      expect(configText()).toBe(CONFIG)
+      expect(warn.mock.calls.map(c => String(c[0])).some(m =>
+        m.startsWith('[properties] opção não gravada no .vaultwright:') && m.includes('falha simulada'),
+      )).toBe(true)
+    })
+  })
+})
+
+describe('comparação em NFC', () => {
+  const nfc = 'Ação'
+  const nfd = 'Ac\u0327a\u0303o'
+
+  beforeEach(async () => {
+    write('Notas/Acento.md', `---\nstatus: "${nfc}"\ngenres:\n  - "${nfc}"\n---\nAcento.\n`)
+    await build()
+    vi.mocked(console.log).mockClear()
+  })
+
+  it('valor que só muda a forma Unicode não reescreve a nota, não pede build e não é conflito', async () => {
+    const before = fs.readFileSync(noteFile('Notas/Acento'))
+    for (const [key, value] of [['status', nfd], ['genres', [nfd]]] as const) {
+      const res = await patch({ path: 'Notas/Acento', key, value, expected: value })
+      expect(res.status).toBe(200)
+      expect(res.json.property).toEqual(builtRow('Notas/Acento', key))
+    }
+    expect(fs.readFileSync(noteFile('Notas/Acento')).equals(before)).toBe(true)
+    expect(runRebuild).not.toHaveBeenCalled()
+    expect(writeLogs()).toEqual([])
+  })
+
+  it('expected em outra forma Unicode não é 409', async () => {
+    const res = await patch({ path: 'Notas/Acento', key: 'status', value: 'novo', expected: nfd })
+    expect(res.status).toBe(200)
+    expect(read('Notas/Acento')).toContain('status: "novo"')
+    const list = await patch({ path: 'Notas/Acento', key: 'genres', value: ['x'], expected: [nfd] })
+    expect(list.status).toBe(200)
+  })
+})

@@ -136,12 +136,14 @@ function parseRelation(v: unknown): RelationEntry | null {
 }
 
 // Valores já usados numa propriedade de lista, para sugerir, e o índice de relação quando a
-// chave é uma. `null` em qualquer falha.
+// chave é uma. Com `base` (o `.base` da nota), as opções da base seguidas dos valores usados
+// nela. `null` em qualquer falha.
 export async function fetchPropertyOptions(
-  slug: string, key: string,
+  slug: string, key: string, base?: string,
 ): Promise<{ values: string[]; relation: RelationEntry | null } | null> {
   const { status, data } = await request(
-    '/api/vault/' + encodeURIComponent(slug) + '/property-values?key=' + encodeURIComponent(key),
+    '/api/vault/' + encodeURIComponent(slug) + '/property-values?key=' + encodeURIComponent(key) +
+      (base !== undefined ? '&base=' + encodeURIComponent(base) : ''),
     {}, VALUES_TIMEOUT_MS,
   )
   if (status !== 200 || !data || !Array.isArray(data.values)) return null
@@ -152,6 +154,6 @@ export async function fetchPropertyOptions(
 }
 
 // Valores já usados numa propriedade de lista, para sugerir. `null` em qualquer falha.
-export async function fetchPropertyValues(slug: string, key: string): Promise<string[] | null> {
-  return (await fetchPropertyOptions(slug, key))?.values ?? null
+export async function fetchPropertyValues(slug: string, key: string, base?: string): Promise<string[] | null> {
+  return (await fetchPropertyOptions(slug, key, base))?.values ?? null
 }

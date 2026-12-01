@@ -246,6 +246,8 @@ export const en: Record<string, string> = {
   'admin.vaultDetail.coverPropHelp': 'Frontmatter property holding the cover image (e.g.: cover, banner). _x and _y are derived from it.',
   'admin.vaultDetail.comments': 'Comments',
   'admin.vaultDetail.commentsHelp': 'Shows the comment strip on notes with properties and lets users comment.',
+  'admin.vaultDetail.manageProperties': 'Manage properties',
+  'admin.vaultDetail.managePropertiesHelp': 'Lets the app write the property settings of the bases in this vault (.vaultwright); for now, a new value of a select becomes an option of its base. Off, the app only reads them.',
   'admin.vaultDetail.requiredNamePath': 'Name and path are required',
   'admin.vaultDetail.saveFailed': 'Save failed',
   'admin.vaultDetail.saveNetworkError': 'Network error while saving',

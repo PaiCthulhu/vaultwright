@@ -69,6 +69,8 @@ export interface PropertiesEditContext {
   slug: string
   // Caminho da nota, sem `.md`.
   pagePath: string
+  // O `.base` da nota (`PageMeta.base`): as sugestões dos editores de seleção vêm dele.
+  base?: string
 }
 
 // O que está aberto. Um por vez: abrir outro troca este, e uma confirmação pendente some
@@ -336,7 +338,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit }: {
       const base = mine.base
       value = (
         <SelectEditor
-          propKey={p.key} slug={edit.slug} initial={selectInitial(base)} colors={p.colors}
+          propKey={p.key} slug={edit.slug} base={edit.base} initial={selectInitial(base)} colors={p.colors}
           label={t('properties.edit.label', { key: p.key })}
           onCommit={v => commitSelect(base, v)} onCancel={cancel}
         />
@@ -353,7 +355,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit }: {
       const base = mine.base
       value = (
         <ListEditor
-          propKey={p.key} slug={edit.slug} initial={initialItems(base)} colors={p.colors} relation={p.relation}
+          propKey={p.key} slug={edit.slug} base={edit.base} initial={initialItems(base)} colors={p.colors} relation={p.relation}
           label={t('properties.edit.label', { key: p.key })}
           onCommit={items => commitList(base, items)} onCancel={cancel}
         />

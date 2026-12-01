@@ -220,6 +220,8 @@ export function provisionalRow(row: PageProperty, value: PropertyValue): PagePro
   if (row.select) out.select = row.select
   if (row.colors) out.colors = row.colors
   if (row.relation) out.relation = row.relation
+  if (row.format) out.format = row.format
+  if (row.custom) out.custom = row.custom
   return out
 }
 

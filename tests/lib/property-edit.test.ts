@@ -217,6 +217,16 @@ describe('provisionalRow', () => {
     expect(r.value).toEqual(['[[Notes/Other|Apelido]]', 'a'])
   })
 
+  it('mantém format e custom da base, depois de relation, como o build', () => {
+    const custom = { a: { hex: '#112233', opacity: 40 } }
+    const r = provisionalRow(row('multitext', [], { format: 'multi-select', custom }), ['a'])
+    expect(r.format).toBe('multi-select')
+    expect(r.custom).toEqual(custom)
+    expect(Object.keys(r)).toEqual(['key', 'type', 'value', 'html', 'format', 'custom'])
+    expect(provisionalRow(row('text', '', { format: 'url' }), 'https://a.b').format).toBe('url')
+    expect('format' in provisionalRow(row('text', ''), 'x')).toBe(false)
+  })
+
   it('date e datetime saem em dd/MM/aaaa', () => {
     expect(provisionalRow(row('date', null), '2024-01-05').html).toBe('05/01/2024')
     expect(provisionalRow(row('datetime', null), '2024-01-05T10:30').html).toBe('05/01/2024 10:30')

@@ -13,8 +13,6 @@ import {
   EMPTY_PROPERTY_CONFIG,
   isReadonlyProperty,
   LIST_PROPERTY_TYPES,
-  lookupChosenColors,
-  lookupRelationFolder,
   lookupSelectOptions,
   normalizePropertyValue,
   resolvePropertyType,
@@ -24,7 +22,8 @@ import {
 import type { PageMeta, PageProperty, PropertyJson, PropertyLock, PropertyType, PropertyValue } from '../types'
 import { chipColor, type ChosenColors } from '@/lib/property-color'
 import { isNoteItem } from '@/lib/wikilink-label'
-import { nfc } from '@/lib/nfc'
+import { findKey, nfc } from '@/lib/nfc'
+import { baseView, FORMAT_DISK_TYPE, type BaseView } from '../vaultwright'
 
 // Wikilink de imagem: `[[pasta/img.png]]` ou `[[img.png|alias]]`.
 const IMAGE_WIKILINK_RE = /^\[\[(.+\.(?:png|jpe?g|gif|webp|svg|avif))(?:\|[^\]]*)?\]\]$/i
@@ -52,12 +51,38 @@ const DATETIME_VALUE_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/
 // Quebra de linha que um campo de uma linha não guarda (a mesma lista da API de edição).
 const LINE_BREAK_RE = /[\r\n\u0085\u2028\u2029]/
 
+// E-mail que vira `mailto:`: parte local e domínio ASCII conservadores, com ao menos um ponto
+// no domínio. O que não casa fica texto.
+const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/
+// Telefone que vira `tel:`: `+` só no começo, dígitos, espaço, parênteses, hífen e ponto.
+const PHONE_RE = /^\+?[0-9 ().-]+$/
+
+/** Formato de texto que a linha mostra de um jeito próprio (link de URL, e-mail, telefone). */
+type TextFormat = 'url' | 'email' | 'phone'
+// Formatos que a linha leva em `format`: os que o tipo de disco sozinho não diz.
+const ROW_FORMATS = new Set(['multi-select', 'url', 'email', 'phone'])
+
 export interface PropertyRenderContext {
   /** Troca os wikilinks do texto por links; o texto, o display e o href saem escapados. */
   renderWikilinks: (text: string) => string
   /** Registra a imagem como asset da página e devolve a URL dela (`/vault-assets/...`). */
   resolveImage: (p: string) => string
   config: PropertyConfig
+  /**
+   * A visão da base da nota (`builder/vaultwright.ts`). Ausente = nota sem base: a visão
+   * geral do `config`, que dá exatamente as linhas de antes das bases.
+   */
+  view?: BaseView
+}
+
+// Visão geral por configuração, para quem monta o contexto sem `view`.
+const generalViews = new WeakMap<PropertyConfig, BaseView>()
+
+function viewOf(ctx: PropertyRenderContext): BaseView {
+  if (ctx.view) return ctx.view
+  let view = generalViews.get(ctx.config)
+  if (!view) generalViews.set(ctx.config, (view = baseView(ctx.config, null, [])))
+  return view
 }
 
 export function isHiddenProperty(key: string, familyNote: boolean): boolean {
@@ -100,6 +125,21 @@ function renderText(value: string, ctx: PropertyRenderContext): string {
   return esc(s)
 }
 
+/**
+ * Texto num formato de URL, e-mail ou telefone: vira link só com forma válida, e nunca com
+ * outro esquema; sem wikilink nem miniatura. Tudo escapado.
+ */
+function renderFormatted(value: string, format: TextFormat): string {
+  const s = value.trim()
+  if (format === 'url' && URL_RE.test(s)) return `<a href="${esc(s)}">${esc(s)}</a>`
+  if (format === 'email' && s.length <= 254 && EMAIL_RE.test(s)) return `<a href="mailto:${esc(s)}">${esc(s)}</a>`
+  if (format === 'phone' && PHONE_RE.test(s)) {
+    const digits = s.replace(/\D/g, '')
+    if (digits.length >= 3 && digits.length <= 15) return `<a href="tel:${s.startsWith('+') ? '+' : ''}${digits}">${esc(s)}</a>`
+  }
+  return esc(s)
+}
+
 /** Texto de um valor qualquer; só importa quando a forma do valor não bate com o tipo. */
 function textOf(v: PropertyJson): string {
   if (v === null) return ''
@@ -134,7 +174,7 @@ export function renderPropertyValue(
   type: PropertyType,
   value: PropertyValue,
   ctx: PropertyRenderContext,
-  opts: { select?: boolean; colors?: ChosenColors; relation?: boolean } = {},
+  opts: { select?: boolean; colors?: ChosenColors; relation?: boolean; format?: TextFormat } = {},
 ): string {
   if (value === null || (Array.isArray(value) && value.length === 0)) return ''
   if (LIST_PROPERTY_TYPES.has(type)) {
@@ -162,7 +202,7 @@ export function renderPropertyValue(
       break
     }
     case 'text':
-      if (typeof value === 'string') return renderText(value, ctx)
+      if (typeof value === 'string') return opts.format ? renderFormatted(value, opts.format) : renderText(value, ctx)
       break
     case 'number':
       break
@@ -178,8 +218,12 @@ function citesImage(type: PropertyType, value: PropertyValue): boolean {
   return type === 'text' && typeof value === 'string' && imageTarget(value) !== null
 }
 
-/** Uma linha do bloco Propriedades. As chaves `locked` e `mismatch` só existem quando se aplicam. */
+/**
+ * Uma linha do bloco Propriedades. As chaves opcionais só existem quando dizem algo. A visão da
+ * base (`ctx.view`) decide o formato, as opções e as cores; sem ela, a configuração geral.
+ */
 export function toPageProperty(key: string, raw: unknown, ctx: PropertyRenderContext): PageProperty {
+  const view = viewOf(ctx)
   const type = resolvePropertyType(key, raw, ctx.config)
   const readonly = isReadonlyProperty(ctx.config, key)
 
@@ -192,26 +236,45 @@ export function toPageProperty(key: string, raw: unknown, ctx: PropertyRenderCon
   const { value, mismatch } = normalizePropertyValue(type, raw)
   // Com mismatch, o valor vem na forma do tipo inferido, e é nesse tipo que se mostra.
   const shown = mismatch ? inferValueType(raw) : type
-  // Seleção única: a chave tem `select` no config e o valor é um texto de uma linha (ou vazio).
+  const format = view.format(key, type)
+  // Seleção única: o formato é `select` (opções na base ou `select` geral) e o valor é um texto
+  // de uma linha (ou vazio).
   const select =
     !mismatch &&
     type === 'text' &&
-    lookupSelectOptions(ctx.config, key) !== undefined &&
+    format === 'select' &&
     (value === null || (typeof value === 'string' && !LINE_BREAK_RE.test(value)))
   // Lista que cita notas de uma pasta (`relation` no config): só em multitext sem mismatch.
-  const relation = !mismatch && type === 'multitext' && lookupRelationFolder(ctx.config, key) !== undefined
-  const chosenMap = select || LIST_PROPERTY_TYPES.has(type) ? lookupChosenColors(ctx.config, key) : undefined
+  const relation = !mismatch && type === 'multitext' && format === 'relation'
+  // O formato que a linha leva: só o que a base declara e que vale para o tipo de disco.
+  const declared = view.declared(key)?.format
+  const rowFormat =
+    !mismatch && declared !== undefined && declared === format && FORMAT_DISK_TYPE[declared] === type &&
+    ROW_FORMATS.has(declared)
+      ? (declared as NonNullable<PageProperty['format']>)
+      : undefined
+  const textFormat = rowFormat === 'url' || rowFormat === 'email' || rowFormat === 'phone' ? rowFormat : undefined
+  const colored = select || LIST_PROPERTY_TYPES.has(type)
+  const chosenMap = colored ? view.colors(key) : undefined
   const chosen = chosenMap && Object.fromEntries(chosenMap)
+  // Cor personalizada das opções da base: aqui só vai junto da linha.
+  const customList = colored ? (view.declared(key)?.options ?? []).filter(o => o.custom) : []
+  const custom = customList.length > 0
+    ? Object.fromEntries(customList.map(o => [o.name, { hex: o.custom!.hex, opacity: o.custom!.opacity }]))
+    : undefined
   const row: PageProperty = {
     key, type, value,
-    html: renderPropertyValue(key, shown, value, ctx, { select, colors: chosen, relation }),
+    html: renderPropertyValue(key, shown, value, ctx, { select, colors: chosen, relation, format: textFormat }),
   }
-  const locked: PropertyLock | null = readonly ? 'readonly' : citesImage(shown, value) ? 'image' : null
+  // Um valor de URL, e-mail ou telefone é texto puro: não cita imagem.
+  const locked: PropertyLock | null = readonly ? 'readonly' : !textFormat && citesImage(shown, value) ? 'image' : null
   if (locked) row.locked = locked
   if (mismatch) row.mismatch = true
   if (select) row.select = true
   if (chosen) row.colors = chosen
   if (relation) row.relation = true
+  if (rowFormat) row.format = rowFormat
+  if (custom) row.custom = custom
   return row
 }
 
@@ -236,7 +299,7 @@ export function compareText(a: string, b: string): number {
 }
 
 /**
- * Índice dos valores das propriedades de lista e de seleção única: chave exata →
+ * Índice dos valores das propriedades de lista e de seleção única: chave →
  * valores distintos, chaves e valores em ordem pt-BR. Uma chave de seleção única
  * entra mesmo com todos os valores vazios; suas opções vêm primeiro, na ordem do
  * arquivo (usadas ou não), e depois os valores usados fora da lista, em pt-BR.
@@ -244,25 +307,33 @@ export function compareText(a: string, b: string): number {
  * mismatch numa propriedade de lista entra aparada, porque vai virar item de lista
  * (e os itens de lista já vêm aparados da normalização). Valores iguais em NFC (acento
  * composto ou decomposto) entram uma vez: com a grafia da opção, quando há uma; senão em NFC.
+ * Chaves iguais em NFC também: uma grafia só fica como está; duas ou mais viram a NFC (a caixa
+ * continua distinguindo). `optionsOf` dá as opções de uma chave (padrão: o `select` geral);
+ * `keys` são chaves que entram mesmo sem valor usado, quando nenhuma usada casa com elas
+ * (`findKey`).
  */
 export function collectPropertyValues(
   pages: Pick<PageMeta, 'properties'>[],
   config: PropertyConfig = EMPTY_PROPERTY_CONFIG,
+  opts: { optionsOf?: (key: string) => readonly string[] | undefined; keys?: Iterable<string> } = {},
 ): Record<string, string[]> {
-  // Por chave exata, os valores já em NFC.
-  const byKey = new Map<string, Set<string>>()
+  // Por chave em NFC: as grafias vistas e os valores já em NFC.
+  const byKey = new Map<string, { spellings: Set<string>; values: Set<string> }>()
+  const entry = (key: string) => {
+    let e = byKey.get(nfc(key))
+    if (!e) byKey.set(nfc(key), (e = { spellings: new Set(), values: new Set() }))
+    e.spellings.add(key)
+    return e
+  }
   const add = (key: string, v: string) => {
-    if (v === '') return
-    const values = byKey.get(key)
-    if (values) values.add(nfc(v))
-    else byKey.set(key, new Set([nfc(v)]))
+    if (v !== '') entry(key).values.add(nfc(v))
   }
   for (const page of pages) {
     for (const row of page.properties ?? []) {
       if (row.locked) continue
       if (row.select) {
         // Seleção única: a chave existe mesmo sem valor usado (as opções entram no fim).
-        if (!byKey.has(row.key)) byKey.set(row.key, new Set())
+        entry(row.key)
         if (typeof row.value === 'string') add(row.key, row.value.trim())
       } else if (Array.isArray(row.value)) {
         for (const item of row.value) if (typeof item === 'string') add(row.key, item)
@@ -271,11 +342,16 @@ export function collectPropertyValues(
       }
     }
   }
+  const named = [...byKey].map(([norm, e]) => [e.spellings.size === 1 ? [...e.spellings][0] : norm, e.values] as const)
+  for (const key of opts.keys ?? []) {
+    if (findKey(named.map(([k]) => k), key) === undefined) named.push([key, new Set()])
+  }
+  const optionsOf = opts.optionsOf ?? ((key: string) => lookupSelectOptions(config, key))
   return Object.fromEntries(
-    [...byKey]
+    named
       .sort(([a], [b]) => compareText(a, b))
       .map(([key, values]) => {
-        const declared = lookupSelectOptions(config, key)
+        const declared = optionsOf(key)
         if (!declared) return [key, [...values].sort(compareText)]
         // Opções na ordem do arquivo (usadas ou não, uma vez por forma NFC), depois os usados
         // fora delas.

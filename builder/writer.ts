@@ -120,17 +120,23 @@ export function prunePages(dataDir: string, written: Iterable<string>): number {
 // Ordem: páginas → pages-index/tree → graph → assets → property-values → poda →
 // index.json por último, para o viewer saber que o build terminou quando o index.json
 // novo aparece.
-// `bases.json` só existe em vault com `.base`. Sem bases, apaga o antigo, mas só quando o build
-// achou páginas: com zero páginas a varredura falhou (disco fora), como na poda.
-function writeBases(dataDir: string, bases: BaseSummary[], pageCount: number): void {
-  const file = path.join(dataDir, 'bases.json')
-  if (bases.length > 0) writeFileAtomic(file, JSON.stringify(bases))
-  else if (pageCount > 0) {
-    // Como na poda: um arquivo preso (Windows) só avisa, e o build segue.
-    try {
-      fs.rmSync(file, { force: true })
-    } catch (e) {
-      console.warn(`[bases] não consegui apagar ${file}: ${(e as Error).message}`)
+// `bases.json` e `base-values.json` só existem em vault com `.base`. Sem bases, apaga os
+// antigos, mas só quando o build achou páginas: com zero páginas a varredura falhou (disco
+// fora), como na poda.
+function writeBases(
+  dataDir: string, bases: BaseSummary[], baseValues: Record<string, Record<string, string[]>>, pageCount: number,
+): void {
+  const files: [string, unknown][] = [['bases.json', bases], ['base-values.json', baseValues]]
+  for (const [name, content] of files) {
+    const file = path.join(dataDir, name)
+    if (bases.length > 0) writeFileAtomic(file, JSON.stringify(content))
+    else if (pageCount > 0) {
+      // Como na poda: um arquivo preso (Windows) só avisa, e o build segue.
+      try {
+        fs.rmSync(file, { force: true })
+      } catch (e) {
+        console.warn(`[bases] não consegui apagar ${file}: ${(e as Error).message}`)
+      }
     }
   }
 }
@@ -151,8 +157,9 @@ export function writeOutput(
     // `propertyRelations`: candidatos e itens resolvidos das listas de relação (`property-relations.json`).
     propertyRelations?: Record<string, RelationEntry>
     // `bases`: as bases do vault (`bases.json`). Lista vazia apaga um `bases.json` antigo;
-    // ausente não mexe nele.
+    // ausente não mexe nele. `baseValues` vai junto (`base-values.json`), com a mesma regra.
     bases?: BaseSummary[]
+    baseValues?: Record<string, Record<string, string[]>>
   } = {},
 ): void {
   const dataDir = path.join(dataRoot, slug)
@@ -177,7 +184,7 @@ export function writeOutput(
   if (opts.propertyRelations) {
     writeFileAtomic(path.join(dataDir, 'property-relations.json'), JSON.stringify(opts.propertyRelations))
   }
-  if (opts.bases) writeBases(dataDir, opts.bases, pages.length)
+  if (opts.bases) writeBases(dataDir, opts.bases, opts.baseValues ?? {}, pages.length)
 
   // Sem páginas, algo deu errado na varredura: não apaga o que já existe.
   if (pages.length > 0) prunePages(dataDir, written)

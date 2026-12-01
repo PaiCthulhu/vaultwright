@@ -151,4 +151,55 @@ describe('GET /api/vault/[slug]/property-values', () => {
       expect(Object.keys((await get('?key=related')).json)).toEqual(['values'])
     })
   })
+
+  describe('chave por findKey', () => {
+    it('acha a chave em outra forma Unicode e sem caixa; exata ganha', async () => {
+      write('Notas/Tres.md', '---\nGêneros:\n  - x\n---\nTres.\n')
+      await buildVault(vault, { dataRoot: path.join(root, 'data') })
+      expect((await get(`?key=${encodeURIComponent('Ge\u0302neros')}`)).json).toEqual({ values: ['x'] })
+      expect((await get(`?key=${encodeURIComponent('gêneros')}`)).json).toEqual({ values: ['x'] })
+      expect((await get('?key=GENRES')).json).toEqual({ values: ['a', 'b'] })
+    })
+
+    it('relação também casa por findKey', async () => {
+      write('.vaultwright/properties.json', JSON.stringify({ version: 1, properties: { related: { relation: 'Games' } } }))
+      write('Games/Alpha.md', 'alfa\n')
+      write('Notas/Tres.md', '---\nrelated: ["[[Alpha]]"]\n---\nTres.\n')
+      await buildVault(vault, { dataRoot: path.join(root, 'data') })
+      expect((await get('?key=Related')).json.relation?.resolved).toEqual({ '[[Alpha]]': 'Games/Alpha' })
+    })
+  })
+
+  describe('base', () => {
+    const BASE = 'Notas/Minha Base.base'
+    beforeEach(async () => {
+      write(BASE, 'filters:\n  and:\n    - file.inFolder("Notas")\n')
+      write('Outra/Tres.md', '---\ngenres:\n  - fora\n---\nTres.\n')
+      write('.vaultwright/properties.json', JSON.stringify({
+        version: 2,
+        bases: { [BASE]: { properties: { genres: { options: [{ name: 'z' }, { name: 'b' }] }, prazo: { options: [{ name: 'hoje' }] } } } },
+      }))
+      await buildVault(vault, { dataRoot: path.join(root, 'data') })
+    })
+
+    it('com base: as opções da base, depois os valores usados nela', async () => {
+      expect((await get(`?key=genres&base=${encodeURIComponent(BASE)}`)).json).toEqual({ values: ['z', 'b', 'a'] })
+      // Chave com options e sem uso também entra.
+      expect((await get(`?key=prazo&base=${encodeURIComponent(BASE)}`)).json).toEqual({ values: ['hoje'] })
+    })
+
+    it('sem base, o índice geral do vault', async () => {
+      expect((await get('?key=genres')).json).toEqual({ values: ['a', 'b', 'fora'] })
+    })
+
+    it('base sem índice (desconhecida ou build antigo) cai no índice geral', async () => {
+      expect((await get('?key=genres&base=Nada.base')).json).toEqual({ values: ['a', 'b', 'fora'] })
+      fs.rmSync(path.join(root, 'data', 'v', 'base-values.json'))
+      expect((await get(`?key=genres&base=${encodeURIComponent(BASE)}`)).json).toEqual({ values: ['a', 'b', 'fora'] })
+    })
+
+    it('base de nome __proto__ é só uma chave sem índice', async () => {
+      expect((await get('?key=genres&base=__proto__')).json).toEqual({ values: ['a', 'b', 'fora'] })
+    })
+  })
 })

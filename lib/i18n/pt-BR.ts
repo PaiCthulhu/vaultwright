@@ -245,6 +245,8 @@ export const ptBR: Record<string, string> = {
   'admin.vaultDetail.coverPropHelp': 'Propriedade do frontmatter com a imagem de capa (ex.: cover, banner). _x e _y são derivados dela.',
   'admin.vaultDetail.comments': 'Comentários',
   'admin.vaultDetail.commentsHelp': 'Mostra a faixa de comentários nas notas com propriedades e deixa os usuários comentarem.',
+  'admin.vaultDetail.manageProperties': 'Gerenciar propriedades',
+  'admin.vaultDetail.managePropertiesHelp': 'Deixa o app gravar a configuração de propriedades das bases do vault (.vaultwright); por ora, um valor novo de uma seleção vira opção da base. Desligado, o app só lê essa configuração.',
   'admin.vaultDetail.requiredNamePath': 'Nome e caminho são obrigatórios',
   'admin.vaultDetail.saveFailed': 'Falha ao salvar',
   'admin.vaultDetail.saveNetworkError': 'Erro de rede ao salvar',

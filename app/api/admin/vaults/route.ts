@@ -39,6 +39,9 @@ export async function POST(request: NextRequest) {
   if ('comments' in body && typeof body.comments !== 'boolean') {
     return NextResponse.json({ error: 'comments deve ser booleano' }, { status: 400 })
   }
+  if ('manageProperties' in body && typeof body.manageProperties !== 'boolean') {
+    return NextResponse.json({ error: 'manageProperties deve ser booleano' }, { status: 400 })
+  }
 
   const filePath = path.join(process.cwd(), 'vaults.config.json')
   let config: VaultsConfigFile
@@ -69,6 +72,8 @@ export async function POST(request: NextRequest) {
         ? body.coverProperty.trim()
         : null,
     comments: body.comments === true,
+    // Só entra no JSON ligada: desligada é a ausência da chave.
+    ...(body.manageProperties === true ? { manageProperties: true } : {}),
   }
 
   config.vaults.push(vault)

@@ -45,6 +45,8 @@ interface ContentPanelProps {
   // Quem edita (editor do vault ou admin): liga os editores e os cadeados do bloco Propriedades.
   // Sem ela o bloco é só leitura, sem nenhum controle.
   editProperties?: boolean
+  // O `.base` da nota (`PageMeta.base`), para as sugestões dos editores de seleção.
+  propertyBase?: string
 }
 
 const BG_URL_RE = /url\(['"]?([^'")]+)['"]?\)/
@@ -61,7 +63,7 @@ const externalPreviewCache = new Map<string, Promise<ExternalPreviewData>>()
 const PREVIEW_DELAY = 350
 const CARD_WIDTH = 320
 
-export function ContentPanel({ segments: incoming, css, articleClass, slug, pagePath, notice, noticePlacement = 'overlay', tabs, comments, properties, editProperties }: ContentPanelProps) {
+export function ContentPanel({ segments: incoming, css, articleClass, slug, pagePath, notice, noticePlacement = 'overlay', tabs, comments, properties, editProperties, propertyBase }: ContentPanelProps) {
   // Um router.refresh() entrega um `segments` novo mesmo quando o HTML não mudou (só os
   // comentários mudaram, por exemplo). Com o conteúdo igual na mesma página, fica o
   // array antigo: os elementos memoizados continuam os mesmos, o React não reaplica o
@@ -951,7 +953,7 @@ export function ContentPanel({ segments: incoming, css, articleClass, slug, page
                 <PropertiesBlock
                   properties={properties}
                   showLocks={editProperties === true}
-                  edit={editProperties ? { slug, pagePath } : undefined}
+                  edit={editProperties ? { slug, pagePath, base: propertyBase } : undefined}
                 />
               </div>
             )

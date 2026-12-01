@@ -178,6 +178,16 @@ describe('PropertiesBlock com edição: listas', () => {
     expect(gets).toHaveLength(1)
   })
 
+  it('nota de uma base: as sugestões vêm com o caminho da base', async () => {
+    const { container } = render(
+      <I18nProvider locale="pt-BR">
+        <PropertiesBlock properties={[GENRES]} edit={{ ...EDIT, base: 'Notes/My Base.base' }} />
+      </I18nProvider>,
+    )
+    await open(container, 'genres')
+    expect(gets).toEqual(['/api/vault/my-vault/property-values?key=genres&base=Notes%2FMy%20Base.base'])
+  })
+
   it('sugestões: filtro sem acento nem caixa, sem os itens já escolhidos, e "Criar" no fim', async () => {
     valuesReply = { status: 200, body: { values: ['Ação', 'Aventura', 'RPG'] } }
     const { container } = render(view([GENRES]))

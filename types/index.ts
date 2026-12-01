@@ -17,6 +17,10 @@ export interface VaultConfig {
   // Comentários nas notas. Desligada por padrão (ausente = false). Só o viewer
   // e a API leem; o builder ignora a flag.
   comments?: boolean
+  // Gestão de propriedades pelo app (opções, estrutura). Desligada por padrão (ausente =
+  // false): sem ela, nada grava no `.vaultwright`. A leitura da configuração vale sempre, e o
+  // builder ignora a flag.
+  manageProperties?: boolean
 }
 
 export type VaultLevel = 'reader' | 'editor'

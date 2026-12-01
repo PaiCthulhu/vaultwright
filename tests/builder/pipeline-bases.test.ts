@@ -230,3 +230,101 @@ describe('getBases', () => {
     expect(getBases('v')).toEqual([{ ...EXPECTED_BASES[2], keys: ['a', 'b'] }])
   })
 })
+
+describe('configuração v2 por base', () => {
+  const V2 = {
+    version: 2,
+    properties: { status: { colors: { done: 'blue' } } },
+    bases: {
+      'Notes/My Base.base': {
+        order: ['Status'],
+        properties: {
+          status: { options: [{ name: 'todo', color: 'red' }, { name: 'novo', color: 'green', custom: { hex: '#1f8f5f', opacity: 40 } }] },
+          prazo: { options: [{ name: 'hoje' }] },
+        },
+      },
+      'Old/Gone.base': { properties: {} },
+    },
+  }
+
+  it('a página da base usa a visão dela; a nota sem base, a geral', async () => {
+    writeBaseVault()
+    write('.vaultwright/properties.json', JSON.stringify(V2))
+    write('Loose/Delta.md', '---\nstatus: done\n---\ndelta\n')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const out = await build()
+    const beta = readPage(out, 'Games/Beta').properties.find((r: { key: string }) => r.key === 'Status')
+    expect(beta).toMatchObject({ value: 'todo', select: true, colors: { todo: 'red', novo: 'green' } })
+    expect(beta.custom).toEqual({ novo: { hex: '#1f8f5f', opacity: 40 } })
+    const delta = readPage(out, 'Loose/Delta').properties[0]
+    expect(delta.select).toBeUndefined()
+    expect(delta.custom).toBeUndefined()
+    // Alpha está em duas bases: configuração geral.
+    const alpha = readPage(out, 'Games/Alpha').properties.find((r: { key: string }) => r.key === 'status')
+    expect(alpha.select).toBeUndefined()
+    expect(warn.mock.calls.flat().join('\n')).toContain('Old/Gone.base')
+  })
+
+  it('base-values.json: por base suportada, opções da base e depois os valores usados', async () => {
+    writeBaseVault()
+    write('.vaultwright/properties.json', JSON.stringify(V2))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const out = await build()
+    const values = JSON.parse(fs.readFileSync(path.join(out, 'base-values.json'), 'utf-8'))
+    expect(Object.keys(values)).toEqual(['Notes/Comments.base', 'Notes/My Base.base', 'Notes/RPG.base'])
+    expect(values['Notes/Comments.base']).toEqual({})
+    expect(values['Notes/My Base.base']).toEqual({ genres: ['RPG'], prazo: ['hoje'], Status: ['todo', 'novo'] })
+    expect(values['Notes/RPG.base']).toEqual({ genres: ['Indie', 'RPG'] })
+    const t = (f: string) => fs.statSync(path.join(out, f)).mtimeMs
+    expect(t('base-values.json')).toBeLessThanOrEqual(t('index.json'))
+  })
+
+  it('base-values.json some junto com o bases.json', async () => {
+    writeBaseVault()
+    const out = await build()
+    expect(fs.existsSync(path.join(out, 'base-values.json'))).toBe(true)
+    for (const f of ['Notes/My Base.base', 'Notes/RPG.base', 'Notes/Broken.base', 'Notes/Comments.base']) {
+      fs.rmSync(path.join(TMP, 'vault', f))
+    }
+    await build()
+    expect(fs.existsSync(path.join(out, 'base-values.json'))).toBe(false)
+  })
+
+  it('com --first, a mesma saída com v2', async () => {
+    writeBaseVault()
+    write('.vaultwright/properties.json', JSON.stringify(V2))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const plain = await build({ out: path.join(TMP, 'out-plain') })
+    const first = await build({ out: path.join(TMP, 'out-first'), first: ['Games/Beta'] })
+    expect(dumpTree(first)).toEqual(dumpTree(plain))
+  })
+})
+
+describe('chaves dos índices em NFC', () => {
+  it('property-values.json e property-relations.json juntam as grafias NFC e NFD; a caixa fica', async () => {
+    const nfd = 'Ge\u0302neros'
+    write('Games/Alpha.md', '---\ntitle: Alpha\n---\n')
+    write('A.md', `---\nGêneros: [a]\n---\n`)
+    write('B.md', `---\n${nfd}: [b]\n---\n`)
+    write('C.md', '---\ngêneros: [c]\n---\n')
+    write('D.md', `---\nJogos: ["[[Alpha]]"]\n---\n`)
+    write('E.md', `---\n${'Jogos'.normalize('NFD')}: ["[[Games/Alpha]]"]\n---\n`)
+    write('.vaultwright/properties.json', JSON.stringify({ version: 1, properties: { Jogos: { relation: 'Games' } } }))
+    const out = await build()
+    const values = JSON.parse(fs.readFileSync(path.join(out, 'property-values.json'), 'utf-8'))
+    expect(values['Gêneros']).toEqual(['a', 'b'])
+    expect(values[nfd]).toBeUndefined()
+    expect(values['gêneros']).toEqual(['c'])
+    const relations = JSON.parse(fs.readFileSync(path.join(out, 'property-relations.json'), 'utf-8'))
+    expect(Object.keys(relations)).toEqual(['Jogos'])
+    expect(relations.Jogos.resolved).toEqual({ '[[Alpha]]': 'Games/Alpha', '[[Games/Alpha]]': 'Games/Alpha' })
+  })
+
+  it('uma grafia só fica como está, mesmo em NFD', async () => {
+    const nfd = 'Ge\u0302neros'
+    write('B.md', `---\n${nfd}: [b]\n---\n`)
+    const out = await build()
+    const values = JSON.parse(fs.readFileSync(path.join(out, 'property-values.json'), 'utf-8'))
+    expect(Object.keys(values)).toEqual([nfd])
+  })
+})

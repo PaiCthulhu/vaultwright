@@ -22,6 +22,7 @@ import { readPrevScanMs, selectFirstPages } from './first-pages'
 import { resolveFamilies, noteFamilyFields, isInCommentsFolder } from './note-family'
 import { COMMENTS_MARKER, groupComments, sortThreads, toPageComment } from './comments'
 import { resolveBases, summarizeBases } from './bases'
+import { baseView, orphanEntries, type BaseView } from './vaultwright'
 import type { BaseNote } from './base-filter'
 import { buildTree, countTreeFolders } from '@/lib/vault-tree'
 
@@ -203,6 +204,19 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
     const supported = bases.groups.filter(g => g.supported).length
     console.log(`[${vault.slug}] Bases: ${bases.groups.length} (${supported} suportadas), ${bases.conflicts.size} notas em conflito`)
   }
+  // A visão de Propriedades de cada nota: a da base dela (`PageMeta.base`) por cima da
+  // configuração geral; nota sem base, em conflito ou só em base não suportada fica com a geral.
+  // Uma visão por base. Entrada de `bases` que não casa com nenhum `.base` do vault só avisa.
+  const allBases = baseFiles.map(f => f.path)
+  const views = new Map<string | null, BaseView>()
+  const viewOfBase = (basePath: string | null): BaseView => {
+    let view = views.get(basePath)
+    if (!view) views.set(basePath, (view = baseView(propertyCtx.config, basePath, allBases)))
+    return view
+  }
+  for (const orphan of orphanEntries(propertyCtx.config.bases?.keys() ?? [], allBases)) {
+    console.warn(`.vaultwright/properties.json: base ${JSON.stringify(orphan)}: nenhum .base do vault casa com a entrada; órfã`)
+  }
 
   // ── Passe 2: Renderização completa ──────────────────────────────────────────
   const pages: PageMeta[] = []
@@ -272,7 +286,8 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
 
     // Linhas do bloco Propriedades, na ordem do frontmatter (vazias incluídas). O viewer
     // monta o bloco no marcador, logo depois do título (ou no começo do artigo, com banner).
-    const properties = buildPageProperties(stub.frontmatter, propertyCtx, {
+    const view = viewOfBase(bases.baseOf.get(stub.path) ?? null)
+    const properties = buildPageProperties(stub.frontmatter, { ...propertyCtx, view }, {
       familyNote: noteFamilyFields(stub.frontmatter).noteType !== null,
     })
     const hasProperties = properties.length > 0
@@ -469,6 +484,16 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
   const propertyValues = collectPropertyValues(pages, propertyCtx.config)
   const propertyRelations = collectPropertyRelations(pages, listedNotes, propertyCtx.config, linkResolver)
   const baseSummaries = summarizeBases(bases, p => listedNotePages.get(p)?.properties)
+  // Valores usados por base suportada (`base-values.json`): as opções da base primeiro (as
+  // chaves com `options` declarada entram mesmo sem uso), depois os valores das notas do grupo.
+  const baseValues = Object.fromEntries(bases.groups.filter(g => g.supported).map(g => {
+    const view = viewOfBase(g.path)
+    const groupPages = g.notes.flatMap(n => listedNotePages.get(n) ?? [])
+    return [g.path, collectPropertyValues(groupPages, propertyCtx.config, {
+      optionsOf: k => view.options(k)?.map(o => o.name),
+      keys: view.managedKeys().filter(k => view.declared(k)?.options !== undefined),
+    })]
+  }))
   const builtAt = new Date().toISOString()
   writeOutput(
     vault.slug, pages, graph,
@@ -476,7 +501,7 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
     opts.dataRoot,
     {
       assets: imageHandler.assets(), alreadyWritten, summaries: listedSummaries, propertyValues, propertyRelations,
-      bases: baseSummaries,
+      bases: baseSummaries, baseValues,
     },
   )
 

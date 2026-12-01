@@ -55,6 +55,10 @@ export interface PageProperty {
   colors?: Record<string, ChipColor>
   /** Lista que cita notas de uma pasta (`relation` no `.vaultwright`): o editor oferece as notas. */
   relation?: true
+  /** Formato que a base declara e que vale para o tipo de disco, quando o tipo sozinho não o diz. */
+  format?: 'multi-select' | 'url' | 'email' | 'phone'
+  /** Cor personalizada por opção (`custom` das opções da base), em linha select ou de lista. */
+  custom?: Record<string, { hex: string; opacity: number }>
 }
 
 /** Nota que uma lista de relação pode citar: o link que o editor grava e o nome que mostra. */

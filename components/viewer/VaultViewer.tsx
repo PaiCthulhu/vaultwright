@@ -169,6 +169,7 @@ export function VaultViewer({
               tabs={page.tabs}
               properties={page.properties}
               editProperties={canEditProperties}
+              propertyBase={page.base}
               comments={
                 // A flag do vault é aplicada aqui: o `PageMeta` traz os comentários mesmo com ela desligada.
                 vault.comments === true && page.commentable === true

@@ -108,6 +108,10 @@ export async function PATCH(
     updates.comments = body.comments
   }
 
+  if ('manageProperties' in body && typeof body.manageProperties !== 'boolean') {
+    return NextResponse.json({ error: 'manageProperties deve ser booleano' }, { status: 400 })
+  }
+
   // --- Read fresh, mutate, write back ---
   const filePath = path.join(process.cwd(), 'vaults.config.json')
   let config: VaultsConfigFile
@@ -122,6 +126,9 @@ export async function PATCH(
 
   // Apply provided fields only (never change the slug).
   Object.assign(vault, updates)
+  // `manageProperties` só existe no JSON ligada: false tira a chave.
+  if (body.manageProperties === true) vault.manageProperties = true
+  else if (body.manageProperties === false) delete vault.manageProperties
 
   try {
     fs.writeFileSync(filePath, JSON.stringify(config, null, 2) + '\n', 'utf-8')

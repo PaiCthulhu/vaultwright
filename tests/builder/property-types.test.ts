@@ -74,7 +74,7 @@ describe('parseVaultwrightProperties', () => {
     expect([...s.readonly]).toEqual(['status'])
   })
   it('outra versão ou formato errado dá null', () => {
-    expect(parseVaultwrightProperties('{"version":2,"properties":{}}')).toBeNull()
+    expect(parseVaultwrightProperties('{"version":3,"properties":{}}')).toBeNull()
     expect(parseVaultwrightProperties('{"version":1}')).toBeNull()
     expect(parseVaultwrightProperties('nope')).toBeNull()
     expect(parseVaultwrightProperties('[]')).toBeNull()

@@ -206,9 +206,11 @@ export function OptionMenu({ id, label, menuRef, loading, model, active, optionI
 // Fecha uma vez só, como o ScalarEditor. Sair (o foco vai para fora do editor) sem mudar os
 // itens cancela; o Enter com o campo vazio entrega os itens ao pai, que compara com os de
 // antes (fecha sem chamada, ou confirma a troca de um valor fora do tipo).
-export function ListEditor({ propKey, slug, initial, label, colors, relation, onCommit, onCancel }: {
+export function ListEditor({ propKey, slug, base, initial, label, colors, relation, onCommit, onCancel }: {
   propKey: string
   slug: string
+  // O `.base` da nota: as sugestões são as opções dela seguidas dos valores usados nela.
+  base?: string
   colors?: ChosenColors
   // Linha de relação: as sugestões são as notas da pasta e criar é `[[nome]]`.
   relation?: boolean
@@ -244,15 +246,15 @@ export function ListEditor({ propKey, slug, initial, label, colors, relation, on
       setActive(-1)
     }
     if (relation) {
-      void fetchPropertyOptions(slug, propKey).then(o =>
+      void fetchPropertyOptions(slug, propKey, base).then(o =>
         done(o ? (o.relation?.candidates.map(c => c.link) ?? []) : null, o?.relation ?? null))
     } else {
-      void fetchPropertyValues(slug, propKey).then(values => done(values, null))
+      void fetchPropertyValues(slug, propKey, base).then(values => done(values, null))
     }
     return () => {
       alive = false
     }
-  }, [slug, propKey, relation])
+  }, [slug, base, propKey, relation])
 
   // Normalizadas uma vez por carga, não a cada tecla.
   const entries = useMemo(() => menuEntries(suggestions ?? []), [suggestions])
@@ -425,9 +427,11 @@ export function ListEditor({ propKey, slug, initial, label, colors, relation, on
 // Fecha uma vez só, como o ListEditor. O valor atual fica entre as opções (escolhê-lo só
 // fecha, o pai compara), mas não pode ser "criado" de novo. Sair sem escolher cancela; o
 // Enter com o campo vazio entrega o valor de antes (o pai fecha sem chamada).
-export function SelectEditor({ propKey, slug, initial, colors, label, onCommit, onCancel }: {
+export function SelectEditor({ propKey, slug, base, initial, colors, label, onCommit, onCancel }: {
   propKey: string
   slug: string
+  // O `.base` da nota: as opções são as dela seguidas dos valores usados nela.
+  base?: string
   initial: string | null
   colors?: ChosenColors
   label: string
@@ -448,7 +452,7 @@ export function SelectEditor({ propKey, slug, initial, colors, label, onCommit, 
 
   useEffect(() => {
     let alive = true
-    void fetchPropertyValues(slug, propKey).then(values => {
+    void fetchPropertyValues(slug, propKey, base).then(values => {
       if (!alive) return
       setSuggestions(values)
       setActive(-1)
@@ -456,7 +460,7 @@ export function SelectEditor({ propKey, slug, initial, colors, label, onCommit, 
     return () => {
       alive = false
     }
-  }, [slug, propKey])
+  }, [slug, base, propKey])
 
   const entries = useMemo(() => menuEntries(suggestions ?? []), [suggestions])
   const chosen = initial ? [initial] : []

@@ -97,6 +97,61 @@ describe('flag comments do vault', () => {
   })
 })
 
+describe('flag manageProperties do vault', () => {
+  it('PATCH grava manageProperties true e, com false, tira a chave do JSON', async () => {
+    let res = await patch({ manageProperties: true })
+    expect(res.status).toBe(200)
+    expect(readVaults()[0].manageProperties).toBe(true)
+    expect((await res.json()).vault.manageProperties).toBe(true)
+
+    res = await patch({ manageProperties: false })
+    expect(res.status).toBe(200)
+    expect('manageProperties' in readVaults()[0]).toBe(false)
+    expect('manageProperties' in (await res.json()).vault).toBe(false)
+  })
+
+  it('PATCH recusa manageProperties não booleano, sem gravar nada', async () => {
+    const before = fs.readFileSync(configFile, 'utf-8')
+    for (const value of ['true', 1, null]) {
+      const res = await patch({ manageProperties: value, name: 'Outro' })
+      expect(res.status).toBe(400)
+      expect((await res.json()).error).toBe('manageProperties deve ser booleano')
+    }
+    expect(fs.readFileSync(configFile, 'utf-8')).toBe(before)
+  })
+
+  it('PATCH sem manageProperties não cria a chave nem mexe na existente', async () => {
+    let res = await patch({ name: 'Outro' })
+    expect(res.status).toBe(200)
+    expect('manageProperties' in readVaults()[0]).toBe(false)
+
+    await patch({ manageProperties: true })
+    res = await patch({ comments: true })
+    expect(res.status).toBe(200)
+    expect(readVaults()[0].manageProperties).toBe(true)
+  })
+
+  it('POST grava manageProperties só quando true; recusa o que não é booleano', async () => {
+    let res = await POST(req({ name: 'Com', path: vaultDir, manageProperties: true }))
+    expect(res.status).toBe(200)
+    expect(readVaults().find((v) => v.name === 'Com')?.manageProperties).toBe(true)
+
+    res = await POST(req({ name: 'Falsa', path: vaultDir, manageProperties: false }))
+    expect(res.status).toBe(200)
+    expect('manageProperties' in readVaults().find((v) => v.name === 'Falsa')!).toBe(false)
+
+    res = await POST(req({ name: 'Sem', path: vaultDir }))
+    expect(res.status).toBe(200)
+    expect('manageProperties' in readVaults().find((v) => v.name === 'Sem')!).toBe(false)
+
+    const before = fs.readFileSync(configFile, 'utf-8')
+    res = await POST(req({ name: 'Ruim', path: vaultDir, manageProperties: 'sim' }))
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('manageProperties deve ser booleano')
+    expect(fs.readFileSync(configFile, 'utf-8')).toBe(before)
+  })
+})
+
 describe('DELETE do vault', () => {
   const del = (slug: string) =>
     DELETE(new Request('http://test.local/api', { method: 'DELETE' }) as never, {

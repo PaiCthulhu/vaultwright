@@ -5,6 +5,7 @@ import { compareText } from './plugins/properties'
 import { lookupRelationFolder, type PropertyConfig } from './property-types'
 import type { PageMeta, RelationCandidate, RelationEntry } from './types'
 import { wikilinkLabel, wikilinkTarget } from '../lib/wikilink-label'
+import { nfc } from '../lib/nfc'
 
 type NoteRef = { path: string; title: string }
 type Resolver = Pick<LinkResolver, 'resolve'>
@@ -60,15 +61,19 @@ export function collectPropertyRelations(
     }
   }
 
-  const used = new Map<string, Set<string>>()
+  // Por chave em NFC: as grafias vistas e os itens usados. Uma grafia só fica como está; duas
+  // ou mais viram a NFC (a caixa continua distinguindo).
+  const byNfc = new Map<string, { spellings: Set<string>; items: Set<string> }>()
   for (const page of pages) {
     for (const row of page.properties ?? []) {
       if (!row.relation || row.locked) continue
-      let items = used.get(row.key)
-      if (!items) used.set(row.key, (items = new Set()))
-      if (Array.isArray(row.value)) for (const item of row.value) if (typeof item === 'string') items.add(item)
+      let e = byNfc.get(nfc(row.key))
+      if (!e) byNfc.set(nfc(row.key), (e = { spellings: new Set(), items: new Set() }))
+      e.spellings.add(row.key)
+      if (Array.isArray(row.value)) for (const item of row.value) if (typeof item === 'string') e.items.add(item)
     }
   }
+  const used = new Map([...byNfc].map(([norm, e]) => [e.spellings.size === 1 ? [...e.spellings][0] : norm, e.items]))
 
   const out: Record<string, RelationEntry> = {}
   for (const key of [...used.keys()].sort(compareText)) {

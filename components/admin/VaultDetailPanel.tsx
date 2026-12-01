@@ -25,6 +25,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
   const [titleProperty, setTitleProperty] = useState(vault?.titleProperty ?? '')
   const [coverProperty, setCoverProperty] = useState(vault?.coverProperty ?? '')
   const [comments, setComments] = useState(vault?.comments === true)
+  const [manageProperties, setManageProperties] = useState(vault?.manageProperties === true)
 
   const [saving, setSaving] = useState(false)
   const [rebuilding, setRebuilding] = useState(false)
@@ -40,6 +41,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
     setTitleProperty(vault?.titleProperty ?? '')
     setCoverProperty(vault?.coverProperty ?? '')
     setComments(vault?.comments === true)
+    setManageProperties(vault?.manageProperties === true)
     setError(null)
     setRebuildMsg(null)
   }, [vault])
@@ -64,6 +66,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
         titleProperty,
         coverProperty: coverProperty.trim() === '' ? null : coverProperty.trim(),
         comments,
+        manageProperties,
       }
       const res = isNew
         ? await fetch('/api/admin/vaults', {
@@ -217,6 +220,18 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
             {t('admin.vaultDetail.comments')}
           </label>
           <p className={helperCls}>{t('admin.vaultDetail.commentsHelp')}</p>
+        </div>
+
+        <div>
+          <label className={`${labelCls} flex items-center gap-2`}>
+            <input
+              type="checkbox"
+              checked={manageProperties}
+              onChange={(e) => setManageProperties(e.target.checked)}
+            />
+            {t('admin.vaultDetail.manageProperties')}
+          </label>
+          <p className={helperCls}>{t('admin.vaultDetail.managePropertiesHelp')}</p>
         </div>
 
         {rebuildMsg && (

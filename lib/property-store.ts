@@ -19,8 +19,12 @@
 //     tentativa, relidos antes de cada `rename`: se mudou no meio, a tentativa recomeça do
 //     zero (até `MAX_EDIT_ATTEMPTS`); só uma mudança feita entre a última comparação e o
 //     `rename` que dá certo é sobrescrita;
-//   - a linha devolvida sai do `toPageProperty` com um contexto igual ao do build, então é a
-//     mesma que o próximo build grava.
+//   - a linha devolvida sai do `toPageProperty` com um contexto igual ao do build (a visão da
+//     base da nota incluída), então é a mesma que o próximo build grava;
+//   - `expected` e o "mesmo valor do disco" comparam textos em NFC: um valor que só muda a
+//     forma Unicode não reescreve a nota nem é conflito;
+//   - com `manageProperties` ligado, um valor novo de seleção (única ou múltipla) numa base que
+//     declara `options` para a chave vira opção no fim, sem cor; uma falha aí só avisa no log.
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
@@ -39,25 +43,19 @@ import {
 } from '@/builder/property-types'
 import { scanImages } from '@/builder/scanner'
 import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
-import { editFrontmatterValue, readFrontmatterData, validateEditValue, type EditRefusal } from '@/lib/frontmatter-edit'
+import { editFrontmatterValue, readFrontmatterData, validateEditValue, yamlString, type EditRefusal } from '@/lib/frontmatter-edit'
 import { safePagePath, scannedVaultFile } from '@/lib/pending-page'
-import { pageFilePath } from '@/lib/vault'
-import { IMAGE_VALUE_ERROR, TYPE_CHANGE_ERROR } from '@/lib/property-messages'
+import { getBases, pageFilePath } from '@/lib/vault'
+import { MALFORMED_REREAD_MS, updateVaultwright } from '@/lib/vaultwright-store'
+import { nfc } from '@/lib/nfc'
+import { baseView, type BaseView } from '@/builder/vaultwright'
+import { CONFIG_UNREADABLE, IMAGE_VALUE_ERROR, PropertyError, TYPE_CHANGE_ERROR } from '@/lib/property-messages'
 import { codeOf, markWrote, overLocks, replaceFileIfUnchanged, vaultLinkResolver, withVaultLock } from '@/lib/vault-write'
 
 // A primeira tentativa mais até 3 refeitas, quando a nota muda entre a leitura e a troca.
 export const MAX_EDIT_ATTEMPTS = 4
 
-// Erro com o status HTTP que a rota devolve. `extra` vai junto no corpo da resposta.
-export class PropertyError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly extra: Record<string, unknown> = {},
-  ) {
-    super(message)
-  }
-}
+export { PropertyError }
 
 // Ganchos para os testes: `beforeCommit` roda com o temporário já gravado, logo antes de
 // conferir os bytes (simula outro escritor); `afterCommit` roda logo depois da troca (simula
@@ -83,8 +81,10 @@ const REFUSAL_MESSAGES: Record<EditRefusal, string> = {
 
 const notFound = (): PropertyError => new PropertyError(404, 'Nota não encontrada')
 
-// Igualdade de valores JSON: listas na ordem, objetos sem depender da ordem das chaves.
+// Igualdade de valores JSON: listas na ordem, objetos sem depender da ordem das chaves, textos
+// em NFC (acento composto ou decomposto é o mesmo valor).
 function sameJson(a: unknown, b: unknown): boolean {
+  if (typeof a === 'string' && typeof b === 'string') return nfc(a) === nfc(b)
   if (Array.isArray(a) || Array.isArray(b)) {
     return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => sameJson(x, b[i]))
   }
@@ -104,8 +104,6 @@ function sameJson(a: unknown, b: unknown): boolean {
 const OBSIDIAN_TYPES_FILE = '.obsidian/types.json'
 const VAULTWRIGHT_FILE = '.vaultwright/properties.json'
 
-const CONFIG_UNREADABLE = 'A configuração de propriedades do vault não pôde ser lida'
-
 // Texto de um arquivo de configuração; `null` = ausente. Insiste sob trava, como na nota.
 // Qualquer outro erro é 503: sem o arquivo, uma chave `readonly` ficaria editável naquele
 // instante, e o tipo da linha poderia sair outro. O aviso leva o arquivo e o código, sem o
@@ -120,9 +118,9 @@ async function readConfigFile(vaultPath: string, rel: string): Promise<string | 
   }
 }
 
-// Espera antes de reler um arquivo de configuração malformado: o tempo de uma regravação que
-// não é atômica (esvaziar e escrever de novo) terminar.
-export const MALFORMED_REREAD_MS = 100
+// Espera antes de reler um arquivo de configuração malformado (a mesma do `.vaultwright` gravado
+// pelo app): o tempo de uma regravação que não é atômica (esvaziar e escrever de novo) terminar.
+export { MALFORMED_REREAD_MS }
 
 // Um arquivo de configuração lido e interpretado; `null` = ausente. Malformado (o parser
 // devolve `null`: JSON inválido, versão ou formato inesperado, arquivo vazio) é relido uma vez
@@ -154,7 +152,10 @@ async function readConfig<T>(
  * `PropertyError` 503.
  */
 export async function readPropertyConfig(vaultPath: string): Promise<PropertyConfig> {
-  const config: PropertyConfig = { types: new Map(), readonly: new Set(), select: new Map(), colors: new Map(), relation: new Map() }
+  const config: PropertyConfig = {
+    types: new Map(), readonly: new Set(), select: new Map(), colors: new Map(), relation: new Map(),
+    bases: new Map(), version: 1,
+  }
 
   const types = await readConfig(vaultPath, OBSIDIAN_TYPES_FILE, parseObsidianTypes, 'JSON inválido ou formato inesperado')
   if (types) config.types = types
@@ -209,6 +210,30 @@ async function readBytes(abs: string): Promise<Buffer | null> {
 // O BOM fica no texto (`ignoreBOM`), para voltar igual na gravação.
 const decodeUtf8 = (b: Buffer): string => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b)
 
+// Os itens novos de um valor de seleção (única ou múltipla) numa base que declara `options` para
+// a chave viram opções no fim, sem cor (`updateVaultwright`, dentro da mesma fila). "Novo" é o
+// que o valor anterior não tinha (em NFC); o que já é opção fica onde está. Uma falha aqui não
+// desfaz o valor, que já foi gravado: só avisa no log.
+async function appendNewOptions(
+  vault: VaultConfig, view: BaseView, key: string, current: PageProperty, value: unknown,
+): Promise<void> {
+  const format = view.format(key, current.type)
+  if (view.path === null || (format !== 'select' && format !== 'multi-select')) return
+  if (view.declared(key)?.options === undefined) return
+  const before = new Set((Array.isArray(current.value) ? current.value : [current.value]).map(v => typeof v === 'string' ? nfc(v.trim()) : v))
+  const items = (Array.isArray(value) ? value : [value])
+    .filter((v): v is string => typeof v === 'string' && v.trim() !== '' && !before.has(nfc(v.trim())))
+  if (items.length === 0) return
+  try {
+    await updateVaultwright(vault, view.path, base => {
+      for (const item of items) base.appendOption(key, item)
+    })
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e)
+    console.warn(`[properties] opção não gravada no .vaultwright: ${yamlString(view.path)} ${yamlString(key)}: ${yamlString(reason)}`)
+  }
+}
+
 export interface EditedProperty {
   property: PageProperty
   // Caminho canônico da nota (a caixa do disco), sem `.md`.
@@ -233,7 +258,9 @@ export function editProperty(
 
     const ig = loadVaultIgnore(vault.path)
     // Uma vez por requisição, antes de tocar a nota: o 503 de configuração ilegível sai aqui.
-    const ctx = renderContext(vault, ig, await readPropertyConfig(vault.path))
+    const general = renderContext(vault, ig, await readPropertyConfig(vault.path))
+    // As bases do último build, com que o build casa as entradas de `bases`.
+    const allBases = getBases(vault.slug).map(b => b.path)
     let last: PageProperty | null = null
 
     for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
@@ -247,6 +274,9 @@ export function editProperty(
       const page = builtPage(vault.slug, notePath)
       if (!page) throw notFound()
       if (!Array.isArray(page.properties)) throw new PropertyError(422, 'A nota não tem propriedades editáveis')
+      // A visão da base da nota no build (`PageMeta.base`), como o build monta a linha.
+      const view = baseView(general.config, typeof page.base === 'string' ? page.base : null, allBases)
+      const ctx: PropertyRenderContext = { ...general, view }
 
       const original = await readBytes(file.abs)
       if (!original) throw notFound()
@@ -333,7 +363,9 @@ export function editProperty(
         if (!reread.ok || !Object.hasOwn(reread.data, key)) {
           throw new Error('a nota mudou logo depois da gravação')
         }
-        return { property: toPageProperty(key, reread.data[key], ctx), notePath, wrote: true }
+        const property = toPageProperty(key, reread.data[key], ctx)
+        if (vault.manageProperties === true) await appendNewOptions(vault, view, key, current, value)
+        return { property, notePath, wrote: true }
       } catch (e) {
         throw markWrote(typeof e === 'object' && e !== null ? e : new Error(String(e)), notePath)
       }
