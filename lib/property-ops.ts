@@ -1,0 +1,1761 @@
+// Operações de estrutura nas propriedades de uma base: criar, renomear, duplicar, trocar o tipo
+// e excluir uma propriedade em todas as notas do grupo, mais o que isso pede fora das notas (o
+// `.base`, o `.obsidian/types.json` e a entrada da base no `.vaultwright/properties.json`).
+// Servem à rota (Tasks seguintes) e ao script `scripts/properties.ts`, com o mesmo motor.
+//
+// O que este módulo garante:
+//   - o grupo é reconferido no disco no início (não pelo último build) e congelado na
+//     pendência; nota em duas bases ou escondida pelo `.viewerignore` fica de fora e conta na
+//     prévia;
+//   - a prévia não grava nada e usa a mesma função por nota que a execução (`planNote`);
+//   - cada nota usa a edição segura de frontmatter (`lib/frontmatter-*.ts`, que recusa o que não
+//     consegue garantir e confere relendo) e só é trocada se ainda tem os bytes lidos
+//     (`replaceFileIfUnchanged`, até `MAX_EDIT_ATTEMPTS`); nota recusada vira falha e as outras
+//     seguem; nota que já está no estado final não é gravada, então Continuar não aplica duas
+//     vezes. Ao trocar o formato, o valor convertido nem sempre se distingue de um por converter,
+//     então a nota em curso vai para a pendência antes de ser escrita (`writing`);
+//   - cada análise lê cada `.md` uma vez, em lotes, e devolve o controle ao event loop;
+//   - a chave é alcançada em qualquer caixa e forma Unicode (`foldKey`); nota com duas grafias
+//     da chave vira falha e não é tocada;
+//   - uma operação por vault: pendência em `data/<slug>/pending-operation.json`, criada com
+//     criação exclusiva antes da análise do início (`preparing`), com carimbo de vida; Continuar
+//     refaz só as que faltam e Abandonar conclui a configuração e desiste delas;
+//   - a ordem dos passos é pendência, notas, `.base`, `types.json`, `.vaultwright`, fim da
+//     pendência e um `runRebuild` só; com falhas, a configuração é gravada mesmo assim e a
+//     pendência fica com as que faltam;
+//   - com `manageProperties` desligado nada grava (`disabled`); a prévia só lê e funciona.
+import fs from 'fs'
+import fsp from 'fs/promises'
+import path from 'path'
+import { randomUUID } from 'crypto'
+import type { VaultConfig } from '@/types'
+import type { PropertyType, PropertyValue } from '@/builder/types'
+import type { BaseNote } from '@/builder/base-filter'
+import { resolveBases, type BaseGroup } from '@/builder/bases'
+import { extractFrontmatter } from '@/builder/frontmatter'
+import { isInCommentsFolder, resolveFamilies } from '@/builder/note-family'
+import { compareText, imageTarget, isHiddenProperty } from '@/builder/plugins/properties'
+import {
+  LIST_PROPERTY_TYPES,
+  inferPropertyType,
+  isNestedObject,
+  isReadonlyProperty,
+  lookupPropertyType,
+  normalizePropertyValue,
+  resolvePropertyType,
+  type PropertyConfig,
+} from '@/builder/property-types'
+import { isScannedPath, scanBases, scanVault } from '@/builder/scanner'
+import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
+import { FORMAT_DISK_TYPE, baseView, isValidOptionName, matchBaseEntry, orphanEntries, type PropertyFormat } from '@/builder/vaultwright'
+import { renameBaseKey, removeBaseKey } from '@/lib/base-edit'
+import {
+  editFrontmatterValue,
+  readFrontmatterData,
+  validateEditValue,
+  yamlString,
+  type EditRefusal,
+  type EditResult,
+} from '@/lib/frontmatter-edit'
+import {
+  duplicateFrontmatterKey,
+  insertFrontmatterKey,
+  removeFrontmatterKey,
+  renameFrontmatterKey,
+} from '@/lib/frontmatter-structure'
+import { findKey, foldKey, nfc } from '@/lib/nfc'
+import { updateObsidianTypes, type MutableTypes } from '@/lib/obsidian-types'
+import { convertValue, hasSeconds, keepsSeconds, type CreatableFormat } from '@/lib/property-convert'
+import { PropertyError } from '@/lib/property-messages'
+import {
+  STAMP_EVERY_MS,
+  claimPending,
+  createPending,
+  isStale,
+  readPending,
+  readPendingSync,
+  removePending,
+  writePending,
+  type PendingFailure,
+  type PendingOperation,
+} from '@/lib/property-pending'
+import { MAX_EDIT_ATTEMPTS, readPropertyConfig } from '@/lib/property-store'
+import { scannedVaultFile } from '@/lib/pending-page'
+import { runRebuild, type RebuildResult } from '@/lib/rebuild'
+import { decodeUtf8, readVaultwright, updateVaultwright } from '@/lib/vaultwright-store'
+import { codeOf, isLocked, overLocks, replaceFileIfUnchanged, withVaultLock } from '@/lib/vault-write'
+
+// ─── Tipos públicos ───────────────────────────────────────────────────────────
+
+export type { CreatableFormat }
+
+export type PropertyOp =
+  | { kind: 'create'; key: string; format: CreatableFormat }
+  | { kind: 'rename'; key: string; to: string }
+  | { kind: 'duplicate'; key: string }
+  | { kind: 'retype'; key: string; format: CreatableFormat }
+  | { kind: 'delete'; key: string }
+  // Tipos já previstos; a execução chega numa Task seguinte.
+  | { kind: 'rename-option'; key: string; option: string; to: string }
+  | { kind: 'delete-option'; key: string; option: string }
+
+export type RefusalCode =
+  | 'name'
+  | 'reserved'
+  | 'exists'
+  | 'filter'
+  | 'protected'
+  | 'readonly'
+  | 'title-property'
+  | 'nested'
+  | 'other-base'
+  | 'other-type'
+  | 'unsupported-base'
+  | 'orphan'
+  | 'pending'
+  | 'running'
+  | 'disabled'
+
+export interface OpPreview {
+  /** Notas do grupo que a operação considera (sem as que ficam de fora). */
+  total: number
+  /** Quantas seriam gravadas. */
+  changed: number
+  /** Quantas perderiam valor (conversão que joga fora, exclusão de valor não vazio). */
+  lost: number
+  /** Notas listadas fora do grupo que também têm a chave. */
+  outside: number
+  skipped: { reason: 'conflict' | 'hidden'; count: number }[]
+  warnings: ('formula' | 'view-filter' | 'base-file')[]
+  refusal?: { code: RefusalCode; detail?: string }
+}
+
+export interface OpStatus {
+  state: 'idle' | 'running' | 'incomplete' | 'done'
+  base?: string
+  op?: PropertyOp
+  done: number
+  total: number
+  failures: { path: string; reason: string }[]
+}
+
+export const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
+  name: 'Nome de propriedade inválido',
+  reserved: 'Essa propriedade é reservada pelo app',
+  exists: 'Já existe uma propriedade com esse nome nas notas da base',
+  filter: 'A propriedade é usada no filtro da base',
+  protected: 'A propriedade é protegida nesta base',
+  readonly: 'A propriedade é somente leitura',
+  'title-property': 'A propriedade é o título ou a capa do vault',
+  nested: 'Há notas com valor aninhado ou imagem nessa propriedade',
+  'other-base': 'A propriedade é protegida em outra base',
+  'other-type': 'Esse nome já é usado fora da base com outro tipo',
+  'unsupported-base': 'A base não é suportada',
+  orphan: 'Há configuração de base órfã no .vaultwright; religue-a antes',
+  pending: 'Há uma operação pendente neste vault',
+  running: 'Há uma operação em andamento neste vault',
+  disabled: 'A gestão de propriedades está desligada neste vault',
+}
+
+export class OperationRefused extends Error {
+  constructor(
+    readonly code: RefusalCode,
+    readonly detail?: string,
+    readonly preview?: OpPreview,
+  ) {
+    super(detail ? `${REFUSAL_MESSAGES[code]}: ${detail}` : REFUSAL_MESSAGES[code])
+  }
+}
+
+/** A perda reconferida no início é maior que a confirmada: leva a prévia nova. */
+export class OperationLostChanged extends Error {
+  constructor(readonly preview: OpPreview) {
+    super('Mais notas perderiam valor do que o confirmado; confira a prévia nova')
+  }
+}
+
+// Ganchos para os testes. `beforeNote` e `afterNote` rodam fora da proteção da nota: lançar ali
+// simula uma interrupção (processo que morre). `afterNote` roda depois de a nota ser tratada e
+// antes de a pendência registrar isso. `beforeCommit` roda com o temporário já gravado, logo antes
+// de conferir os bytes (simula outro escritor). `beforePending` roda com a base, logo antes da
+// criação da pendência.
+type NoteHook = (path: string) => void | Promise<void>
+export const opHooks: { beforeNote: NoteHook; afterNote: NoteHook; beforeCommit: NoteHook; beforePending: NoteHook } = {
+  beforeNote: () => {},
+  afterNote: () => {},
+  beforeCommit: () => {},
+  beforePending: () => {},
+}
+
+// ─── Regras de nome ───────────────────────────────────────────────────────────
+
+export const MAX_KEY_NAME = 100
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
+const LIST_NAME_RE = /^(?:tags|aliases)$/i
+const BANNER_KEY_RE = /^(?:cover|banner)_(?:x|y|height)$/i
+const CREATABLE: readonly CreatableFormat[] = [
+  'text', 'number', 'select', 'multi-select', 'date', 'datetime', 'checkbox', 'url', 'email', 'phone',
+]
+export const isCreatableFormat = (x: unknown): x is CreatableFormat =>
+  typeof x === 'string' && (CREATABLE as readonly string[]).includes(x)
+
+/** Nome de chave como o app o grava: aparado e em NFC. */
+export const normalizeKeyName = (name: string): string => nfc(name.trim())
+
+function invalidName(name: string): boolean {
+  return name === '' || CONTROL_RE.test(name) || name.length > MAX_KEY_NAME
+}
+
+// Escondida em toda nota (ou em nota filha), `tags`/`aliases`, as chaves de posição e altura
+// do banner, e o título e a capa do vault com as dele.
+function reservedName(name: string, vault: VaultConfig): boolean {
+  if (isHiddenProperty(name, true) || LIST_NAME_RE.test(name) || BANNER_KEY_RE.test(name)) return true
+  const f = foldKey(name)
+  for (const p of [vault.titleProperty, vault.coverProperty]) {
+    if (!p) continue
+    if (f === foldKey(p)) return true
+  }
+  const cover = vault.coverProperty
+  return !!cover && ['_x', '_y', '_height'].some(s => f === foldKey(cover + s))
+}
+
+function isTitleOrCover(key: string, vault: VaultConfig): boolean {
+  return [vault.titleProperty, vault.coverProperty].some(p => !!p && foldKey(p) === foldKey(key))
+}
+
+// ─── Leitura do vault ─────────────────────────────────────────────────────────
+
+const variantsOf = (keys: readonly string[], key: string): string[] => {
+  const f = foldKey(key)
+  return keys.filter(k => foldKey(k) === f)
+}
+
+// Valor vazio para contar perda e para o tipo de fora: ausente, nulo, texto em branco, lista
+// vazia e checkbox desmarcado.
+const isEmptyValue = (raw: unknown): boolean =>
+  raw === undefined ||
+  raw === null ||
+  raw === false ||
+  (typeof raw === 'string' && raw.trim() === '') ||
+  (Array.isArray(raw) && raw.length === 0)
+
+const citesImage = (raw: unknown): boolean =>
+  (typeof raw === 'string' && imageTarget(raw) !== null) ||
+  (Array.isArray(raw) && raw.some(item => typeof item === 'string' && imageTarget(item) !== null))
+
+// Uma `.md` lida do disco. `frontmatter` é `{}` sem bloco ou com um que não se lê; aí `block` é o
+// texto bruto do bloco, quando há um (`blockCites`).
+interface VaultNote {
+  path: string
+  title: string
+  bytes: Buffer
+  frontmatter: Record<string, unknown>
+  block?: string
+}
+
+const READ_BATCH = 32
+const SLICE_MS = 15
+
+// Devolve o controle ao event loop quando o trecho síncrono passa de `SLICE_MS`.
+function slicer(): () => Promise<void> {
+  let start = performance.now()
+  return async () => {
+    if (performance.now() - start < SLICE_MS) return
+    await new Promise<void>(resolve => setImmediate(resolve))
+    start = performance.now()
+  }
+}
+
+const BLOCK_RE = /^\uFEFF?---[^\n]*\n([\s\S]*?)(?:\n---|$)/
+
+// Toda `.md` do vault (escondidas e `_comments/` inclusive; com `ig`, menos as escondidas), na ordem
+// da varredura, cada uma lida uma vez, em lotes assíncronos. A que não se lê fica de fora.
+async function* vaultNotes(vaultPath: string, ig?: VaultIgnore): AsyncGenerator<VaultNote> {
+  const files = scanVault(vaultPath, ig)
+  const pause = slicer()
+  for (let i = 0; i < files.length; i += READ_BATCH) {
+    const batch = files.slice(i, i + READ_BATCH)
+    const read = await Promise.all(batch.map(f => overLocks(() => fsp.readFile(f.absolutePath)).catch(() => null)))
+    for (const [j, bytes] of read.entries()) {
+      if (!bytes) continue
+      const f = batch[j]
+      const raw = bytes.toString('utf8').replace(/\r\n/g, '\n')
+      const { frontmatter } = extractFrontmatter(raw, f.title)
+      const block = Object.keys(frontmatter).length === 0 ? BLOCK_RE.exec(raw)?.[1] : undefined
+      yield { path: f.relativePath, title: f.title, bytes, frontmatter, ...(block !== undefined ? { block } : {}) }
+      await pause()
+    }
+  }
+}
+
+function toBaseNote(n: { path: string; title: string; frontmatter: Record<string, unknown> }): BaseNote {
+  const slash = n.path.lastIndexOf('/')
+  return { path: n.path, name: n.title, folder: slash === -1 ? '/' : n.path.slice(0, slash), ext: 'md', frontmatter: n.frontmatter }
+}
+
+// As notas que viram página e são listadas, como o pipeline do build: sem filhas e sem
+// `_comments/`.
+function listedNotes(shown: readonly VaultNote[]): BaseNote[] {
+  const stubs = shown.map(n => ({ path: n.path, title: n.title, frontmatter: n.frontmatter }))
+  const families = resolveFamilies(stubs)
+  return stubs.filter(s => !families.hidden.has(s.path) && !isInCommentsFolder(s.path)).map(toBaseNote)
+}
+
+interface VaultBases {
+  all: string[]
+  texts: Map<string, string | null>
+}
+
+function readBases(vaultPath: string, ig: VaultIgnore): VaultBases {
+  const files = scanBases(vaultPath, ig).filter(b => !isInCommentsFolder(b.relativePath))
+  const texts = new Map<string, string | null>()
+  for (const b of files) {
+    let text: string | null
+    try {
+      text = fs.readFileSync(b.absolutePath, 'utf-8')
+    } catch {
+      text = null
+    }
+    texts.set(b.relativePath, text)
+  }
+  return { all: files.map(b => b.relativePath), texts }
+}
+
+// O caminho exato; senão o único igual sem caixa (o script recebe o caminho digitado).
+function resolveBasePath(all: readonly string[], base: string): string {
+  if (all.includes(base)) return base
+  const found = all.filter(b => foldKey(b) === foldKey(base))
+  if (found.length === 1) return found[0]
+  throw new PropertyError(404, 'Base não encontrada')
+}
+
+interface Analysis {
+  vault: VaultConfig
+  config: PropertyConfig
+  ig: VaultIgnore
+  bases: VaultBases
+  base: string
+  group: BaseGroup
+  /** O grupo de cada base suportada (as notas em conflito inclusive). */
+  groups: Map<string, string[]>
+  /** O grupo sem as notas em conflito, em ordem pt-BR. */
+  notes: string[]
+  conflicts: number
+  hidden: number
+  listed: Map<string, Record<string, unknown>>
+  /** Os bytes lidos das notas de `notes`. */
+  bytes: Map<string, Buffer>
+  /**
+   * Toda `.md` do vault que se lê, fora `_comments/`: abas e as que o `.viewerignore` esconde
+   * inclusive. É o alcance do `types.json`.
+   */
+  everyNote: Map<string, Record<string, unknown>>
+  /** Alguma `.md` do vault, `_comments/` inclusive, usa a chave? */
+  usesKey: (key: string) => boolean
+}
+
+async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
+  const config = await readPropertyConfig(vault.path)
+  const ig = loadVaultIgnore(vault.path)
+  const bases = readBases(vault.path, ig)
+  const basePath = resolveBasePath(bases.all, base)
+
+  const every: VaultNote[] = []
+  for await (const n of vaultNotes(vault.path)) every.push(n)
+  const isShown = (p: string) => isScannedPath(`${p}.md`, ig)
+  const listed = listedNotes(every.filter(n => isShown(n.path)))
+  const set = resolveBases(
+    bases.all.map(p => ({ path: p, text: bases.texts.get(p) ?? null })),
+    listed,
+  )
+  const group = set.groups.find(g => g.path === basePath)!
+  const notes = group.notes.filter(n => !set.conflicts.has(n))
+
+  const everyNote = new Map<string, Record<string, unknown>>()
+  for (const n of every) if (!isInCommentsFolder(n.path)) everyNote.set(n.path, n.frontmatter)
+
+  // Escondidas pelo `.viewerignore` que o filtro aceitaria.
+  let hidden = 0
+  if (group.supported) {
+    const hiddenNotes = every.filter(n => !isInCommentsFolder(n.path) && !isShown(n.path)).map(toBaseNote)
+    if (hiddenNotes.length > 0) {
+      const g = resolveBases([{ path: basePath, text: bases.texts.get(basePath) ?? null }], hiddenNotes).groups[0]
+      hidden = g.supported ? g.notes.length : 0
+    }
+  }
+
+  const inGroup = new Set(notes)
+  const bytes = new Map<string, Buffer>()
+  for (const n of every) if (inGroup.has(n.path)) bytes.set(n.path, n.bytes)
+  const users = every.map(({ frontmatter, block }) => ({ frontmatter, block }))
+
+  return {
+    vault,
+    config,
+    ig,
+    bases,
+    base: basePath,
+    everyNote,
+    group,
+    groups: new Map(set.groups.map(g => [g.path, g.notes])),
+    notes,
+    conflicts: group.notes.length - notes.length,
+    hidden,
+    listed: new Map(listed.map(n => [n.path, n.frontmatter])),
+    bytes,
+    usesKey: key => users.some(n => noteUsesKey(n, key)),
+  }
+}
+
+// ─── Plano ────────────────────────────────────────────────────────────────────
+
+/** O que o início decide e Continuar repete igual; vai na pendência. */
+interface OpPlan {
+  kind: 'create' | 'rename' | 'duplicate' | 'retype' | 'delete'
+  /** A chave (no criar, o nome novo já normalizado). */
+  key: string
+  to?: string
+  copy?: string
+  format?: CreatableFormat
+  toType?: PropertyType
+  /**
+   * Tipo declarado no `types.json` da chave de origem no início (renomear, duplicar, trocar o
+   * formato). No trocar, é ele que diz o tipo de partida de cada nota, também ao Continuar,
+   * quando o `types.json` já pode ter o tipo novo.
+   */
+  fromType?: PropertyType
+  /**
+   * Trocar o formato: o formato de partida na base, quando é de valor único em texto (`select`,
+   * `url`, `email`, `phone`). O texto dele vira um item só, sem separar por vírgula.
+   */
+  fromFormat?: PropertyFormat
+  /**
+   * Renomear e duplicar sem tipo declarado na origem: o nome novo tem uma declaração que nenhuma
+   * nota usa, e ela sai, para as notas manterem o tipo que tinham.
+   */
+  dropType?: boolean
+  /** Ao virar seleção: os valores convertidos do grupo, em ordem pt-BR. */
+  options?: string[]
+}
+
+type Decision = { ok: true; plan: OpPlan } | { ok: false; code: RefusalCode; detail?: string }
+
+const refuse = (code: RefusalCode, detail?: string): Decision => ({ ok: false, code, detail })
+
+function groupKeys(a: Analysis, key: string): { path: string; key: string; raw: unknown }[] {
+  const out: { path: string; key: string; raw: unknown }[] = []
+  for (const p of a.notes) {
+    const fm = a.listed.get(p)
+    if (!fm) continue
+    for (const k of variantsOf(Object.keys(fm), key)) out.push({ path: p, key: k, raw: fm[k] })
+  }
+  return out
+}
+
+// Os tipos com que a chave aparece fora do grupo, com quantas notas cada um. O `types.json` é do
+// vault inteiro: contam toda `.md` fora do grupo (as em conflito, as abas e as que o
+// `.viewerignore` esconde inclusive; nunca `_comments/`) e a chave que a entrada de outra base
+// gere, mesmo sem nota que a tenha: com o tipo declarado, senão o do formato que a entrada declara,
+// senão o mais usado nas notas dessa base.
+function outsideTypes(a: Analysis, name: string): { types: Map<PropertyType, number>; bases: Map<PropertyType, string> } {
+  const inGroup = new Set(a.notes)
+  const declared = lookupPropertyType(a.config, name)
+  const types = new Map<PropertyType, number>()
+  for (const [p, fm] of a.everyNote) {
+    if (inGroup.has(p)) continue
+    for (const k of variantsOf(Object.keys(fm), name)) {
+      if (declared === undefined && isEmptyValue(fm[k])) continue
+      const t = resolvePropertyType(k, fm[k], a.config)
+      types.set(t, (types.get(t) ?? 0) + 1)
+    }
+  }
+  const bases = new Map<PropertyType, string>()
+  for (const b of a.bases.all) {
+    if (b === a.base) continue
+    const managed = baseView(a.config, b, a.bases.all).declared(name)
+    if (managed === undefined) continue
+    const t = declared ?? (managed.format !== undefined ? FORMAT_DISK_TYPE[managed.format] : observedType(a, b, name))
+    if (t !== undefined && !bases.has(t)) bases.set(t, b)
+  }
+  return { types, bases }
+}
+
+// O tipo mais usado para a chave nas notas de uma base, com a regra do build para a linha `missing`
+// (nulo, texto em branco e valor aninhado não contam; no empate, o primeiro visto).
+function observedType(a: Analysis, base: string, key: string): PropertyType | undefined {
+  const count = new Map<PropertyType, number>()
+  for (const p of a.groups.get(base) ?? []) {
+    const fm = a.listed.get(p)
+    const k = fm && findKey(Object.keys(fm), key)
+    if (!fm || k === undefined) continue
+    const raw = fm[k]
+    if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '') || isNestedObject(raw)) continue
+    const t = resolvePropertyType(k, raw, a.config)
+    count.set(t, (count.get(t) ?? 0) + 1)
+  }
+  return mostUsed(count)
+}
+
+function mostUsed(count: Map<PropertyType, number>): PropertyType | undefined {
+  let best: PropertyType | undefined
+  for (const [t, n] of count) if (best === undefined || n > count.get(best)!) best = t
+  return best
+}
+
+// O tipo da chave no grupo: o declarado, senão o mais usado entre os valores não vazios.
+function groupType(a: Analysis, key: string): PropertyType | undefined {
+  const declared = lookupPropertyType(a.config, key)
+  if (declared) return declared
+  const count = new Map<PropertyType, number>()
+  for (const u of groupKeys(a, key)) {
+    if (isEmptyValue(u.raw) || isNestedObject(u.raw)) continue
+    const t = resolvePropertyType(u.key, u.raw, a.config)
+    count.set(t, (count.get(t) ?? 0) + 1)
+  }
+  return mostUsed(count)
+}
+
+function decide(a: Analysis, op: PropertyOp): Decision {
+  if (!a.group.supported) return refuse('unsupported-base', a.group.reason)
+  const entries = a.config.bases ? [...a.config.bases.keys()] : []
+  if (matchBaseEntry(entries, a.base, a.bases.all) === undefined) {
+    const orphans = orphanEntries(entries, a.bases.all)
+    if (orphans.length > 0) return refuse('orphan', orphans.join(', '))
+  }
+  const view = baseView(a.config, a.base, a.bases.all)
+  const inGroup = (name: string) => groupKeys(a, name).length > 0 || view.declared(name) !== undefined
+  const readsFilter = (name: string) => a.group.filterKeys.some(k => foldKey(k) === foldKey(name))
+
+  const checkNewName = (name: string, self: string | null): Decision | null => {
+    if (invalidName(name)) return refuse('name')
+    if (reservedName(name, a.vault)) return refuse('reserved')
+    const sameAsSelf = self !== null && foldKey(self) === foldKey(name)
+    if (!sameAsSelf && inGroup(name)) return refuse('exists')
+    // O filtro global lê o nome novo: notas sairiam ou entrariam no grupo sem aparecer na prévia.
+    if (!sameAsSelf && readsFilter(name)) return refuse('filter')
+    return null
+  }
+  const checkOtherType = (name: string, type: PropertyType | undefined): Decision | null => {
+    if (type === undefined) return null
+    const { types, bases } = outsideTypes(a, name)
+    for (const [t, n] of types) {
+      if (t !== type) return refuse('other-type', `${t} em ${n} ${n === 1 ? 'nota' : 'notas'} fora do grupo`)
+    }
+    for (const [t, b] of bases) if (t !== type) return refuse('other-type', `${t} na base ${b}`)
+    return null
+  }
+  // Chave existente que a operação muda ou tira.
+  const checkExisting = (key: string, strict: boolean): Decision | null => {
+    if (isHiddenProperty(key, true) || (strict && LIST_NAME_RE.test(key))) return refuse('reserved')
+    if (!inGroup(key)) return refuse('name', 'A propriedade não existe nesta base')
+    if (!strict) return null
+    if (readsFilter(key)) return refuse('filter')
+    if (view.isProtected(key)) return refuse('protected')
+    if (isReadonlyProperty(a.config, key)) return refuse('readonly')
+    if (isTitleOrCover(key, a.vault)) return refuse('title-property')
+    return null
+  }
+
+  switch (op.kind) {
+    case 'create': {
+      const name = normalizeKeyName(op.key)
+      const toType = FORMAT_DISK_TYPE[op.format]
+      const r = checkNewName(name, null) ?? checkOtherType(name, toType)
+      return r ?? { ok: true, plan: { kind: 'create', key: name, format: op.format, toType } }
+    }
+    case 'rename': {
+      const to = normalizeKeyName(op.to)
+      const r = checkExisting(op.key, true) ?? checkNewName(to, op.key)
+      if (r) return r
+      const fromType = lookupPropertyType(a.config, op.key)
+      const sameName = foldKey(to) === foldKey(op.key)
+      const t = sameName ? null : checkOtherType(to, groupType(a, op.key))
+      if (t) return t
+      // Nenhuma nota do grupo tem o nome novo (`exists`); se nenhuma do vault tem, a declaração
+      // dele no `types.json` sobrou e mudaria o tipo das notas renomeadas.
+      const dropType =
+        !fromType && !sameName && lookupPropertyType(a.config, to) !== undefined && !a.usesKey(to)
+      return {
+        ok: true,
+        plan: { kind: 'rename', key: op.key, to, ...(fromType ? { fromType } : {}), ...(dropType ? { dropType } : {}) },
+      }
+    }
+    case 'duplicate': {
+      const r = checkExisting(op.key, false)
+      if (r) return r
+      // A grafia do disco; o nome da cópia não pode ser usado por nota nenhuma do vault.
+      const spelling = groupKeys(a, op.key)[0]?.key ?? op.key
+      let copy = `${spelling} (cópia)`
+      for (let n = 2; inGroup(copy) || a.usesKey(copy); n++) copy = `${spelling} (cópia ${n})`
+      if (invalidName(copy)) return refuse('name', 'O nome da cópia passaria do limite')
+      if (reservedName(copy, a.vault)) return refuse('reserved')
+      if (readsFilter(copy)) return refuse('filter')
+      const fromType = lookupPropertyType(a.config, op.key)
+      const dropType = !fromType && lookupPropertyType(a.config, copy) !== undefined
+      return {
+        ok: true,
+        plan: { kind: 'duplicate', key: op.key, copy, ...(fromType ? { fromType } : {}), ...(dropType ? { dropType } : {}) },
+      }
+    }
+    case 'retype': {
+      const r = checkExisting(op.key, true)
+      if (r) return r
+      const fromType = lookupPropertyType(a.config, op.key)
+      const elsewhere = a.bases.all.find(b => b !== a.base && baseView(a.config, b, a.bases.all).isProtected(op.key))
+      if (elsewhere !== undefined) return refuse('other-base', elsewhere)
+      const uses = groupKeys(a, op.key)
+      const bad = uses.filter(u => isNestedObject(u.raw) || citesImage(u.raw)).length
+      if (bad > 0) return refuse('nested', String(bad))
+      const toType = FORMAT_DISK_TYPE[op.format]
+      const viewFormat = baseView(a.config, a.base, a.bases.all).format(op.key, fromType ?? 'text')
+      const fromFormat = SINGLE_TEXT_FORMATS.has(viewFormat) ? viewFormat : undefined
+      const plan: OpPlan = {
+        kind: 'retype', key: op.key, format: op.format, toType,
+        ...(fromType ? { fromType } : {}), ...(fromFormat ? { fromFormat } : {}),
+      }
+      if (op.format === 'select' || op.format === 'multi-select') {
+        const names = new Set<string>()
+        for (const u of uses) {
+          const type = fromType ?? inferPropertyType(u.key, u.raw)
+          const { value } = convertValue({ type, value: normalizePropertyValue(type, u.raw).value as PropertyValue, format: fromFormat }, op.format)
+          for (const item of Array.isArray(value) ? value : [value]) {
+            if (typeof item !== 'string') continue
+            const name = nfc(item.trim())
+            if (isValidOptionName(name)) names.add(name)
+          }
+        }
+        plan.options = [...names].sort(compareText)
+      }
+      return { ok: true, plan }
+    }
+    case 'delete': {
+      const r = checkExisting(op.key, true)
+      return r ?? { ok: true, plan: { kind: 'delete', key: op.key } }
+    }
+    default:
+      throw new Error('Operação ainda não implementada')
+  }
+}
+
+// ─── Uma nota ─────────────────────────────────────────────────────────────────
+
+const REFUSAL_REASONS: Record<EditRefusal, string> = {
+  'no-frontmatter': 'A nota não tem frontmatter',
+  unreadable: 'O frontmatter da nota não pôde ser lido',
+  'duplicate-key': 'O frontmatter da nota tem chave repetida',
+  'not-a-map': 'O frontmatter da nota não é um mapa de propriedades',
+  'missing-key': 'A propriedade não existe na nota',
+  anchor: 'A propriedade usa âncora ou alias do YAML e não pode ser reescrita',
+  unsupported: 'O frontmatter desta nota tem uma forma que não dá para reescrever com segurança',
+  'verify-failed': 'A gravação foi cancelada: o resultado não conferiu',
+}
+const TWO_SPELLINGS = 'A nota tem a propriedade em mais de uma grafia'
+
+// `value` (só ao trocar o formato): o valor que a nota passa a ter, lido de volta no tipo de destino.
+type NotePlan =
+  | { kind: 'same' }
+  | { kind: 'write'; text: string; lost: boolean; value?: PropertyValue }
+  | { kind: 'fail'; reason: string }
+/** O valor que uma rodada anterior registrou na pendência antes de escrever a nota. */
+type Done = { value: PropertyValue }
+
+const SAME: NotePlan = { kind: 'same' }
+const fail = (reason: string): NotePlan => ({ kind: 'fail', reason })
+const fromEdit = (r: EditResult, lost = false): NotePlan =>
+  r.ok ? { kind: 'write', text: r.text, lost } : fail(REFUSAL_REASONS[r.reason])
+
+function sameJson(a: unknown, b: unknown): boolean {
+  if (typeof a === 'string' && typeof b === 'string') return nfc(a) === nfc(b)
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => sameJson(x, b[i]))
+  }
+  return a === b
+}
+
+// Formatos de valor único em texto: ao virar seleção múltipla, o valor é um item só.
+const SINGLE_TEXT_FORMATS: ReadonlySet<PropertyFormat> = new Set<PropertyFormat>(['select', 'url', 'email', 'phone'])
+
+/**
+ * O que a operação faz no texto de uma nota. Puro: a prévia e a execução usam o mesmo. `done`, só ao
+ * Continuar ou Abandonar, é o que uma rodada interrompida registrou logo antes de escrever a nota.
+ * Exportado para os testes.
+ */
+export function planNote(text: string, plan: OpPlan, done?: Done): NotePlan {
+  const read = readFrontmatterData(text)
+  let data: Record<string, unknown>
+  if (read.ok) data = read.data
+  else if (read.reason === 'no-frontmatter') data = {}
+  else return fail(REFUSAL_REASONS[read.reason])
+  const keys = Object.keys(data)
+  const from = variantsOf(keys, plan.key)
+
+  switch (plan.kind) {
+    case 'create': {
+      if (from.length > 0) return SAME
+      const type = plan.toType!
+      const value: PropertyValue = type === 'checkbox' ? false : LIST_PROPERTY_TYPES.has(type) ? [] : null
+      // `after` ausente da nota: a chave entra depois da última.
+      return fromEdit(insertFrontmatterKey(text, plan.key, { type, value }, plan.key))
+    }
+    case 'rename': {
+      const to = plan.to!
+      if (foldKey(to) === foldKey(plan.key)) {
+        if (from.length > 1) return fail(TWO_SPELLINGS)
+        if (from.length === 0 || from[0] === to) return SAME
+        return fromEdit(renameFrontmatterKey(text, from[0], to))
+      }
+      if (from.length > 1) return fail(TWO_SPELLINGS)
+      if (variantsOf(keys, to).length > 0) {
+        return from.length === 0 ? SAME : fail('A nota já tem a propriedade com o nome novo')
+      }
+      if (from.length === 0) return SAME
+      return fromEdit(renameFrontmatterKey(text, from[0], to))
+    }
+    case 'duplicate': {
+      if (from.length > 1) return fail(TWO_SPELLINGS)
+      if (from.length === 0 || variantsOf(keys, plan.copy!).length > 0) return SAME
+      return fromEdit(duplicateFrontmatterKey(text, from[0], plan.copy!))
+    }
+    case 'delete': {
+      if (from.length > 1) return fail(TWO_SPELLINGS)
+      if (from.length === 0) return SAME
+      return fromEdit(removeFrontmatterKey(text, from[0]), !isEmptyValue(data[from[0]]))
+    }
+    case 'retype': {
+      if (from.length > 1) return fail(TWO_SPELLINGS)
+      if (from.length === 0) return SAME
+      const key = from[0]
+      const raw = data[key]
+      if (isNestedObject(raw)) return fail('A propriedade tem valor aninhado')
+      const target = plan.toType!
+      const onDisk = normalizePropertyValue(target, raw)
+      // Nota já no estado final, gravada logo antes de uma queda: tem o valor que a rodada
+      // interrompida registrou, em qualquer grafia. Sem isso o Continuar converteria duas vezes
+      // (`1e-7` lido como texto viraria vazio; `"2024-01-05"` viraria `05/01/2024`).
+      if (done && !onDisk.mismatch && sameJson(onDisk.value, done.value)) return SAME
+      if (citesImage(raw)) return fail('A propriedade cita imagem do vault')
+      // O tipo de partida é o do início (`fromType`, senão o inferido), não o do `types.json` de
+      // agora: ao Continuar, ele já pode declarar o tipo novo.
+      const type = plan.fromType ?? inferPropertyType(key, raw)
+      const current = normalizePropertyValue(type, raw)
+      const converted = convertValue({ type, value: current.value as PropertyValue, format: plan.fromFormat }, plan.format!)
+      if (!onDisk.mismatch && sameJson(onDisk.value, converted.value)) return SAME
+      const valid = validateEditValue(target, converted.value)
+      if (!valid.ok) return fail(valid.error)
+      // Os segundos de uma data e hora só se perdem quando o resultado não os tem.
+      const lost = converted.lost || (hasSeconds(raw) && !keepsSeconds(raw, valid.value))
+      const r = fromEdit(editFrontmatterValue(text, key, { type: target, value: valid.value }), lost)
+      if (r.kind !== 'write') return r
+      const after = readFrontmatterData(r.text)
+      if (!after.ok) return fail(REFUSAL_REASONS[after.reason])
+      return { ...r, value: normalizePropertyValue(target, after.data[key]).value as PropertyValue }
+    }
+  }
+}
+
+function errorText(e: unknown): string {
+  if (e instanceof PropertyError) return e.message
+  const code = codeOf(e)
+  return code ? `Erro ao gravar (${code})` : 'Erro ao gravar'
+}
+
+async function readNote(vaultPath: string, p: string, ig: VaultIgnore): Promise<{ abs: string; bytes: Buffer; text: string } | string> {
+  const file = scannedVaultFile(vaultPath, `${p}.md`, ig)
+  if (!file) return 'A nota não foi encontrada'
+  const bytes = await overLocks(() => fsp.readFile(file.abs))
+  try {
+    return { abs: file.abs, bytes, text: decodeUtf8(bytes) }
+  } catch {
+    return 'A nota não é UTF-8 válido'
+  }
+}
+
+type NoteOutcome = { kind: 'same' } | { kind: 'written' } | { kind: 'fail'; reason: string }
+
+interface NoteContext extends RunContext {
+  /** O que a rodada interrompida tinha registrado (`PendingOperation.writing`). */
+  done: Map<string, Done>
+  /** Registra na pendência a nota que vai ser escrita; `false` = não gravou, e a nota não se escreve. */
+  recordWrite(p: string, value: PropertyValue): Promise<boolean>
+}
+
+async function applyToNote(ctx: NoteContext, p: string): Promise<NoteOutcome> {
+  try {
+    for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
+      const note = await readNote(ctx.vault.path, p, ctx.ig)
+      if (typeof note === 'string') return fail(note) as NoteOutcome
+      const r = planNote(note.text, ctx.plan, ctx.done.get(p))
+      if (r.kind !== 'write') return r
+      if (r.value !== undefined && !(await ctx.recordWrite(p, r.value))) {
+        return { kind: 'fail', reason: 'A pendência não pôde ser gravada' }
+      }
+      const content = Buffer.from(r.text, 'utf8')
+      if (await replaceFileIfUnchanged(note.abs, content, note.bytes, () => opHooks.beforeCommit(p))) {
+        return { kind: 'written' }
+      }
+    }
+    return { kind: 'fail', reason: 'A nota mudou enquanto era gravada' }
+  } catch (e) {
+    return { kind: 'fail', reason: errorText(e) }
+  }
+}
+
+// ─── Prévia ───────────────────────────────────────────────────────────────────
+
+// Sobre os bytes que a análise já leu.
+async function countNotes(a: Analysis, plan: OpPlan): Promise<{ changed: number; lost: number }> {
+  let changed = 0
+  let lost = 0
+  const pause = slicer()
+  for (const p of a.notes) {
+    await pause()
+    const bytes = a.bytes.get(p)
+    if (!bytes || !scannedVaultFile(a.vault.path, `${p}.md`, a.ig)) continue
+    let text: string
+    try {
+      text = decodeUtf8(bytes)
+    } catch {
+      // Não é UTF-8 válido: não muda, e entra nas falhas na execução.
+      continue
+    }
+    const r = planNote(text, plan)
+    if (r.kind === 'write') {
+      changed++
+      if (r.lost) lost++
+    }
+  }
+  return { changed, lost }
+}
+
+// Notas fora do grupo com a chave: toda `.md` do vault, como em `outsideTypes`.
+function outsideCount(a: Analysis, key: string): number {
+  const inGroup = new Set(a.group.notes)
+  let n = 0
+  for (const [p, fm] of a.everyNote) if (!inGroup.has(p) && variantsOf(Object.keys(fm), key).length > 0) n++
+  return n
+}
+
+function warningsFor(a: Analysis, key: string): OpPreview['warnings'] {
+  const f = foldKey(key)
+  const out: OpPreview['warnings'] = []
+  if (a.group.formulaKeys.some(k => foldKey(k) === f)) out.push('formula')
+  if (a.group.viewFilterKeys.some(k => foldKey(k) === f)) out.push('view-filter')
+  return out
+}
+
+// Renomear e apagar mexem no `.base`; quando a edição dele não conferiria (uma forma que o
+// remendo não reescreve com segurança), a prévia avisa: as notas mudam e o `.base` vira falha.
+function baseFileEditable(a: Analysis, plan: OpPlan): boolean {
+  if (plan.kind !== 'rename' && plan.kind !== 'delete') return true
+  const text = a.bases.texts.get(a.base)
+  if (text === null || text === undefined) return false
+  return (plan.kind === 'rename' ? renameBaseKey(text, plan.key, plan.to!) : removeBaseKey(text, plan.key)).ok
+}
+
+function skippedOf(a: Analysis): OpPreview['skipped'] {
+  const out: OpPreview['skipped'] = []
+  if (a.conflicts > 0) out.push({ reason: 'conflict', count: a.conflicts })
+  if (a.hidden > 0) out.push({ reason: 'hidden', count: a.hidden })
+  return out
+}
+
+// A pendência ou a operação em memória que impede começar outra. `self`: a reserva de quem
+// pergunta, que não conta.
+async function busyRefusal(slug: string, self?: Slot): Promise<{ code: RefusalCode } | null> {
+  const slot = state().slots.get(slug)
+  if (slot?.running && slot !== self) return { code: 'running' }
+  try {
+    const read = await readPending(slug)
+    if (read.kind === 'none') return null
+    if (read.kind === 'ok' && read.pending.owner !== state().id && !isStale(read.pending)) return { code: 'running' }
+  } catch {
+    // Presa além das tentativas: nenhuma operação nova começa por cima dela.
+  }
+  return { code: 'pending' }
+}
+
+async function buildPreview(a: Analysis, op: PropertyOp, busy: { code: RefusalCode } | null): Promise<{ preview: OpPreview; plan?: OpPlan }> {
+  const decision = decide(a, op)
+  const key = op.kind === 'create' ? normalizeKeyName(op.key) : op.key
+  const base: OpPreview = {
+    total: a.notes.length,
+    changed: 0,
+    lost: 0,
+    outside: outsideCount(a, key),
+    skipped: skippedOf(a),
+    warnings: op.kind === 'rename' || op.kind === 'delete' || op.kind === 'retype' ? warningsFor(a, op.key) : [],
+  }
+  if (decision.ok) {
+    Object.assign(base, await countNotes(a, decision.plan))
+    if (!baseFileEditable(a, decision.plan)) base.warnings.push('base-file')
+  }
+  if (busy) base.refusal = { code: busy.code }
+  else if (!decision.ok) base.refusal = { code: decision.code, ...(decision.detail ? { detail: decision.detail } : {}) }
+  return { preview: base, plan: decision.ok ? decision.plan : undefined }
+}
+
+function assertImplemented(op: PropertyOp): void {
+  if (op.kind === 'rename-option' || op.kind === 'delete-option') throw new Error('Operação ainda não implementada')
+}
+
+/** O ensaio da operação: nada se grava. Funciona com `manageProperties` desligado. */
+export async function previewOperation(vault: VaultConfig, base: string, op: PropertyOp): Promise<OpPreview> {
+  assertImplemented(op)
+  const a = await analyze(vault, base)
+  return (await buildPreview(a, op, await busyRefusal(vault.slug))).preview
+}
+
+// ─── Estado ───────────────────────────────────────────────────────────────────
+
+interface Slot {
+  running: boolean
+  status: OpStatus
+  done: Promise<OpStatus> | null
+  rebuild: Promise<RebuildResult> | null
+}
+
+interface OpsState {
+  /** Esta instância do processo; vai na pendência como dona. */
+  id: string
+  slots: Map<string, Slot>
+}
+
+// Em `globalThis` pelo mesmo motivo do estado do build (`lib/rebuild.ts`).
+const STATE_KEY = Symbol.for('vault-viewer.property-ops')
+type GlobalWithOps = typeof globalThis & { [STATE_KEY]?: OpsState }
+
+function state(): OpsState {
+  const g = globalThis as GlobalWithOps
+  return (g[STATE_KEY] ??= { id: randomUUID(), slots: new Map() })
+}
+
+const IDLE: OpStatus = { state: 'idle', done: 0, total: 0, failures: [] }
+
+function statusOf(p: PendingOperation, st: OpStatus['state']): OpStatus {
+  return {
+    state: st,
+    base: p.base,
+    op: p.op as unknown as PropertyOp,
+    done: p.notes.length - p.remaining.length,
+    total: p.notes.length,
+    failures: p.failures.map(f => ({ ...f })),
+  }
+}
+
+const copyStatus = (s: OpStatus): OpStatus => ({ ...s, failures: s.failures.map(f => ({ ...f })) })
+
+/** O estado da operação do vault: em andamento, parada (pendência sem dono vivo), ou a última. */
+export function getOperation(slug: string): OpStatus {
+  const slot = state().slots.get(slug)
+  if (slot?.running) return copyStatus(slot.status)
+  const read = readPendingSync(slug)
+  if (read.kind === 'malformed') return { state: 'incomplete', done: 0, total: 0, failures: [] }
+  if (read.kind === 'ok') {
+    const p = read.pending
+    return statusOf(p, p.owner !== state().id && !isStale(p) ? 'running' : 'incomplete')
+  }
+  return slot ? copyStatus(slot.status) : { ...IDLE, failures: [] }
+}
+
+/** Espera a operação do vault que está rodando neste processo terminar (script e testes). */
+export function operationDone(slug: string): Promise<OpStatus> {
+  return state().slots.get(slug)?.done ?? Promise.resolve(getOperation(slug))
+}
+
+/** O build pedido pela última operação do vault neste processo (o script espera por ele). */
+export function operationRebuild(slug: string): Promise<RebuildResult> | null {
+  return state().slots.get(slug)?.rebuild ?? null
+}
+
+// Reserva o vault neste processo, de forma síncrona: duas chamadas seguidas não passam juntas.
+function reserve(slug: string): Slot {
+  const slots = state().slots
+  if (slots.get(slug)?.running) throw new OperationRefused('running')
+  const slot: Slot = { running: true, status: { state: 'running', done: 0, total: 0, failures: [] }, done: null, rebuild: null }
+  slots.set(slug, slot)
+  return slot
+}
+
+// Roda `body` na fila do vault com o vault reservado. Devolve o status assim que `body` chama
+// `started` (a operação segue em segundo plano), ou o erro, se vier antes.
+function launch(
+  vault: VaultConfig,
+  body: (slot: Slot, started: (s: OpStatus) => void) => Promise<OpStatus>,
+): Promise<OpStatus> {
+  if (!vault.manageProperties) return Promise.reject(new OperationRefused('disabled'))
+  const slots = state().slots
+  const previous = slots.get(vault.slug)
+  let slot: Slot
+  let wasStarted = false
+  try {
+    slot = reserve(vault.slug)
+  } catch (e) {
+    return Promise.reject(e)
+  }
+  return new Promise<OpStatus>((resolve, reject) => {
+    slot.done = withVaultLock(vault.slug, async () => {
+      try {
+        const result = await body(slot, s => {
+          wasStarted = true
+          slot.status = s
+          resolve(copyStatus(s))
+        })
+        slot.status = result
+        resolve(copyStatus(result))
+        return copyStatus(result)
+      } catch (e) {
+        // Recusa (ou erro) antes de começar: o vault volta ao estado de antes, com o resultado da
+        // operação anterior quando havia, em vez de ficar `running`.
+        if (!wasStarted && slots.get(vault.slug) === slot) {
+          if (previous) slots.set(vault.slug, previous)
+          else slots.delete(vault.slug)
+        }
+        reject(e)
+        throw e
+      } finally {
+        slot.running = false
+      }
+    })
+    // Quem quer o erro depois do início espera por `operationDone`.
+    slot.done.catch(() => undefined)
+  })
+}
+
+// ─── Execução ─────────────────────────────────────────────────────────────────
+
+interface RunContext {
+  vault: VaultConfig
+  /** `null` só ao Abandonar com a configuração que não se lê. */
+  config: PropertyConfig | null
+  ig: VaultIgnore
+  allBases: string[]
+  plan: OpPlan
+  pending: PendingOperation
+  slot: Slot
+}
+
+// A pendência ainda é deste dono? Ausente ou de outro dono, não. Uma que não se lê (JSON pela
+// metade) depois das releituras de `readPending` ainda é: só o dono a regrava. Lança quando o
+// Windows a segura além das tentativas.
+async function stillOwner(slug: string, owner: string): Promise<boolean> {
+  const read = await readPending(slug)
+  return read.kind === 'malformed' || (read.kind === 'ok' && read.pending.owner === owner)
+}
+
+// Antes de cada gravação, confere que a pendência ainda é desta rodada: um bloqueio longo do
+// processo deixa o carimbo velho, e outro processo pode tê-la assumido ou apagado (Abandonar).
+// Perdida, nada mais se grava (nem ela é recriada) e `lost` fica ligado; a rodada para antes da
+// próxima nota e da configuração. Uma trava que passa das tentativas não é perda: aquela gravação
+// falha com aviso, e a seguinte tenta de novo. Depois que a rodada termina ou lança (`closed`), um
+// `persist` atrasado do timer não grava mais nada. Devolve se gravou.
+function persistQueue(slug: string, pending: PendingOperation) {
+  let chain: Promise<boolean> = Promise.resolve(true)
+  const persist = (): Promise<boolean> => {
+    const snapshot = { ...pending, stamp: Date.now() }
+    pending.stamp = snapshot.stamp
+    chain = chain
+      .then(async () => {
+        if (persist.lost || persist.closed) return false
+        if (!(await stillOwner(slug, snapshot.owner))) {
+          persist.lost = true
+          return false
+        }
+        if (persist.closed) return false
+        await writePending(slug, snapshot)
+        return true
+      })
+      .catch(e => {
+        console.warn(`[properties] pendência não gravada: ${yamlString(slug)} (${codeOf(e) || 'erro'})`)
+        return false
+      })
+    return chain
+  }
+  persist.lost = false
+  persist.closed = false
+  const timer = setInterval(() => void persist(), STAMP_EVERY_MS)
+  timer.unref?.()
+  /** Para o carimbo e espera a gravação em curso. */
+  persist.close = async () => {
+    clearInterval(timer)
+    persist.closed = true
+    await chain
+  }
+  return persist
+}
+
+const OWNERSHIP_LOST = 'Outro processo assumiu a operação parada; esta rodada parou'
+
+// A nota usa a chave? Uma de frontmatter ilegível (YAML quebrado, chave repetida, outro motor) que
+// a cita numa linha de coluna 0 do bloco cru também conta: o Obsidian pode lê-la.
+function noteUsesKey(n: Pick<VaultNote, 'frontmatter' | 'block'>, key: string): boolean {
+  return variantsOf(Object.keys(n.frontmatter), key).length > 0 || (n.block !== undefined && blockCites(n.block, key))
+}
+
+// Alguma `.md` do vault (escondidas e `_comments/` inclusive, que o Obsidian também vê) usa a chave?
+async function keyUsedInVault(vaultPath: string, key: string): Promise<boolean> {
+  for await (const n of vaultNotes(vaultPath)) if (noteUsesKey(n, key)) return true
+  return false
+}
+
+const RAW_KEY_RE = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s#:'"\-?][^:]*?))[ \t]*:(?:[ \t]|$)/
+
+function blockCites(block: string, key: string): boolean {
+  const f = foldKey(key)
+  return block.split('\n').some(line => {
+    const k = RAW_KEY_RE.exec(line)
+    if (!k) return false
+    const name = k[1] ?? (k[2] !== undefined ? k[2].replace(/''/g, "'") : k[3])
+    return foldKey(name.trim()) === f
+  })
+}
+
+const BASE_MISSING = 'O .base não foi encontrado'
+
+async function rewriteBaseFile(vault: VaultConfig, base: string, edit: (text: string) => { ok: true; text: string } | { ok: false }): Promise<void> {
+  const abs = path.join(vault.path, ...base.split('/'))
+  for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
+    let bytes: Buffer
+    try {
+      bytes = await overLocks(() => fsp.readFile(abs))
+    } catch (e) {
+      if (codeOf(e) === 'ENOENT') throw new PropertyError(404, BASE_MISSING)
+      throw e
+    }
+    let text: string
+    try {
+      text = decodeUtf8(bytes)
+    } catch {
+      throw new PropertyError(422, 'O .base não é UTF-8 válido')
+    }
+    const r = edit(text)
+    if (!r.ok) throw new PropertyError(422, 'O .base não pôde ser reescrito com segurança; o filtro ficaria diferente ou a forma não é reconhecida')
+    if (r.text === text) return
+    if (await replaceFileIfUnchanged(abs, Buffer.from(r.text, 'utf8'), bytes)) return
+  }
+  throw new PropertyError(409, 'O .base mudou enquanto era gravado')
+}
+
+const TYPES_FILE = '.obsidian/types.json'
+const CONFIG_FILE = '.vaultwright/properties.json'
+
+/** A falha é de um arquivo de configuração (o `.base`, o `types.json`, o `.vaultwright`), não de uma nota? */
+export const isConfigFailure = (status: Pick<OpStatus, 'base'>, failure: { path: string }): boolean =>
+  failure.path === status.base || failure.path === TYPES_FILE || failure.path === CONFIG_FILE
+
+type ConfigContext = Omit<RunContext, 'pending' | 'slot'> & { base: string }
+/** `transient`: passa sozinha, então vale tentar de novo. */
+type ConfigFailure = PendingFailure & { transient: boolean }
+
+// Passa sozinha: arquivo preso por outro programa, ou 409 de quem muda o arquivo ao mesmo tempo. Falta
+// de permissão (arquivo ou pasta) não passa, e dá EPERM/EACCES como algumas travas: arquivo preso dá
+// EBUSY ao abrir, e só o `rename` do Windows por cima de um arquivo aberto dá EPERM; aí quem decide é
+// abrir o arquivo para gravar, que a permissão (ou o somente leitura) também nega.
+function isTransient(e: unknown, abs: string): boolean {
+  if (e instanceof PropertyError && e.status === 409) return true
+  const lock = isLocked(e) ? e : e instanceof Error && isLocked(e.cause) ? e.cause : undefined
+  if (lock === undefined) return false
+  if (codeOf(lock) === 'EBUSY') return true
+  if (process.platform !== 'win32' || (lock as NodeJS.ErrnoException).syscall !== 'rename') return false
+  try {
+    fs.closeSync(fs.openSync(abs, 'r+'))
+    return true
+  } catch (denied) {
+    return codeOf(denied) !== 'EPERM' && codeOf(denied) !== 'EACCES'
+  }
+}
+
+async function configStep(vault: VaultConfig, file: string, fn: () => Promise<unknown>): Promise<ConfigFailure[]> {
+  try {
+    await fn()
+    return []
+  } catch (e) {
+    return [{ path: file, reason: errorText(e), transient: isTransient(e, path.join(vault.path, ...file.split('/'))) }]
+  }
+}
+
+const publicFailures = (failures: readonly ConfigFailure[]): PendingFailure[] => failures.map(f => ({ path: f.path, reason: f.reason }))
+
+// A operação que tira a chave das notas (excluir, e renomear para outra chave).
+const leavesKey = (plan: OpPlan): boolean =>
+  plan.kind === 'delete' || (plan.kind === 'rename' && foldKey(plan.to!) !== foldKey(plan.key))
+
+// A declaração do nome velho no `types.json` sai (renomear, excluir) quando nenhuma `.md` do vault
+// usa mais a chave e nenhuma outra base a gere. Sem a configuração lida (Abandonar) ela se lê de
+// novo aqui; se ainda não se lê, lança: não dá para saber.
+async function dropsOldType(ctx: ConfigContext): Promise<boolean> {
+  const { plan } = ctx
+  if (!leavesKey(plan)) return false
+  if (await keyUsedInVault(ctx.vault.path, plan.key)) return false
+  const config = ctx.config ?? (await readPropertyConfig(ctx.vault.path))
+  return !ctx.allBases.some(b => b !== ctx.base && baseView(config, b, ctx.allBases).declared(plan.key) !== undefined)
+}
+
+// O passo do `types.json`: `change` (o que a operação declara) e a saída da declaração velha. A que
+// ficou porque não deu para decidir é uma falha, depois de o resto do passo estar gravado.
+async function typesStep(ctx: ConfigContext, change?: (t: MutableTypes) => void): Promise<void> {
+  let undecided: unknown
+  const unused = await dropsOldType(ctx).catch((e: unknown) => {
+    undecided = e
+    return false
+  })
+  if (!change && !unused && undecided === undefined) return
+  let left = false
+  await updateObsidianTypes(ctx.vault.path, t => {
+    change?.(t)
+    if (unused) t.remove(ctx.plan.key)
+    left = t.get(ctx.plan.key) !== undefined
+  })
+  if (undecided !== undefined && left) throw undecided
+}
+
+/**
+ * O que falta da configuração já gravada (Continuar e Abandonar): só a declaração velha do
+ * `types.json`, que ficou enquanto uma nota que falhou ainda usava a chave.
+ */
+function finishConfig(vault: VaultConfig, context: () => Promise<ConfigContext>): Promise<ConfigFailure[]> {
+  return configStep(vault, TYPES_FILE, async () => typesStep(await context()))
+}
+
+// Sem o `.base` no disco, a entrada que já existe se atualiza, mas nenhuma nasce: ela seria órfã e
+// travaria as operações das bases sem entrada.
+async function checkEntryTarget(ctx: ConfigContext): Promise<void> {
+  try {
+    await fsp.stat(path.join(ctx.vault.path, ...ctx.base.split('/')))
+    return
+  } catch (e) {
+    if (codeOf(e) !== 'ENOENT') return
+  }
+  const { file } = await readVaultwright(ctx.vault.path)
+  const entries = Object.keys(file.bases).filter(k => {
+    const v: unknown = file.bases[k]
+    return typeof v === 'object' && v !== null && !Array.isArray(v)
+  })
+  if (matchBaseEntry(entries, ctx.base, ctx.allBases) === undefined) throw new PropertyError(404, BASE_MISSING)
+}
+
+/** A configuração da operação, idempotente. Cada passo que falha vira uma falha com o arquivo. */
+async function applyConfig(ctx: ConfigContext): Promise<ConfigFailure[]> {
+  const { vault, plan, base } = ctx
+  const failures: ConfigFailure[] = []
+  const step = async (file: string, fn: () => Promise<unknown>) => {
+    failures.push(...(await configStep(vault, file, fn)))
+  }
+
+  if (plan.kind === 'rename' || plan.kind === 'delete') {
+    await step(base, () =>
+      rewriteBaseFile(vault, base, text => (plan.kind === 'rename' ? renameBaseKey(text, plan.key, plan.to!) : removeBaseKey(text, plan.key))),
+    )
+  }
+
+  await step(TYPES_FILE, () =>
+    typesStep(ctx, t => {
+      switch (plan.kind) {
+        case 'create':
+        case 'retype':
+          t.set(plan.key, plan.toType!)
+          break
+        case 'rename':
+          if (!leavesKey(plan)) break
+          if (plan.fromType) t.set(plan.to!, plan.fromType)
+          else if (plan.dropType) t.remove(plan.to!)
+          break
+        case 'duplicate':
+          if (plan.fromType) t.set(plan.copy!, plan.fromType)
+          else if (plan.dropType) t.remove(plan.copy!)
+          break
+      }
+    }),
+  )
+
+  await step(CONFIG_FILE, async () => {
+    await checkEntryTarget(ctx)
+    await updateVaultwright(
+      vault,
+      base,
+      b => {
+        switch (plan.kind) {
+          case 'create':
+            b.appendToOrder(plan.key)
+            b.setFormat(plan.key, plan.format!)
+            break
+          case 'rename':
+            b.renameKey(plan.key, plan.to!)
+            break
+          case 'duplicate':
+            b.duplicateKey(plan.key, plan.copy!)
+            break
+          case 'retype':
+            b.setFormat(plan.key, plan.format!)
+            if (plan.options && plan.options.length > 0) b.ensureOptions(plan.key, plan.options)
+            break
+          case 'delete':
+            b.removeKey(plan.key)
+            break
+        }
+      },
+      undefined,
+      ctx.allBases,
+    )
+  })
+  return failures
+}
+
+function describe(plan: OpPlan): string {
+  switch (plan.kind) {
+    case 'create':
+    case 'retype':
+      return `${plan.kind} ${yamlString(plan.key)} ${yamlString(plan.format!)}`
+    case 'rename':
+      return `rename ${yamlString(plan.key)} ${yamlString(plan.to!)}`
+    case 'duplicate':
+      return `duplicate ${yamlString(plan.key)} ${yamlString(plan.copy!)}`
+    case 'delete':
+      return `delete ${yamlString(plan.key)}`
+  }
+}
+
+// Fim de uma rodada (início, Continuar, Abandonar): uma linha de log e um build só.
+function finishRun(vault: VaultConfig, slot: Slot, pending: PendingOperation, plan: OpPlan | null, what: string, failures: number): void {
+  console.log(
+    `[properties] ${what} ${yamlString(pending.username)} ${yamlString(vault.slug)} ${yamlString(pending.base)} ${plan ? describe(plan) : '(plano ilegível)'} ` +
+      `${pending.written.length}/${pending.notes.length} falhas ${failures}`,
+  )
+  slot.rebuild = runRebuild(vault.slug, { first: pending.written.slice(0, 20) })
+  slot.rebuild.catch(() => undefined)
+}
+
+async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
+  const { vault, pending, slot } = ctx
+  const persist = persistQueue(vault.slug, pending)
+  // Trocar o formato: a nota em curso fica em `writing` até ser tratada. O que veio da pendência é de
+  // uma rodada interrompida; a nota que falha de novo o mantém.
+  const done = doneNotes(pending)
+  const setWriting = (p: string, entry: Done | undefined) => {
+    const rest = (pending.writing ?? []).filter(w => w.path !== p)
+    if (entry) rest.push({ path: p, value: entry.value })
+    if (rest.length > 0) pending.writing = rest
+    else delete pending.writing
+  }
+  const noteCtx: NoteContext = {
+    ...ctx,
+    done,
+    recordWrite(p, value) {
+      setWriting(p, { value })
+      return persist()
+    },
+  }
+  const stopIfLost = () => {
+    if (!persist.lost) return
+    slot.status = statusOf(pending, 'incomplete')
+    throw new PropertyError(409, OWNERSHIP_LOST)
+  }
+  try {
+    await persist()
+    for (const p of [...pending.remaining]) {
+      stopIfLost()
+      await opHooks.beforeNote(p)
+      const outcome = await applyToNote(noteCtx, p)
+      await opHooks.afterNote(p)
+      setWriting(p, outcome.kind === 'fail' ? done.get(p) : undefined)
+      if (outcome.kind === 'written') pending.written.push(p)
+      if (outcome.kind === 'fail') {
+        // Fica em `remaining`: se a rodada parar antes do fim, Continuar a refaz e Abandonar a lista.
+        pending.failures.push({ path: p, reason: outcome.reason })
+      } else {
+        const at = pending.remaining.indexOf(p)
+        if (at >= 0) pending.remaining.splice(at, 1)
+      }
+      slot.status = statusOf(pending, 'running')
+      await persist()
+    }
+    await persist()
+    stopIfLost()
+    const noteFailures = [...pending.failures]
+    // Continuar com a configuração já gravada não a aplica de novo.
+    const config = { ...ctx, base: pending.base }
+    const configFailures = publicFailures(await (pending.configDone ? finishConfig(vault, async () => config) : applyConfig(config)))
+    await persist()
+    stopIfLost()
+    await persist.close()
+    const failures = [...noteFailures, ...configFailures]
+    if (failures.length === 0) {
+      await removePending(vault.slug)
+    } else {
+      pending.remaining = noteFailures.map(f => f.path)
+      pending.failures = failures
+      pending.configDone ||= configFailures.length === 0
+      pending.stamp = Date.now()
+      await writePending(vault.slug, pending)
+    }
+    finishRun(vault, slot, pending, ctx.plan, what, failures.length)
+    const status = statusOf({ ...pending, failures }, failures.length === 0 ? 'done' : 'incomplete')
+    return failures.length === 0 ? { ...status, done: pending.notes.length } : status
+  } finally {
+    await persist.close()
+  }
+}
+
+const doneNotes = (p: PendingOperation): Map<string, Done> => new Map((p.writing ?? []).map(w => [w.path, { value: w.value }]))
+
+// `tolerant` (Abandonar): a configuração que não se lê não impede; os passos que a gravam falham.
+async function runContext(
+  vault: VaultConfig,
+  base: string,
+  plan: OpPlan,
+  tolerant = false,
+): Promise<Pick<RunContext, 'config' | 'ig' | 'allBases' | 'plan'>> {
+  const config = await readPropertyConfig(vault.path).catch((e: unknown) => {
+    if (tolerant && e instanceof PropertyError) return null
+    throw e
+  })
+  const ig = loadVaultIgnore(vault.path)
+  const all = readBases(vault.path, ig).all
+  return { config, ig, allBases: all.includes(base) ? all : [...all, base], plan }
+}
+
+// A análise que vale, feita com a pendência já criada, e o que ela decide; recusa ou perda maior que
+// a confirmada lança. A perda só se conta nas operações que podem perder valor.
+async function prepareStart(vault: VaultConfig, base: string, op: PropertyOp, confirmedLost: number) {
+  const a = await analyze(vault, base)
+  const decision = decide(a, op)
+  if (!decision.ok || op.kind === 'retype' || op.kind === 'delete') {
+    const { preview } = await buildPreview(a, op, null)
+    if (preview.refusal) throw new OperationRefused(preview.refusal.code, preview.refusal.detail, preview)
+    if (preview.lost > confirmedLost) throw new OperationLostChanged(preview)
+  }
+  if (!decision.ok) throw new OperationRefused(decision.code, decision.detail)
+  return { base: a.base, notes: a.notes, plan: decision.plan, config: a.config, ig: a.ig, allBases: a.bases.all }
+}
+
+/**
+ * Começa a operação. Devolve o status logo que a recusa está decidida e a pendência existe; as notas
+ * seguem em segundo plano (`operationDone` espera o fim). `confirmedLost` é a perda que a pessoa
+ * confirmou na prévia: reconferida maior, recusa com a prévia nova (`OperationLostChanged`).
+ */
+export function startOperation(
+  vault: VaultConfig,
+  base: string,
+  op: PropertyOp,
+  opts: { confirmedLost: number; username: string },
+): Promise<OpStatus> {
+  try {
+    assertImplemented(op)
+  } catch (e) {
+    return Promise.reject(e)
+  }
+  return launch(vault, async (slot, started) => {
+    const basePath = resolveBasePath(readBases(vault.path, loadVaultIgnore(vault.path)).all, base)
+    const busy = await busyRefusal(vault.slug, slot)
+    if (busy) throw new OperationRefused(busy.code)
+    await opHooks.beforePending(basePath)
+    const now = Date.now()
+    const pending: PendingOperation = {
+      version: 1,
+      base: basePath,
+      op: { ...op } as unknown as Record<string, unknown>,
+      plan: {},
+      username: opts.username,
+      notes: [],
+      remaining: [],
+      failures: [],
+      written: [],
+      configDone: false,
+      preparing: true,
+      owner: state().id,
+      stamp: now,
+      startedAt: now,
+    }
+    if (!(await createPending(vault.slug, pending))) {
+      throw new OperationRefused((await busyRefusal(vault.slug, slot))?.code === 'running' ? 'running' : 'pending')
+    }
+    // A pendência nasce antes da análise: daqui em diante nenhuma outra operação muda o vault, e o
+    // carimbo se renova enquanto as notas são conferidas.
+    const persist = persistQueue(vault.slug, pending)
+    let ready: Awaited<ReturnType<typeof prepareStart>>
+    try {
+      ready = await prepareStart(vault, base, op, opts.confirmedLost)
+      await persist.close()
+      if (persist.lost || !(await stillOwner(vault.slug, pending.owner))) throw new PropertyError(409, OWNERSHIP_LOST)
+      pending.base = ready.base
+      pending.plan = { ...ready.plan } as unknown as Record<string, unknown>
+      pending.notes = [...ready.notes]
+      pending.remaining = [...ready.notes]
+      delete pending.preparing
+      pending.stamp = Date.now()
+      await writePending(vault.slug, pending)
+    } catch (e) {
+      // Nada foi gravado no vault: a própria pendência sai (a de outro dono fica). Presa além das
+      // tentativas, ela fica parada, sem plano, e o motivo é o original.
+      await persist.close()
+      try {
+        if (!persist.lost && (await stillOwner(vault.slug, pending.owner))) await removePending(vault.slug)
+      } catch (left) {
+        console.warn(`[properties] pendência não apagada: ${yamlString(vault.slug)} (${codeOf(left) || 'erro'})`)
+      }
+      throw e
+    }
+    const ctx: RunContext = { vault, config: ready.config, ig: ready.ig, allBases: ready.allBases, plan: ready.plan, pending, slot }
+    started(statusOf(pending, 'running'))
+    return execute(ctx, 'op')
+  })
+}
+
+// ─── Pendência parada ─────────────────────────────────────────────────────────
+
+const PLAN_KINDS = new Set(['create', 'rename', 'duplicate', 'retype', 'delete'])
+const PROPERTY_TYPE_SET = new Set<string>(['text', 'number', 'checkbox', 'date', 'datetime', 'multitext', 'tags', 'aliases'])
+
+function parsePlan(x: Record<string, unknown>): OpPlan {
+  const str = (v: unknown) => typeof v === 'string'
+  const bad = () => new PropertyError(422, 'A operação pendente não pôde ser lida; abandone-a')
+  if (!PLAN_KINDS.has(x.kind as string) || !str(x.key)) throw bad()
+  const plan: OpPlan = { kind: x.kind as OpPlan['kind'], key: x.key as string }
+  if (x.to !== undefined) {
+    if (!str(x.to)) throw bad()
+    plan.to = x.to as string
+  }
+  if (x.copy !== undefined) {
+    if (!str(x.copy)) throw bad()
+    plan.copy = x.copy as string
+  }
+  if (x.format !== undefined) {
+    if (!isCreatableFormat(x.format)) throw bad()
+    plan.format = x.format
+  }
+  for (const k of ['toType', 'fromType'] as const) {
+    if (x[k] === undefined) continue
+    if (!PROPERTY_TYPE_SET.has(x[k] as string)) throw bad()
+    plan[k] = x[k] as PropertyType
+  }
+  if (x.fromFormat !== undefined) {
+    if (!SINGLE_TEXT_FORMATS.has(x.fromFormat as PropertyFormat)) throw bad()
+    plan.fromFormat = x.fromFormat as PropertyFormat
+  }
+  if (x.options !== undefined) {
+    if (!Array.isArray(x.options) || !x.options.every(str)) throw bad()
+    plan.options = x.options as string[]
+  }
+  if (x.dropType !== undefined) {
+    if (x.dropType !== true) throw bad()
+    plan.dropType = true
+  }
+  const needs =
+    (plan.kind === 'rename' && plan.to === undefined) ||
+    (plan.kind === 'duplicate' && plan.copy === undefined) ||
+    ((plan.kind === 'create' || plan.kind === 'retype') && (plan.format === undefined || plan.toType === undefined))
+  if (needs) throw bad()
+  return plan
+}
+
+const UNREADABLE_PLAN = 'O plano da operação não pôde ser lido: nenhuma nota foi conferida nem convertida, e a configuração não foi gravada'
+
+const NO_PENDING = (): PropertyError => new PropertyError(404, 'Não há operação pendente neste vault')
+
+// Assume a pendência parada: reivindica, lê, confere que ninguém vivo a segura e passa a ser o
+// dono. Devolve a pendência (já gravada com o dono novo) ou `null` quando ela não se lê.
+async function takeOver(slug: string, onMalformed: 'throw' | 'null'): Promise<PendingOperation | null> {
+  const release = await claimPending(slug, state().id)
+  if (!release) throw new OperationRefused('running')
+  try {
+    const read = await readPending(slug)
+    if (read.kind === 'none') throw NO_PENDING()
+    if (read.kind === 'malformed') {
+      if (onMalformed === 'null') return null
+      throw new PropertyError(422, 'A operação pendente não pôde ser lida; abandone-a')
+    }
+    const p = read.pending
+    if (p.owner !== state().id && !isStale(p)) throw new OperationRefused('running')
+    p.owner = state().id
+    p.stamp = Date.now()
+    await writePending(slug, p)
+    return p
+  } finally {
+    await release()
+  }
+}
+
+/** A prévia das notas que faltam na pendência parada, ou `null` sem pendência legível. */
+export async function previewContinue(vault: VaultConfig): Promise<OpPreview | null> {
+  const read = await readPending(vault.slug)
+  if (read.kind !== 'ok') return null
+  const p = read.pending
+  // Interrompida ainda no início: nenhuma nota foi decidida (`remaining` está vazia).
+  const plan = p.preparing ? null : parsePlan(p.plan)
+  const done = doneNotes(p)
+  const ig = loadVaultIgnore(vault.path)
+  let changed = 0
+  let lost = 0
+  for (const n of plan ? p.remaining : []) {
+    try {
+      const note = await readNote(vault.path, n, ig)
+      if (typeof note === 'string') continue
+      const r = planNote(note.text, plan!, done.get(n))
+      if (r.kind === 'write') {
+        changed++
+        if (r.lost) lost++
+      }
+    } catch {
+      // Conta como nota que não muda.
+    }
+  }
+  const busy = await busyRefusal(vault.slug)
+  return {
+    total: p.remaining.length,
+    changed,
+    lost,
+    outside: 0,
+    skipped: [],
+    warnings: [],
+    ...(busy?.code === 'running' ? { refusal: { code: 'running' as const } } : {}),
+  }
+}
+
+/**
+ * Retoma a pendência parada: refaz só as notas que faltam e grava a configuração, se ainda não
+ * estava gravada.
+ */
+export function continueOperation(vault: VaultConfig): Promise<OpStatus> {
+  return launch(vault, async (slot, started) => {
+    const pending = (await takeOver(vault.slug, 'throw'))!
+    if (pending.preparing) {
+      // Interrompida ainda no início: não há plano para retomar nem nada gravado no vault.
+      await removePending(vault.slug)
+      throw new PropertyError(409, 'A operação parou antes de começar e nada foi gravado; comece de novo')
+    }
+    const plan = parsePlan(pending.plan)
+    pending.failures = []
+    const ctx: RunContext = { vault, ...(await runContext(vault, pending.base, plan)), pending, slot }
+    started(statusOf(pending, 'running'))
+    return execute(ctx, 'continue')
+  })
+}
+
+/**
+ * Desiste das notas que faltam: grava a configuração (se já estava gravada, só a declaração velha do
+ * `types.json` que agora possa sair, como Continuar), apaga a pendência e lista em `failures` as notas
+ * que ficaram sem a operação e a configuração que não deu para gravar. Só uma falha passageira da
+ * configuração (`isTransient`) mantém a pendência, para tentar de novo: Abandonar não pode prender o
+ * vault.
+ */
+export function abandonOperation(vault: VaultConfig): Promise<OpStatus> {
+  return launch(vault, async slot => {
+    const pending = await takeOver(vault.slug, 'null')
+    if (pending === null) {
+      await removePending(vault.slug)
+      return { state: 'done', done: 0, total: 0, failures: [] }
+    }
+    if (pending.preparing) {
+      // Interrompida ainda no início: nada foi gravado no vault.
+      await removePending(vault.slug)
+      return statusOf(pending, 'done')
+    }
+    let plan: OpPlan
+    try {
+      plan = parsePlan(pending.plan)
+    } catch {
+      // Plano que este código não lê (de outra versão, ou estragado): nada é convertido nem
+      // gravado na configuração; a pendência sai e o status diz isso.
+      await removePending(vault.slug)
+      const failures = [
+        { path: pending.base, reason: UNREADABLE_PLAN },
+        ...pending.remaining.map(p => ({ path: p, reason: 'Não conferida' })),
+      ]
+      finishRun(vault, slot, pending, null, 'abandon', failures.length)
+      return { ...statusOf(pending, 'done'), failures }
+    }
+    const ig = loadVaultIgnore(vault.path)
+    const done = doneNotes(pending)
+    const left: { path: string; reason: string }[] = []
+    for (const p of pending.remaining) {
+      // A nota gravada logo antes de uma queda ainda está em `remaining`, mas já tem a operação.
+      const note = await readNote(vault.path, p, ig).catch(() => null)
+      if (note !== null && typeof note !== 'string' && planNote(note.text, plan, done.get(p)).kind === 'same') continue
+      left.push({ path: p, reason: pending.failures.find(f => f.path === p)?.reason ?? 'Não tratada' })
+    }
+    const context = async () => ({ vault, ...(await runContext(vault, pending.base, plan, true)), base: pending.base })
+    // Com a configuração gravada, nem o que se lê para decidir a declaração velha segura a pendência.
+    const configFailures = !pending.configDone
+      ? await applyConfig(await context())
+      : leavesKey(plan)
+        ? await finishConfig(vault, context)
+        : []
+    const failures = [...left, ...publicFailures(configFailures)]
+    if (configFailures.some(f => f.transient)) {
+      // A pendência fica, parada, com o motivo; Abandonar (ou Continuar) de novo tenta outra vez.
+      const leftPaths = new Set(left.map(l => l.path))
+      pending.remaining = [...leftPaths]
+      if (pending.writing) pending.writing = pending.writing.filter(w => leftPaths.has(w.path))
+      pending.failures = failures
+      pending.stamp = Date.now()
+      await writePending(vault.slug, pending)
+      finishRun(vault, slot, pending, plan, 'abandon', pending.failures.length)
+      return statusOf(pending, 'incomplete')
+    }
+    await removePending(vault.slug)
+    finishRun(vault, slot, pending, plan, 'abandon', failures.length)
+    return { ...statusOf(pending, 'done'), failures }
+  })
+}
+
+// ─── Bases (para o script) ────────────────────────────────────────────────────
+
+export interface BaseListing {
+  path: string
+  supported: boolean
+  reason?: string
+  notes: number
+  conflicts: number
+  /** A entrada do `.vaultwright` que vale para a base, se houver. */
+  entry?: string
+}
+
+/** As bases do vault, com os grupos lidos do disco, e as entradas órfãs do `.vaultwright`. */
+export async function describeBases(vault: VaultConfig): Promise<{ bases: BaseListing[]; orphans: string[] }> {
+  const config = await readPropertyConfig(vault.path)
+  const ig = loadVaultIgnore(vault.path)
+  const bases = readBases(vault.path, ig)
+  const shown: VaultNote[] = []
+  for await (const n of vaultNotes(vault.path, ig)) shown.push(n)
+  const set = resolveBases(
+    bases.all.map(p => ({ path: p, text: bases.texts.get(p) ?? null })),
+    listedNotes(shown),
+  )
+  const entries = config.bases ? [...config.bases.keys()] : []
+  return {
+    bases: set.groups.map(g => {
+      const entry = matchBaseEntry(entries, g.path, bases.all)
+      const conflicts = g.notes.filter(n => set.conflicts.has(n)).length
+      return {
+        path: g.path,
+        supported: g.supported,
+        ...(g.reason ? { reason: g.reason } : {}),
+        notes: g.notes.length - conflicts,
+        conflicts,
+        ...(entry !== undefined ? { entry } : {}),
+      }
+    }),
+    orphans: orphanEntries(entries, bases.all),
+  }
+}
+
+/**
+ * Leva uma entrada do `.vaultwright` para o caminho atual do `.base` (`MutableBase.relink`). Sem
+ * `entry`, a que já casa por caixa ou por nome de arquivo. Recusa com pendência no vault.
+ */
+export async function relinkBase(vault: VaultConfig, base: string, entry?: string): Promise<boolean> {
+  if (!vault.manageProperties) throw new OperationRefused('disabled')
+  const busy = await busyRefusal(vault.slug)
+  if (busy) throw new OperationRefused(busy.code)
+  return withVaultLock(vault.slug, async () => {
+    // Uma operação pode ter entrado na fila antes: a pendência que ela deixou se confere aqui. A que
+    // só está reservada, atrás desta gravação, não conta.
+    const left = await busyRefusal(vault.slug, state().slots.get(vault.slug))
+    if (left) throw new OperationRefused(left.code)
+    const ig = loadVaultIgnore(vault.path)
+    const all = readBases(vault.path, ig).all
+    const basePath = resolveBasePath(all, base)
+    const before = (await readVaultwright(vault.path)).version
+    const after = (await updateVaultwright(vault, basePath, b => b.relink(entry), undefined, all)).version
+    return before !== after
+  })
+}

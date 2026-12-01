@@ -19,9 +19,9 @@ import path from 'path'
 import { setTimeout as sleep } from 'timers/promises'
 import type { VaultConfig } from '@/types'
 import { parseVaultwrightProperties, type VaultwrightConfig } from '@/builder/property-types'
-import { isValidOptionName, matchBaseEntry } from '@/builder/vaultwright'
+import { isValidOptionName, matchBaseEntry, orphanEntries, type PropertyFormat } from '@/builder/vaultwright'
 import type { ChipColor } from '@/lib/property-color'
-import { findKey, nfc } from '@/lib/nfc'
+import { findKey, foldKey, nfc } from '@/lib/nfc'
 import { CONFIG_UNREADABLE, PropertyError } from '@/lib/property-messages'
 import { getBases } from '@/lib/vault'
 import { codeOf, overLocks, replaceFileIfUnchanged, writeNewFile } from '@/lib/vault-write'
@@ -57,11 +57,48 @@ export interface MutableBase {
    */
   touch(key: string): void
   /**
-   * Acrescenta a opção no fim das `options` da chave, sem cor, com o nome aparado e em NFC.
+   * Acrescenta a opção no fim das `options` da chave, com o nome aparado e em NFC (e a cor dada).
    * Não faz nada (e devolve `false`) quando a base não declara `options` para a chave, quando o
    * nome já está lá (em NFC) ou não é um nome válido de opção.
    */
-  appendOption(key: string, name: string): boolean
+  appendOption(key: string, name: string, color?: ChipColor): boolean
+  /**
+   * Renomeia a chave na base: a entrada dela vai inteira para o nome novo, no mesmo lugar (uma
+   * entrada que já houvesse para o nome novo sai), e o item da `order` também. Antes, a entrada
+   * é tocada (sem entrada, nasce como em `touch`, e a chave fica gerida) e, sem `options` e com
+   * `select` geral, ganha a lista inteira do `select`, com as cores.
+   * A `relation` geral da chave, e as `colors` gerais quando não há `select` geral, são copiadas
+   * para o nome novo na configuração geral; as do nome velho ficam (outra base pode usá-las).
+   * Repetir não muda nada.
+   */
+  renameKey(from: string, to: string): void
+  /** Tira a entrada da chave e o item dela na `order`. A configuração geral fica. */
+  removeKey(key: string): void
+  /**
+   * Cria a entrada de `copy` logo depois da de `key`, com tudo dela menos `protected`. Antes, a
+   * entrada de `key` é tocada e semeada como em `renameKey`, e as duas ficam geridas. `copy` entra na `order` logo depois de
+   * `key`, quando `key` está lá. Copia a `relation` e as `colors` gerais como `renameKey`. Uma
+   * entrada de `copy` que já exista não muda.
+   */
+  duplicateKey(key: string, copy: string): void
+  /** Toca a chave e declara o `format` dela. */
+  setFormat(key: string, format: PropertyFormat): void
+  /**
+   * Toca a chave e garante as opções `names` (aparadas, em NFC, na ordem dada) no fim das
+   * `options` dela. O `select` e as `colors` gerais só entram quando a base ainda não declarava
+   * `options`: com `select` geral, a lista inteira dele, com as cores; sem ele, cada valor colorido
+   * entra com a sua cor (os que não estão em `names`, no fim). Nunca cria `options: []`.
+   */
+  ensureOptions(key: string, names: readonly string[]): void
+  /** Toca a chave e a põe no fim da `order` quando ela não está lá. */
+  appendToOrder(key: string): void
+  /**
+   * Leva uma entrada para o caminho da base, no mesmo lugar. Sem `entry`: a que já casa com a
+   * base por caixa ou por nome de arquivo (casada no caminho exato, ou sem entrada, nada muda).
+   * Com `entry`: essa entrada exata, que tem de ser objeto e estar órfã (ou já casada com esta
+   * base); a base já ter entrada no caminho exato, ou a entrada ser de outra base, é 409.
+   */
+  relink(entry?: string): void
 }
 
 // Gancho para os testes: roda com o temporário já gravado, logo antes de conferir os bytes
@@ -76,20 +113,20 @@ export const vaultwrightHooks: { beforeCommit: (file: string) => void | Promise<
 // numérica não pula para a frente e `__proto__` é só uma chave) e o texto cru de número,
 // `true`, `false` e `null`, e o de cada texto e chave lidos do arquivo (`raw`), para que um
 // escape como `\u00e9` ou `\/` volte como estava.
-type JValue =
+export type JValue =
   | { kind: 'object'; entries: JEntry[] }
   | { kind: 'array'; items: JValue[] }
   | { kind: 'string'; value: string; raw?: string }
   | { kind: 'raw'; text: string }
-type JObject = Extract<JValue, { kind: 'object' }>
+export type JObject = Extract<JValue, { kind: 'object' }>
 // Um par de objeto: a chave, o valor e, quando veio do arquivo, o texto cru da chave.
-type JEntry = [key: string, value: JValue, raw?: string]
+export type JEntry = [key: string, value: JValue, raw?: string]
 
-const jObject = (entries: JEntry[] = []): JObject => ({ kind: 'object', entries })
-const jString = (value: string): JValue => ({ kind: 'string', value })
-const isObject = (v: JValue | undefined): v is JObject => v?.kind === 'object'
+export const jObject = (entries: JEntry[] = []): JObject => ({ kind: 'object', entries })
+export const jString = (value: string): JValue => ({ kind: 'string', value })
+export const isObject = (v: JValue | undefined): v is JObject => v?.kind === 'object'
 const keysOf = (o: JObject): string[] => o.entries.map(([k]) => k)
-const getField = (o: JObject, key: string): JValue | undefined => o.entries.find(([k]) => k === key)?.[1]
+export const getField = (o: JObject, key: string): JValue | undefined => o.entries.find(([k]) => k === key)?.[1]
 
 class Malformed extends Error {}
 
@@ -99,7 +136,7 @@ const NUMBER_RE = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y
 
 // JSON estrito (RFC 8259). Chave repetida num objeto é erro: o `JSON.parse` do build ficaria
 // com a última, e regravar perderia a outra.
-function parseOrdered(text: string): JValue {
+export function parseOrdered(text: string): JValue {
   let i = 0
   const fail = (): never => {
     throw new Malformed()
@@ -185,7 +222,7 @@ function parseOrdered(text: string): JValue {
 }
 
 // O mesmo leiaute do `JSON.stringify(x, null, recuo)`, com a quebra de linha escolhida.
-function serialize(v: JValue, indent: string, eol: string, level = 0): string {
+export function serialize(v: JValue, indent: string, eol: string, level = 0): string {
   const pad = indent.repeat(level + 1)
   const end = `${eol}${indent.repeat(level)}`
   switch (v.kind) {
@@ -205,7 +242,7 @@ function serialize(v: JValue, indent: string, eol: string, level = 0): string {
 }
 
 // Quebra de linha, recuo e quebra final do arquivo original.
-function layoutOf(text: string): { indent: string; eol: string; finalEol: boolean } {
+export function layoutOf(text: string): { indent: string; eol: string; finalEol: boolean } {
   const indent = /^[ \t]*[{[][ \t]*\r?\n([ \t]+)\S/.exec(text)?.[1] ?? '  '
   return { indent, eol: text.includes('\r\n') ? '\r\n' : '\n', finalEol: text.endsWith('\n') }
 }
@@ -227,8 +264,8 @@ const sha1 = (b: Buffer): string => createHash('sha1').update(b).digest('hex')
 // UTF-8 estrito: byte inválido não vira U+FFFD para ser regravado. O BOM fica no texto
 // decodificado (`ignoreBOM`) para ser tirado à mão: o build o tira antes do `JSON.parse`, então
 // aqui ele sai do parse e volta na gravação.
-const decodeUtf8 = (b: Buffer): string => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b)
-const BOM = '\uFEFF'
+export const decodeUtf8 = (b: Buffer): string => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b)
+export const BOM = '\uFEFF'
 
 function parseSnapshot(bytes: Buffer): Snapshot | null {
   let decoded: string
@@ -249,9 +286,9 @@ function parseSnapshot(bytes: Buffer): Snapshot | null {
   }
 }
 
-function unreadable(reason: string): never {
+function unreadable(reason: string, cause?: unknown): never {
   console.warn(`${REL}: ${reason}; gravação recusada`)
-  throw new PropertyError(503, CONFIG_UNREADABLE)
+  throw new PropertyError(503, CONFIG_UNREADABLE, {}, { cause })
 }
 
 // O arquivo lido e interpretado. Malformado é relido uma vez depois de `MALFORMED_REREAD_MS`
@@ -265,7 +302,7 @@ async function readSnapshot(vaultPath: string): Promise<Snapshot> {
       bytes = await overLocks(() => fsp.readFile(file))
     } catch (e) {
       if (codeOf(e) === 'ENOENT') return { bytes: null, text: '', bom: false, tree: null, config: null }
-      unreadable(`não foi possível ler (${codeOf(e) || 'erro sem código'})`)
+      unreadable(`não foi possível ler (${codeOf(e) || 'erro sem código'})`, e)
     }
     const snap = parseSnapshot(bytes!)
     if (snap) return snap
@@ -297,7 +334,7 @@ async function lstatOrNull(p: string) {
     return await fsp.lstat(p)
   } catch (e) {
     if (codeOf(e) === 'ENOENT') return null
-    return unreadable(`não foi possível conferir (${codeOf(e) || 'erro sem código'})`)
+    return unreadable(`não foi possível conferir (${codeOf(e) || 'erro sem código'})`, e)
   }
 }
 
@@ -323,9 +360,8 @@ function lookupIn<T>(map: Map<string, T>, key: string): T | undefined {
 function generalOptions(config: VaultwrightConfig | null, key: string): JValue[] | undefined {
   const select = config && lookupIn(config.select, key)
   if (!select) return undefined
-  const colors = lookupIn(config.colors, key) ?? new Map<string, ChipColor>()
-  const colorOf = (name: string): ChipColor | undefined =>
-    colors.get(name) ?? [...colors].find(([n]) => nfc(n) === nfc(name))?.[1]
+  const colors = generalColors(config, key)
+  const colorOf = (name: string): ChipColor | undefined => colorIn(colors, name)
   const seen = new Set<string>()
   const out: JValue[] = []
   const add = (name: string, color: ChipColor | undefined) => {
@@ -337,6 +373,21 @@ function generalOptions(config: VaultwrightConfig | null, key: string): JValue[]
   for (const name of select) add(name, colorOf(name))
   for (const [name, color] of colors) add(name, color)
   return out
+}
+
+// As cores gerais (`colors`) da chave, e a de um nome (exata, depois NFC).
+function generalColors(config: VaultwrightConfig | null, key: string): Map<string, ChipColor> {
+  return (config && lookupIn(config.colors, key)) ?? new Map<string, ChipColor>()
+}
+function colorIn(colors: Map<string, ChipColor>, name: string): ChipColor | undefined {
+  return colors.get(name) ?? [...colors].find(([n]) => nfc(n) === nfc(name))?.[1]
+}
+
+// Cópia profunda de um valor da árvore (o texto cru vai junto).
+function cloneJ(v: JValue): JValue {
+  if (v.kind === 'object') return jObject(v.entries.map(([k, x, raw]): JEntry => [k, cloneJ(x), raw]))
+  if (v.kind === 'array') return { kind: 'array', items: v.items.map(cloneJ) }
+  return { ...v }
 }
 
 // A mudança de uma tentativa, sobre a árvore lida. Só mexe na estrutura (versão, `bases`,
@@ -351,7 +402,7 @@ class Draft implements MutableBase {
   constructor(
     private readonly snap: Snapshot,
     readonly path: string,
-    allBases: readonly string[],
+    private readonly allBases: readonly string[],
   ) {
     this.root = snap.tree ?? jObject()
     const bases = getField(this.root, 'bases')
@@ -416,7 +467,20 @@ class Draft implements MutableBase {
     this.changed = true
   }
 
-  appendOption(key: string, name: string): boolean {
+  // Entrada da chave que já existe sem `options`, com `select` geral: as `options` nascem com a
+  // lista inteira do `select` (e as cores), que é o que a visão já mostrava. Antes de qualquer
+  // mudança, para a lista não ficar parcial nem se perder ao ir para outro nome.
+  private seedOptions(key: string): void {
+    const config = this.keyConfig(key)
+    if (!isObject(config) || getField(config, 'options') !== undefined) return
+    const options = generalOptions(this.snap.config, key)
+    if (!options) return
+    this.prepare()
+    config.entries.push(['options', { kind: 'array', items: options }])
+    this.changed = true
+  }
+
+  appendOption(key: string, name: string, color?: ChipColor): boolean {
     const n = nfc(name.trim())
     if (!isValidOptionName(n)) return false
     const config = this.keyConfig(key)
@@ -428,9 +492,219 @@ class Draft implements MutableBase {
     })
     if (has) return false
     this.prepare()
-    options.items.push(jObject([['name', jString(n)]]))
+    options.items.push(jObject([['name', jString(n)], ...(color ? [['color', jString(color)] as [string, JValue]] : [])]))
     this.changed = true
     return true
+  }
+
+  // ─── Operações de estrutura ───────────────────────────────────────────────────
+
+  // O `properties` da entrada, sem preparar a árvore.
+  private props(): JObject | undefined {
+    const props = isObject(this.entry) ? getField(this.entry, 'properties') : undefined
+    return isObject(props) ? props : undefined
+  }
+
+  // O nome da entrada da chave em `properties`, por `findKey`.
+  private propName(key: string): string | undefined {
+    const props = this.props()
+    return props ? findKey(keysOf(props), key) : undefined
+  }
+
+  // Os itens da `order` da entrada quando ela é lista (uma que não é lista não se toca).
+  private orderItems(): JValue[] | undefined {
+    const order = isObject(this.entry) ? getField(this.entry, 'order') : undefined
+    return order?.kind === 'array' ? order.items : undefined
+  }
+
+  // O índice do item da `order` que é a chave (exato, depois NFC, depois sem caixa), ou -1.
+  private orderIndex(key: string): number {
+    const items = this.orderItems() ?? []
+    const at = items.findIndex((v) => v.kind === 'string' && v.value === key)
+    return at >= 0 ? at : items.findIndex((v) => v.kind === 'string' && foldKey(v.value) === foldKey(key))
+  }
+
+  // A configuração geral (`properties` do topo) da chave, quando é objeto.
+  private generalEntry(key: string): { name: string; entry: JObject } | undefined {
+    const general = getField(this.root, 'properties')
+    if (!isObject(general)) return undefined
+    const name = findKey(keysOf(general), key)
+    const entry = name === undefined ? undefined : getField(general, name)
+    return name !== undefined && isObject(entry) ? { name, entry } : undefined
+  }
+
+  // Copia para `to`, na configuração geral, a `relation` de `from` e, quando `from` não tem
+  // `select`, as `colors` (com `select`, elas já foram como cores das `options` da base). Só os
+  // campos que `to` ainda não tem.
+  private copyGeneral(from: string, to: string): void {
+    const source = this.generalEntry(from)
+    if (!source) return
+    const fields = ['relation', ...(getField(source.entry, 'select') === undefined ? ['colors'] : [])]
+    const target = this.generalEntry(to)
+    if (target?.name === source.name) return // só a caixa: a mesma entrada serve aos dois nomes
+    const missing = fields.filter(
+      (f) => getField(source.entry, f) !== undefined && (!target || getField(target.entry, f) === undefined),
+    )
+    if (missing.length === 0) return
+    let entry = target?.entry
+    if (!entry) {
+      const general = getField(this.root, 'properties') as JObject
+      if (findKey(keysOf(general), to) !== undefined) return // existe e não é objeto: não se toca
+      this.prepare()
+      entry = jObject()
+      general.entries.push([to, entry])
+    }
+    this.prepare()
+    for (const f of missing) entry.entries.push([f, cloneJ(getField(source.entry, f) as JValue)])
+    this.changed = true
+  }
+
+  renameKey(from: string, to: string): void {
+    if (from === to) return
+    // A chave renomeada fica gerida pela base (sem entrada, ganha uma, `{}` sem `select` geral),
+    // e a entrada vai inteira para o nome novo, com as `options` que a visão já mostrava.
+    if (this.propName(from) !== undefined || this.propName(to) === undefined) {
+      this.touch(from)
+      this.seedOptions(from)
+    }
+    const fromName = this.propName(from)
+    const toName = this.propName(to)
+    if (fromName !== undefined && fromName !== to) {
+      const props = this.prepare()
+      if (toName !== undefined && toName !== fromName) props.entries.splice(props.entries.findIndex(([k]) => k === toName), 1)
+      const at = props.entries.findIndex(([k]) => k === fromName)
+      props.entries[at] = [to, props.entries[at][1]]
+      this.changed = true
+    }
+    const items = this.orderItems()
+    const at = this.orderIndex(from)
+    const current = items?.[at]
+    if (items && current && !(current.kind === 'string' && current.value === to)) {
+      this.prepare()
+      items[at] = jString(to)
+      // Um item que já fosse o nome novo sai: a chave fica no lugar da velha.
+      for (let i = items.length - 1; i >= 0; i--) {
+        const v = items[i]
+        if (i !== at && v.kind === 'string' && foldKey(v.value) === foldKey(to)) items.splice(i, 1)
+      }
+      this.changed = true
+    }
+    this.copyGeneral(from, to)
+  }
+
+  removeKey(key: string): void {
+    const name = this.propName(key)
+    if (name !== undefined) {
+      const props = this.prepare()
+      props.entries.splice(props.entries.findIndex(([k]) => k === name), 1)
+      this.changed = true
+    }
+    const items = this.orderItems()
+    const same = (v: JValue) => v.kind === 'string' && foldKey(v.value) === foldKey(key)
+    if (items?.some(same)) {
+      this.prepare()
+      for (let i = items.length - 1; i >= 0; i--) if (same(items[i])) items.splice(i, 1)
+      this.changed = true
+    }
+  }
+
+  duplicateKey(key: string, copy: string): void {
+    if (this.propName(copy) === undefined) {
+      // As duas ficam geridas pela base, e a cópia leva a entrada inteira (sem `protected`),
+      // com as `options` que a visão já mostrava.
+      this.touch(key)
+      this.seedOptions(key)
+      const name = this.propName(key)!
+      const props = this.prepare()
+      const at = props.entries.findIndex(([k]) => k === name)
+      const source = props.entries[at][1]
+      const clone = isObject(source)
+        ? jObject(source.entries.filter(([k]) => k !== 'protected').map(([k, v, raw]): JEntry => [k, cloneJ(v), raw]))
+        : cloneJ(source)
+      props.entries.splice(at + 1, 0, [copy, clone])
+      this.changed = true
+    }
+    const items = this.orderItems()
+    const at = this.orderIndex(key)
+    if (items && at >= 0 && this.orderIndex(copy) < 0) {
+      this.prepare()
+      items.splice(at + 1, 0, jString(copy))
+      this.changed = true
+    }
+    this.copyGeneral(key, copy)
+  }
+
+  setFormat(key: string, format: PropertyFormat): void {
+    this.touch(key)
+    const config = this.keyConfig(key)
+    if (!isObject(config)) return
+    const field = config.entries.find(([k]) => k === 'format')
+    if (field?.[1].kind === 'string' && field[1].value === format) return
+    this.prepare()
+    if (field) field[1] = jString(format)
+    else config.entries.push(['format', jString(format)])
+    this.changed = true
+  }
+
+  ensureOptions(key: string, names: readonly string[]): void {
+    const valid = [...new Set(names.map((n) => nfc(n.trim())))].filter(isValidOptionName)
+    this.touch(key)
+    this.seedOptions(key)
+    const config = this.keyConfig(key)
+    if (!isObject(config)) return
+    // As opções já declaradas pela base (ou semeadas do `select` geral, com as cores dele) mandam:
+    // só entram os nomes que faltam, sem cor.
+    if (getField(config, 'options') !== undefined) {
+      for (const name of valid) this.appendOption(key, name)
+      return
+    }
+    // Sem `options` nem `select` geral, as cores gerais (`colors`) não se perdem: cada opção nova
+    // leva a cor do valor, e um valor colorido que não está em uso entra no fim.
+    const colors = generalColors(this.snap.config, key)
+    const colored = [...colors.keys()].map((n) => nfc(n.trim())).filter(isValidOptionName)
+    if (valid.length === 0 && colored.length === 0) return
+    this.prepare()
+    config.entries.push(['options', { kind: 'array', items: [] }])
+    this.changed = true
+    for (const name of [...valid, ...colored]) this.appendOption(key, name, colorIn(colors, name))
+  }
+
+  appendToOrder(key: string): void {
+    this.touch(key)
+    if (this.orderIndex(key) >= 0) return
+    const entry = this.entry
+    if (!isObject(entry)) return
+    if (getField(entry, 'order') === undefined) {
+      this.prepare()
+      entry.entries.push(['order', { kind: 'array', items: [] }])
+    }
+    const items = this.orderItems()
+    if (!items) return // `order` que não é lista: não se toca
+    this.prepare()
+    items.push(jString(key))
+    this.changed = true
+  }
+
+  relink(entry?: string): void {
+    if (entry === undefined || entry === this.entryKey) {
+      if (this.entryKey === undefined || this.entryKey === this.path) return
+      this.prepare()
+      this.changed = true
+      return
+    }
+    const bases = getField(this.root, 'bases')
+    const target = isObject(bases) ? getField(bases, entry) : undefined
+    if (!isObject(target)) throw new PropertyError(404, 'A entrada não existe no .vaultwright')
+    if (this.entryKey === this.path) throw new PropertyError(409, 'A base já tem entrada própria')
+    const candidates = (bases as JObject).entries.filter(([, v]) => isObject(v)).map(([k]) => k)
+    if (!orphanEntries(candidates, this.allBases).includes(entry)) {
+      throw new PropertyError(409, 'A entrada pertence a outra base')
+    }
+    // A entrada que casava por caixa ou nome (se havia) fica onde está, para quem a quiser.
+    this.entryKey = entry
+    this.entry = target
+    this.prepare()
+    this.changed = true
   }
 
   serialize(): string {
@@ -445,17 +719,20 @@ class Draft implements MutableBase {
  * leitura e a troca, a tentativa recomeça do zero (até `MAX_VAULTWRIGHT_ATTEMPTS`; depois,
  * 409). `expectedVersion`, quando vem, é a versão que o cliente viu: outra é 409. Sem mudança
  * nenhuma, nada se grava e volta a versão atual. Arquivo ausente: cria `.vaultwright/` e o
- * arquivo. Só dentro do `withVaultLock` do vault.
+ * arquivo. `diskBases`, quando vem, substitui as bases do último build no casamento da entrada.
+ * Só dentro do `withVaultLock` do vault.
  */
 export async function updateVaultwright(
   vault: VaultConfig,
   basePath: string,
   mutate: (base: MutableBase) => void,
   expectedVersion?: string,
+  diskBases?: readonly string[],
 ): Promise<{ version: string }> {
   const abs = path.join(vault.path, DIR, FILE)
-  // As bases do último build, que é o que o build usa para casar as entradas.
-  const known = getBases(vault.slug).map(b => b.path)
+  // As bases do último build, que é o que o build usa para casar as entradas; uma operação de
+  // estrutura passa as do disco (`diskBases`), que ela acabou de ler.
+  const known = diskBases ? [...diskBases] : getBases(vault.slug).map(b => b.path)
   const allBases = known.includes(basePath) ? known : [...known, basePath]
 
   for (let attempt = 0; attempt < MAX_VAULTWRIGHT_ATTEMPTS; attempt++) {

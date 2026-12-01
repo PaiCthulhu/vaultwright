@@ -19,13 +19,16 @@ const RETRY_DELAYS_MS = [10, 20, 40, 80, 160]
 
 export const codeOf = (e: unknown): string => (e as NodeJS.ErrnoException | undefined)?.code ?? ''
 
+/** O erro é de trava (arquivo preso por outro programa)? */
+export const isLocked = (e: unknown): boolean => LOCKED.has(codeOf(e))
+
 // Repete `op` enquanto a recusa for de trava; qualquer outro erro sai na hora.
 export async function overLocks<T>(op: () => Promise<T>): Promise<T> {
   for (const delay of RETRY_DELAYS_MS) {
     try {
       return await op()
     } catch (e) {
-      if (!LOCKED.has(codeOf(e))) throw e
+      if (!isLocked(e)) throw e
     }
     await sleep(delay)
   }

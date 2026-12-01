@@ -256,6 +256,29 @@ Comments are off by default. Turn them on per vault with `"comments": true` in `
 - Deleting a comment removes its file for good, and deleting the first comment of a conversation removes its replies with it.
 - The app must be able to write to the vault folder. If `.viewerignore` hides `_comments/`, comments can't be created.
 
+## Changing a base's properties from the CLI
+
+An Obsidian base (a `.base` file) groups the notes its filter accepts. `scripts/properties.ts` creates, renames, duplicates, changes the format of or deletes a property in every note of one base, and updates what goes with it: the base's columns and sorting, `.obsidian/types.json` and the base's settings in `.vaultwright/properties.json`. Run it from the project root (where `vaults.config.json` is):
+
+```bash
+npx tsx scripts/properties.ts bases     --vault <slug>                                   # bases, note counts, orphan settings
+npx tsx scripts/properties.ts create    --vault <slug> --base "Notes/My Base.base" --key status --format select
+npx tsx scripts/properties.ts rename    --vault <slug> --base "Notes/My Base.base" --key status --to state
+npx tsx scripts/properties.ts duplicate --vault <slug> --base "Notes/My Base.base" --key state   # copy named "state (cópia)"
+npx tsx scripts/properties.ts retype    --vault <slug> --base "Notes/My Base.base" --key rating --format text
+npx tsx scripts/properties.ts delete    --vault <slug> --base "Notes/My Base.base" --key rating
+npx tsx scripts/properties.ts relink    --vault <slug> --base "Notes/My Base.base" [--entry "Old/My Base.base"]
+npx tsx scripts/properties.ts continue  --vault <slug>
+npx tsx scripts/properties.ts abandon   --vault <slug>
+```
+
+- Without `--yes` (or with `--dry-run`) nothing is written: it prints how many notes would change and how many would lose a value. Add `--yes` to apply it; the script then waits for the vault's build.
+- Writing needs `"manageProperties": true` on the vault (in `vaults.config.json` or the admin UI); `bases` and the preview work without it.
+- Formats: `text`, `number`, `select`, `multi-select`, `date`, `datetime`, `checkbox`, `url`, `email`, `phone`.
+- Some properties can't be changed: one the base's filter uses, one that is protected or read-only, the vault's title or cover property, and the keys the app reserves (`tags`, `aliases`, `cover`, `banner`, …). Neither can a new name the base's filter uses. Formulas and view filters that use the property are never rewritten; the preview warns about them, and also when the `.base` itself can't be rewritten safely.
+- If some notes fail (for example a note being edited at the same time), the operation stays pending: fix them and run `continue`, or `abandon` it. `relink` points the settings of a base that was moved or renamed at its new path.
+- `--user <name>` is the name written to the log (default `script`). The exit code is 0 on success and 1 on a refusal, an error, a failed note, a failed build or an `abandon` that couldn't write some of the settings (it lists them; the operation stays pending only when a file was busy, and then run `abandon` again).
+
 ---
 
 ## Adding a language
@@ -297,7 +320,7 @@ app/          # Next.js routes (viewer, admin, auth API)
 components/   # viewer + admin React components
 lib/          # auth, db, vault data loaders, helpers
 data/         # build output per vault (gitignored)
-scripts/      # seed-admin
+scripts/      # seed-admin, properties
 docs/         # roadmap, screenshots
 vaults.config.json   # vault definitions
 ```

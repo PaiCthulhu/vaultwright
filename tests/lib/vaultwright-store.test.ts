@@ -431,3 +431,209 @@ describe('arquivo que o build não lê', () => {
     expect(fs.readdirSync(outside)).toEqual([])
   })
 })
+
+describe('operações de estrutura na entrada da base', () => {
+  const v2 = (bases: Record<string, unknown>, properties: Record<string, unknown> = {}) =>
+    writeFile(JSON.stringify({ version: 2, properties, bases }, null, 2) + '\n')
+  const entry = () => readJson().bases[BASE]
+
+  it('renameKey leva a entrada inteira no mesmo lugar e renomeia na order', async () => {
+    v2({ [BASE]: { order: ['a', 'status', 'b'], properties: { a: {}, status: { format: 'select', options: [{ name: 'x', color: 'red' }], protected: true }, b: {} } } })
+    await updateVaultwright(vault, BASE, (b) => b.renameKey('status', 'Estado'))
+    expect(entry()).toEqual({ order: ['a', 'Estado', 'b'], properties: { a: {}, Estado: { format: 'select', options: [{ name: 'x', color: 'red' }], protected: true }, b: {} } })
+    expect(Object.keys(entry().properties)).toEqual(['a', 'Estado', 'b'])
+    // repetir não muda nada
+    const before = readText()
+    await updateVaultwright(vault, BASE, (b) => b.renameKey('status', 'Estado'))
+    expect(readText()).toBe(before)
+  })
+
+  it('renameKey só da caixa', async () => {
+    v2({ [BASE]: { order: ['status'], properties: { status: { format: 'select' } } } })
+    await updateVaultwright(vault, BASE, (b) => b.renameKey('status', 'Status'))
+    expect(entry()).toEqual({ order: ['Status'], properties: { Status: { format: 'select' } } })
+  })
+
+  it('renameKey sem entrada: com select geral, nasce com as options inteiras; a relation e as cores gerais vão para o nome novo', async () => {
+    v2({}, { status: { select: ['a', 'b'], colors: { b: 'red' } }, jogos: { relation: 'Games' }, tag2: { colors: { x: 'blue' } } })
+    await updateVaultwright(vault, BASE, (b) => {
+      b.renameKey('status', 'Estado')
+      b.renameKey('jogos', 'Games')
+      b.renameKey('tag2', 'Etiqueta')
+    })
+    const json = readJson()
+    // as três ficam geridas pela base (item: renomear torna a chave gerida), sem options inventada
+    expect(json.bases[BASE].properties).toEqual({ Estado: { options: [{ name: 'a' }, { name: 'b', color: 'red' }] }, Games: {}, Etiqueta: {} })
+    expect(json.properties.Games).toEqual({ relation: 'Games' })
+    expect(json.properties.jogos).toEqual({ relation: 'Games' })
+    expect(json.properties.Etiqueta).toEqual({ colors: { x: 'blue' } })
+    // com select geral, as cores não vão para a configuração geral (já estão nas options)
+    expect(Object.hasOwn(json.properties, 'Estado')).toBe(false)
+  })
+
+  it('renameKey sem nada a levar: a chave fica gerida, sem options; repetir não muda nada', async () => {
+    v2({ [BASE]: { order: [], properties: {} } })
+    await updateVaultwright(vault, BASE, (b) => b.renameKey('status', 'Estado'))
+    expect(entry().properties).toEqual({ Estado: {} })
+    const before = readText()
+    await updateVaultwright(vault, BASE, (b) => b.renameKey('status', 'Estado'))
+    expect(readText()).toBe(before)
+  })
+
+  it('renameKey sem .vaultwright cria a entrada e a chave fica gerida', async () => {
+    await updateVaultwright(vault, BASE, (b) => b.renameKey('status', 'Estado'))
+    expect(entry().properties).toEqual({ Estado: {} })
+  })
+
+  it('entrada existente sem options, com select geral: renomear leva a entrada inteira com a lista e as cores', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { visibility: 'hide-empty' } } } }, { status: { select: ['A', 'B', 'C'], colors: { A: 'red', B: 'blue', Z: 'green' } } })
+    await updateVaultwright(vault, BASE, (b) => b.renameKey('status', 'Estado'))
+    expect(entry().properties).toEqual({
+      Estado: { visibility: 'hide-empty', options: [{ name: 'A', color: 'red' }, { name: 'B', color: 'blue' }, { name: 'C' }, { name: 'Z', color: 'green' }] },
+    })
+  })
+
+  it('entrada existente sem options, com select geral: duplicar leva a lista inteira para a cópia (sem protected)', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { protected: true } } } }, { status: { select: ['A', 'B'], colors: { A: 'red' } } })
+    await updateVaultwright(vault, BASE, (b) => b.duplicateKey('status', 'c'))
+    const options = [{ name: 'A', color: 'red' }, { name: 'B' }]
+    expect(entry().properties).toEqual({ status: { protected: true, options }, c: { options } })
+  })
+
+  it('entrada existente sem options, com select geral: ensureOptions parte da lista inteira', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { visibility: 'hide-empty' } } } }, { status: { select: ['A', 'B', 'C'], colors: { A: 'red', B: 'blue' } } })
+    await updateVaultwright(vault, BASE, (b) => {
+      b.setFormat('status', 'multi-select')
+      b.ensureOptions('status', ['B', 'novo'])
+    })
+    expect(entry().properties.status).toEqual({
+      visibility: 'hide-empty',
+      options: [{ name: 'A', color: 'red' }, { name: 'B', color: 'blue' }, { name: 'C' }, { name: 'novo' }],
+      format: 'multi-select',
+    })
+  })
+
+  it('ensureOptions sem select geral: as opções levam a cor geral do valor, e o colorido sem uso entra no fim', async () => {
+    v2({ [BASE]: { order: [], properties: {} } }, { status: { colors: { done: 'green', velho: 'red' } } })
+    await updateVaultwright(vault, BASE, (b) => b.ensureOptions('status', ['todo', 'done']))
+    expect(entry().properties.status).toEqual({ options: [{ name: 'todo' }, { name: 'done', color: 'green' }, { name: 'velho', color: 'red' }] })
+  })
+
+  it('ensureOptions numa base que já declarava options não traz o select nem as cores gerais', async () => {
+    const general = { select: ['A', 'B'], colors: { A: 'red', B: 'blue', Velho: 'red' } }
+    v2({ [BASE]: { order: [], properties: { status: { format: 'select', options: [{ name: 'A', color: 'green' }] } } } }, { status: general })
+    await updateVaultwright(vault, BASE, (b) => b.ensureOptions('status', ['A']))
+    expect(entry().properties.status.options).toEqual([{ name: 'A', color: 'green' }])
+    // Um nome novo entra sem a cor geral; a lista continua a da base.
+    await updateVaultwright(vault, BASE, (b) => b.ensureOptions('status', ['B', 'C']))
+    expect(entry().properties.status.options).toEqual([{ name: 'A', color: 'green' }, { name: 'B' }, { name: 'C' }])
+  })
+
+  it('ensureOptions com options vazia na base: só os nomes, sem cor geral', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { format: 'select', options: [] } } } }, { status: { select: ['A', 'B'], colors: { A: 'red' } } })
+    await updateVaultwright(vault, BASE, (b) => b.ensureOptions('status', ['A']))
+    expect(entry().properties.status.options).toEqual([{ name: 'A' }])
+    // Sem `select` geral, só com cores: o mesmo.
+    v2({ [BASE]: { order: [], properties: { status: { options: [] } } } }, { status: { colors: { A: 'red', Velho: 'blue' } } })
+    await updateVaultwright(vault, BASE, (b) => b.ensureOptions('status', ['A']))
+    expect(entry().properties.status.options).toEqual([{ name: 'A' }])
+  })
+
+  it('ensureOptions sem entrada, com select geral: a lista inteira com as cores, e o colorido fora do select', async () => {
+    v2({ [BASE]: { order: [], properties: {} } }, { status: { select: ['A', 'B'], colors: { A: 'red', Velho: 'blue' } } })
+    await updateVaultwright(vault, BASE, (b) => b.ensureOptions('status', ['novo']))
+    expect(entry().properties.status.options).toEqual([{ name: 'A', color: 'red' }, { name: 'B' }, { name: 'Velho', color: 'blue' }, { name: 'novo' }])
+  })
+
+  it('removeKey tira a entrada e o item da order, em qualquer caixa', async () => {
+    v2({ [BASE]: { order: ['Status', 'a'], properties: { status: { format: 'select' }, a: {} } } }, { status: { select: ['x'] } })
+    await updateVaultwright(vault, BASE, (b) => b.removeKey('status'))
+    expect(entry()).toEqual({ order: ['a'], properties: { a: {} } })
+    expect(readJson().properties).toEqual({ status: { select: ['x'] } })
+  })
+
+  it('duplicateKey copia a entrada sem protected, logo depois, e põe na order', async () => {
+    v2({ [BASE]: { order: ['status', 'b'], properties: { status: { format: 'select', options: [{ name: 'x' }], visibility: 'hide', protected: true }, b: {} } } })
+    await updateVaultwright(vault, BASE, (b) => b.duplicateKey('status', 'status (cópia)'))
+    expect(entry().order).toEqual(['status', 'status (cópia)', 'b'])
+    expect(Object.keys(entry().properties)).toEqual(['status', 'status (cópia)', 'b'])
+    expect(entry().properties['status (cópia)']).toEqual({ format: 'select', options: [{ name: 'x' }], visibility: 'hide' })
+    const before = readText()
+    await updateVaultwright(vault, BASE, (b) => b.duplicateKey('status', 'status (cópia)'))
+    expect(readText()).toBe(before)
+  })
+
+  it('duplicateKey sem entrada leva o select geral inteiro', async () => {
+    v2({}, { status: { select: ['a'], colors: { a: 'red', z: 'blue' } } })
+    await updateVaultwright(vault, BASE, (b) => b.duplicateKey('status', 'c'))
+    const options = [{ name: 'a', color: 'red' }, { name: 'z', color: 'blue' }]
+    expect(entry().properties).toEqual({ status: { options }, c: { options } })
+  })
+
+  it('setFormat, ensureOptions e appendToOrder', async () => {
+    v2({ [BASE]: { order: ['a'], properties: { a: {} } } })
+    await updateVaultwright(vault, BASE, (b) => {
+      b.setFormat('status', 'select')
+      b.ensureOptions('status', ['b', ' a ', 'b', ''])
+      b.appendToOrder('status')
+      b.ensureOptions('vazia', [])
+    })
+    expect(entry()).toEqual({ order: ['a', 'status'], properties: { a: {}, status: { format: 'select', options: [{ name: 'b' }, { name: 'a' }] }, vazia: {} } })
+    await updateVaultwright(vault, BASE, (b) => b.ensureOptions('status', ['c', 'a']))
+    expect(entry().properties.status.options).toEqual([{ name: 'b' }, { name: 'a' }, { name: 'c' }])
+  })
+
+  it('nenhuma operação cria options vazia', async () => {
+    v2({ [BASE]: { order: [], properties: {} } })
+    await updateVaultwright(vault, BASE, (b) => {
+      b.setFormat('k', 'number')
+      b.duplicateKey('k', 'k2')
+      b.renameKey('k2', 'k3')
+    })
+    expect(JSON.stringify(readJson())).not.toContain('"options"')
+  })
+
+  it('casou por nome de arquivo: a chave da entrada fica no caminho atual', async () => {
+    v2({ 'Old/My Base.base': { order: ['status'], properties: { status: {} } } })
+    await updateVaultwright(vault, BASE, (b) => b.renameKey('status', 'Estado'), undefined, [BASE])
+    expect(Object.keys(readJson().bases)).toEqual([BASE])
+    expect(entry()).toEqual({ order: ['Estado'], properties: { Estado: {} } })
+  })
+})
+
+describe('relink', () => {
+  const v2 = (bases: Record<string, unknown>) =>
+    writeFile(JSON.stringify({ version: 2, properties: {}, bases }, null, 2) + '\n')
+  const entry = () => readJson().bases[BASE]
+
+  it('sem entrada: leva a que casa por nome de arquivo para o caminho do .base', async () => {
+    v2({ 'Old/My Base.base': { order: ['status'], properties: { status: {} } } })
+    await updateVaultwright(vault, BASE, (b) => b.relink(), undefined, [BASE])
+    expect(Object.keys(readJson().bases)).toEqual([BASE])
+    expect(entry()).toEqual({ order: ['status'], properties: { status: {} } })
+  })
+
+  it('sem entrada e já no caminho: não grava', async () => {
+    v2({ [BASE]: { order: [], properties: {} } })
+    const before = readText()
+    await updateVaultwright(vault, BASE, (b) => b.relink(), undefined, [BASE])
+    expect(readText()).toBe(before)
+  })
+
+  it('com entrada órfã nomeada: ela vira a da base', async () => {
+    v2({ 'Gone/Other.base': { order: ['x'], properties: {} } })
+    await updateVaultwright(vault, BASE, (b) => b.relink('Gone/Other.base'), undefined, [BASE])
+    expect(Object.keys(readJson().bases)).toEqual([BASE])
+    expect(entry()).toEqual({ order: ['x'], properties: {} })
+  })
+
+  it('entrada inexistente é 404; base com entrada própria ou entrada de outra base é 409', async () => {
+    v2({ [BASE]: { order: [], properties: {} }, 'Gone/Other.base': { order: [], properties: {} } })
+    expect((await refused(updateVaultwright(vault, BASE, (b) => b.relink('Nope.base'), undefined, [BASE]))).status).toBe(404)
+    expect((await refused(updateVaultwright(vault, BASE, (b) => b.relink('Gone/Other.base'), undefined, [BASE]))).status).toBe(409)
+    v2({ 'Notes/Second.base': { order: [], properties: {} } })
+    expect(
+      (await refused(updateVaultwright(vault, BASE, (b) => b.relink('Notes/Second.base'), undefined, [BASE, 'Notes/Second.base']))).status,
+    ).toBe(409)
+  })
+})

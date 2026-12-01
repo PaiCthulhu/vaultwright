@@ -544,10 +544,15 @@ function keysOfText(src: string, out: Set<string>): void {
  */
 export function looseKeys(raw: unknown): string[] {
   const out = new Set<string>()
+  // Um alias do YAML dá o mesmo objeto em vários lugares (e, recursivo, um objeto circular).
+  // Cada objeto é visitado uma vez só: sem isso, `x: &x [*x, *x]` dobrava a caminhada a cada nível.
+  const seen = new Set<object>()
   const walk = (x: unknown, depth: number) => {
     if (depth > 100) return
-    if (typeof x === 'string') keysOfText(x, out)
-    else if (Array.isArray(x)) x.forEach(y => walk(y, depth + 1))
+    if (typeof x === 'string') { keysOfText(x, out); return }
+    if (x === null || typeof x !== 'object' || seen.has(x)) return
+    seen.add(x)
+    if (Array.isArray(x)) x.forEach(y => walk(y, depth + 1))
     else if (isPlainObject(x)) Object.values(x).forEach(y => walk(y, depth + 1))
   }
   walk(raw, 0)

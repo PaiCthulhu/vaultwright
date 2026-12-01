@@ -436,6 +436,15 @@ export function keyBlock(model: FrontmatterModel, at: number): { start: number; 
 }
 
 /**
+ * Varre as linhas do bloco da chave `at`, do começo até `end` (exclusivo), atrás de âncora ou
+ * alias (`anchor`) ou de texto entre aspas que continua além delas (`open-quote`).
+ */
+export function scanKeyBlock(model: FrontmatterModel, at: number, end: number): 'ok' | 'anchor' | 'open-quote' {
+  const { lines, keyLines } = model
+  return scanBlock(lines.slice(keyLines[at].index, end).map(content), keyLines[at].prefix.length)
+}
+
+/**
  * Troca o valor de `key` no frontmatter de `text` (o arquivo decodificado, com BOM e CRLF se
  * houver), reescrevendo só o bloco dessa chave. `next.value` vem de `validateEditValue`.
  *
@@ -451,7 +460,7 @@ export function editFrontmatterValue(text: string, key: string, next: EditNext):
   const at = keyLines.findIndex((k) => k.key === key)
   const { start, end, blockEnd } = keyBlock(read.model, at)
 
-  const scan = scanBlock(lines.slice(start, end).map(content), keyLines[at].prefix.length)
+  const scan = scanKeyBlock(read.model, at, end)
   if (scan === 'anchor') return refuse('anchor')
   if (scan === 'open-quote') return refuse('unsupported')
 

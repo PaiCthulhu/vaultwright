@@ -88,6 +88,26 @@ describe('resolveBases', () => {
     expect(set.groups.map(g => g.supported)).toEqual([false, false])
   })
 
+  it('alias recursivo não trava: base não suportada, com motivo', () => {
+    const texts = [
+      'filters: &a\n  and:\n    - *a\n',
+      'filters: file.inFolder("Games")\nviews: &v\n  - filters: *v\n',
+      'x: &x [*x]\nfilters: file.inFolder("Games")\nformulas:\n  f: *x\n',
+      'filters: file.inFolder("Games")\nformulas: &f\n  g: *f\n',
+      // Com ramificação, a caminhada sem visitados dobrava a cada nível.
+      'x: &x [*x, *x, *x]\nfilters: file.inFolder("Games")\nformulas:\n  f: *x\n',
+      'filters: &a\n  and:\n    - *a\n    - *a\n',
+    ]
+    const set = resolveBases(texts.map((text, i) => ({ path: `R${i}.base`, text })), NOTES)
+    for (const g of set.groups) {
+      expect(g).toMatchObject({ supported: false, notes: [] })
+      expect(g.reason).toMatch(/alias recursivo/)
+    }
+    // Sem alias recursivo, alias comum continua valendo.
+    const ok = resolveBases([{ path: 'A.base', text: 'p: &p Games\nfilters: file.inFolder("Games")\nviews:\n  - name: *p\n' }], NOTES)
+    expect(ok.groups[0].supported).toBe(true)
+  }, 5000)
+
   it('filtro fora do subconjunto: não suportada, com o motivo, e as chaves lidas de modo frouxo', () => {
     const set = resolveBases([{ path: 'A.base', text: 'filters: rating > 3\n' }], NOTES)
     expect(set.groups[0]).toMatchObject({ supported: false, notes: [], filterKeys: ['rating'] })

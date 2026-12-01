@@ -1,0 +1,136 @@
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  STALE_AFTER_MS,
+  claimPending,
+  createPending,
+  isStale,
+  pendingFile,
+  readPending,
+  readPendingSync,
+  removePending,
+  writePending,
+  type PendingOperation,
+} from '@/lib/property-pending'
+
+let root: string
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'pending-'))
+  vi.spyOn(process, 'cwd').mockReturnValue(root)
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  fs.rmSync(root, { recursive: true, force: true })
+})
+
+const sample = (over: Partial<PendingOperation> = {}): PendingOperation => ({
+  version: 1,
+  base: 'Notes/My Base.base',
+  op: { kind: 'delete', key: 'x' },
+  plan: { kind: 'delete', key: 'x' },
+  username: 'ana',
+  notes: ['A', 'B'],
+  remaining: ['B'],
+  failures: [{ path: 'A', reason: 'r' }],
+  written: [],
+  configDone: false,
+  owner: 'eu',
+  stamp: Date.now(),
+  startedAt: Date.now(),
+  ...over,
+})
+
+describe('pendência', () => {
+  it('fica em data/<slug>/ e nasce com criação exclusiva', async () => {
+    expect(pendingFile('test-vault')).toBe(path.join(root, 'data', 'test-vault', 'pending-operation.json'))
+    expect(await createPending('test-vault', sample())).toBe(true)
+    expect(await createPending('test-vault', sample({ owner: 'outro' }))).toBe(false)
+    const r = await readPending('test-vault')
+    expect(r.kind === 'ok' && r.pending.owner).toBe('eu')
+  })
+
+  it('a nota em curso e o preparo: opcionais, e conferidos', async () => {
+    const file = pendingFile('v')
+    const writing = [{ path: 'B', value: ['x'] }, { path: 'C', value: null }]
+    await createPending('v', sample({ writing, preparing: true }))
+    const r = await readPending('v')
+    expect(r.kind === 'ok' && r.pending).toMatchObject({ writing, preparing: true })
+    for (const bad of [{ writing: 'B' }, { writing: [{ path: 1, value: 'x' }] }, { writing: [{ path: 'B' }] }, { preparing: 'sim' }, { preparing: false }]) {
+      fs.writeFileSync(file, JSON.stringify({ ...sample(), ...bad }))
+      expect([bad, readPendingSync('v').kind]).toEqual([bad, 'malformed'])
+    }
+  })
+
+  it('regrava, lê de forma síncrona e apaga (ausente não é erro)', async () => {
+    await createPending('v', sample())
+    await writePending('v', sample({ remaining: [] }))
+    const r = readPendingSync('v')
+    expect(r.kind === 'ok' && r.pending.remaining).toEqual([])
+    await removePending('v')
+    await removePending('v')
+    expect(await readPending('v')).toEqual({ kind: 'none' })
+    expect(readPendingSync('v')).toEqual({ kind: 'none' })
+  })
+
+  it('uma pendência fora da forma é malformada', async () => {
+    fs.mkdirSync(path.join(root, 'data', 'v'), { recursive: true })
+    for (const text of ['{', '[]', JSON.stringify({ ...sample(), version: 2 }), JSON.stringify({ ...sample(), notes: [1] })]) {
+      fs.writeFileSync(pendingFile('v'), text)
+      expect(await readPending('v')).toEqual({ kind: 'malformed' })
+      expect(readPendingSync('v')).toEqual({ kind: 'malformed' })
+    }
+  })
+
+  it('na leitura síncrona, só o arquivo ausente é "none"; outro erro é malformada', () => {
+    // Uma pasta no lugar do arquivo dá EISDIR (no Windows, EISDIR ou EPERM).
+    fs.mkdirSync(pendingFile('v'), { recursive: true })
+    expect(readPendingSync('v')).toEqual({ kind: 'malformed' })
+  })
+
+  it('slug inválido lança', () => {
+    expect(() => pendingFile('../x')).toThrow()
+  })
+
+  it('carimbo velho é de operação parada', () => {
+    const now = Date.now()
+    expect(isStale(sample({ stamp: now - STALE_AFTER_MS - 1 }), now)).toBe(true)
+    expect(isStale(sample({ stamp: now - 1000 }), now)).toBe(false)
+  })
+
+  it('carimbo no futuro além da tolerância também é de operação parada', () => {
+    const now = Date.now()
+    expect(isStale(sample({ stamp: now + STALE_AFTER_MS + 1 }), now)).toBe(true)
+    expect(isStale(sample({ stamp: now + 365 * 864e5 }), now)).toBe(true)
+    expect(isStale(sample({ stamp: now + 1000 }), now)).toBe(false)
+  })
+
+  it('reivindicação com data no futuro é tomada', async () => {
+    const file = path.join(root, 'data', 'v', 'pending-operation.claim')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({ owner: 'b', at: Date.now() + 365 * 864e5 }))
+    const taken = await claimPending('v', 'c')
+    expect(taken).not.toBeNull()
+    await taken!()
+  })
+
+  it('reivindicação é exclusiva; uma velha é tomada', async () => {
+    const release = await claimPending('v', 'a')
+    expect(release).not.toBeNull()
+    expect(await claimPending('v', 'b')).toBeNull()
+    await release!()
+    const again = await claimPending('v', 'b')
+    expect(again).not.toBeNull()
+    // Velha: o processo que a fez morreu no meio.
+    const file = path.join(root, 'data', 'v', 'pending-operation.claim')
+    fs.writeFileSync(file, JSON.stringify({ owner: 'b', at: Date.now() - STALE_AFTER_MS - 1 }))
+    const taken = await claimPending('v', 'c')
+    expect(taken).not.toBeNull()
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).owner).toBe('c')
+    await taken!()
+    expect(fs.existsSync(file)).toBe(false)
+  })
+})

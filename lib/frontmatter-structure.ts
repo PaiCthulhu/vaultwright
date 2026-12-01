@@ -1,4 +1,5 @@
-// Mudança de estrutura no frontmatter de uma nota: criar uma chave que ela não tem. Como na
+// Mudança de estrutura no frontmatter de uma nota: criar uma chave que ela não tem, renomear,
+// remover e duplicar uma que ela tem. Como na
 // edição de valor (`frontmatter-edit.ts`), só entram as linhas novas: o resto do arquivo (as
 // outras chaves, comentários YAML, ordem, aspas, CRLF, BOM e corpo) fica byte a byte, e o que
 // o modelo de linhas não garante é recusado. Puro: não toca em disco.
@@ -14,12 +15,13 @@ import {
   readFrontmatterModel,
   sameList,
   sameYamlValue,
+  scanKeyBlock,
   yamlString,
   type EditNext,
   type EditRefusal,
   type EditResult,
 } from '@/lib/frontmatter-edit'
-import { findKey } from '@/lib/nfc'
+import { findKey, foldKey } from '@/lib/nfc'
 
 // ─── Nome da chave ────────────────────────────────────────────────────────────
 
@@ -157,6 +159,124 @@ export function insertFrontmatterKey(text: string, key: string, next: EditNext, 
     order.splice(position, 0, key)
     const out = bom + lines.slice(0, index).join('') + chunk + lines.slice(index).join('')
     if (verifyInsert(text, out, data, order, key, next)) return { ok: true, text: out }
+  }
+  return refuse('verify-failed')
+}
+
+// ─── Renomear, remover e duplicar ─────────────────────────────────────────────
+
+// Outra chave da nota (que não `self`) igual a `name` em NFC sem caixa: o nome está ocupado.
+const taken = (keys: readonly string[], name: string, self: string | null): boolean =>
+  keys.some((k) => k !== self && foldKey(k) === foldKey(name))
+
+// A linha da chave com outro nome: `nome:` no lugar do texto até o `:` separador, e o resto da
+// linha como está. Um valor colado no `:` (`"a":b`, que o YAML aceita depois de chave entre
+// aspas) ganha um espaço, senão o nome simples engoliria o valor.
+function renamedLine(line: string, prefix: string, name: string): string {
+  const rest = line.slice(prefix.length)
+  const glue = rest === '' || /^[ \t\r\n]/.test(rest) ? '' : ' '
+  return `${formatKey(name)}:${glue}${rest}`
+}
+
+// A releitura de uma mudança de estrutura: as chaves em `order` (na ordem do arquivo), cada
+// uma com o valor de `values` e o corpo igual.
+function verifyStructure(before: string, after: string, order: string[], values: Map<string, unknown>): boolean {
+  const reread = readFrontmatterData(after)
+  if (!reread.ok) return false
+  if (!sameList(Object.keys(reread.data), jsOrder(order))) return false
+  for (const k of order) if (!sameYamlValue(reread.data[k], values.get(k))) return false
+  return sameContent(before, after)
+}
+
+// O modelo de linhas e o bloco de `key`, recusando bloco com âncora, alias ou texto entre aspas
+// que continua além dele, como a edição de valor.
+function readBlock(text: string, key: string) {
+  const model = readFrontmatterModel(text)
+  if (!model.ok) return { ok: false as const, reason: model.reason }
+  const at = model.model.keyLines.findIndex((k) => k.key === key)
+  const block = keyBlock(model.model, at)
+  const scan = scanKeyBlock(model.model, at, block.end)
+  if (scan !== 'ok') return { ok: false as const, reason: scan === 'anchor' ? ('anchor' as const) : ('unsupported' as const) }
+  return { ok: true as const, model: model.model, at, ...block }
+}
+
+/**
+ * Troca o nome da chave `from` (exato) por `to`, só no texto da linha dela: o valor, os
+ * comentários e a posição ficam. Renomear só a caixa ou a forma Unicode é permitido. Recusa
+ * `missing-key` sem `from`, `duplicate-key` quando outra chave já é `to` em NFC sem caixa, e as
+ * recusas da edição quando o frontmatter não é seguro.
+ */
+export function renameFrontmatterKey(text: string, from: string, to: string): EditResult {
+  const read = readFrontmatterData(text)
+  if (!read.ok) return refuse(read.reason)
+  if (!Object.hasOwn(read.data, from)) return refuse('missing-key')
+  if (from === to) return { ok: true, text }
+  if (taken(Object.keys(read.data), to, from)) return refuse('duplicate-key')
+
+  const model = readFrontmatterModel(text)
+  if (!model.ok) return refuse(model.reason)
+  const { data, bom, lines, keyLines } = model.model
+  const at = keyLines.findIndex((k) => k.key === from)
+  const { index, prefix } = keyLines[at]
+
+  const out = bom + lines.slice(0, index).join('') + renamedLine(lines[index], prefix, to) + lines.slice(index + 1).join('')
+  const order = keyLines.map((k) => (k.key === from ? to : k.key))
+  const values = new Map(keyLines.map((k) => [k.key === from ? to : k.key, data[k.key]]))
+  return verifyStructure(text, out, order, values) ? { ok: true, text: out } : refuse('verify-failed')
+}
+
+/**
+ * Tira a chave `key` (exata) e o valor dela. As brancas e os comentários de coluna 0 do fim do
+ * bloco ficam. Remover a única chave deixa o frontmatter vazio (`---` e `---`). Recusa bloco
+ * com âncora ou alias (`anchor`), como a edição.
+ */
+export function removeFrontmatterKey(text: string, key: string): EditResult {
+  const read = readFrontmatterData(text)
+  if (!read.ok) return refuse(read.reason)
+  if (!Object.hasOwn(read.data, key)) return refuse('missing-key')
+
+  const block = readBlock(text, key)
+  if (!block.ok) return refuse(block.reason)
+  const { model, start, end, blockEnd } = block
+  const { data, bom, lines, keyLines } = model
+  const order = keyLines.map((k) => k.key).filter((k) => k !== key)
+  const values = new Map(order.map((k) => [k, data[k]]))
+  // Primeiro só o conteúdo do bloco, deixando as brancas e os comentários de coluna 0 do fim.
+  // Se essas brancas passariam a ser do valor anterior (um `|+` logo antes), saem só as brancas
+  // que vêm antes do primeiro comentário: o comentário fecha o escalar e fica. Nunca sai comentário.
+  let keepFrom = end
+  while (keepFrom < blockEnd && lines[keepFrom].trim() === '') keepFrom++
+  for (const cut of keepFrom > end ? [end, keepFrom] : [end]) {
+    const out = bom + lines.slice(0, start).join('') + lines.slice(cut).join('')
+    if (verifyStructure(text, out, order, values)) return { ok: true, text: out }
+  }
+  return refuse('verify-failed')
+}
+
+/**
+ * Copia a chave `key` (exata) com o valor dela para `copy`, logo depois do bloco de `key`: as
+ * linhas do bloco como estão, com o nome trocado na primeira. Recusa `duplicate-key` quando
+ * `copy` já é chave da nota em NFC sem caixa, e `anchor` quando o bloco tem âncora ou alias.
+ */
+export function duplicateFrontmatterKey(text: string, key: string, copy: string): EditResult {
+  const read = readFrontmatterData(text)
+  if (!read.ok) return refuse(read.reason)
+  if (!Object.hasOwn(read.data, key)) return refuse('missing-key')
+  if (taken(Object.keys(read.data), copy, null)) return refuse('duplicate-key')
+
+  const block = readBlock(text, key)
+  if (!block.ok) return refuse(block.reason)
+  const { model, at, start, end, blockEnd } = block
+  const { data, bom, lines, keyLines } = model
+  const order = keyLines.map((k) => k.key)
+  order.splice(at + 1, 0, copy)
+  const values = new Map<string, unknown>(keyLines.map((k) => [k.key, data[k.key]]))
+  values.set(copy, data[key])
+  // Logo depois do conteúdo do bloco; se as brancas do fim eram do valor, depois do bloco todo.
+  for (const cut of end < blockEnd ? [end, blockEnd] : [end]) {
+    const chunk = [renamedLine(lines[start], keyLines[at].prefix, copy), ...lines.slice(start + 1, cut)].join('')
+    const out = bom + lines.slice(0, cut).join('') + chunk + lines.slice(cut).join('')
+    if (verifyStructure(text, out, order, values)) return { ok: true, text: out }
   }
   return refuse('verify-failed')
 }

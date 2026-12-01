@@ -1,0 +1,209 @@
+// A pendência de uma operação de estrutura (`lib/property-ops.ts`): um arquivo por vault em
+// `data/<slug>/pending-operation.json`, fora do vault e fora do que o build escreve ou poda. Ele
+// existe do início da operação até a configuração ficar pronta sem falhas, ou até alguém
+// abandonar. Serve a três coisas:
+//   - exclusão entre processos (o servidor e o script): nasce com criação exclusiva, então só
+//     uma operação por vault começa;
+//   - retomada: guarda a operação, o plano decidido no início, a lista congelada de notas e as
+//     que faltam, então Continuar refaz só as que faltam;
+//   - vida: o dono renova o carimbo a cada `STAMP_EVERY_MS`; um carimbo mais velho que
+//     `STALE_AFTER_MS` é de uma operação interrompida (processo morto, máquina desligada).
+// Para assumir uma pendência parada (Continuar, Abandonar), o processo cria antes um
+// `pending-operation.claim`, também com criação exclusiva, para dois processos não assumirem a
+// mesma ao mesmo tempo.
+import fs from 'fs'
+import fsp from 'fs/promises'
+import path from 'path'
+import type { PropertyValue } from '@/builder/types'
+import { codeOf, overLocks, replaceFile, writeNewFile } from '@/lib/vault-write'
+
+export const STAMP_EVERY_MS = 5_000
+export const STALE_AFTER_MS = 30_000
+// Espera antes de reler uma pendência que não se lê: o instante em que o plano B do
+// `writeNewFile` (disco sem hard link) deixa o nome vazio.
+const REREAD_MS = 100
+
+export interface PendingFailure {
+  path: string
+  reason: string
+}
+
+export interface PendingOperation {
+  version: 1
+  /** Caminho do `.base`, com a extensão. */
+  base: string
+  /** A operação como foi pedida (`PropertyOp`); o motor confere a forma ao ler. */
+  op: Record<string, unknown>
+  /** O que o início decidiu e Continuar tem de repetir igual (nome da cópia, tipos, opções). */
+  plan: Record<string, unknown>
+  username: string
+  /** O grupo congelado no início (caminhos sem `.md`). */
+  notes: string[]
+  /** As que ainda não foram tratadas, ou que falharam. */
+  remaining: string[]
+  failures: PendingFailure[]
+  /** As notas gravadas até aqui (para pôr na frente do build). */
+  written: string[]
+  /** A configuração (`.base`, `types.json`, `.vaultwright`) já foi gravada. */
+  configDone: boolean
+  /**
+   * Trocar o formato: a nota em curso, registrada antes de ser escrita, com o valor que ela passa
+   * a ter no tipo de destino. Depois de uma queda, a nota que tem esse valor já foi convertida.
+   */
+  writing?: { path: string; value: PropertyValue }[]
+  /** O início ainda confere as notas: nada foi gravado no vault, e o plano está vazio. */
+  preparing?: true
+  /** Instância de processo dona da operação. */
+  owner: string
+  /** Último carimbo de vida, em ms desde a época. */
+  stamp: number
+  startedAt: number
+}
+
+export type PendingRead = { kind: 'none' } | { kind: 'ok'; pending: PendingOperation } | { kind: 'malformed' }
+
+const SLUG_RE = /^[a-zA-Z0-9_-]+$/
+
+function slugDir(slug: string): string {
+  if (!SLUG_RE.test(slug)) throw new Error('Slug inválido')
+  return path.join(process.cwd(), 'data', slug)
+}
+
+export const pendingFile = (slug: string): string => path.join(slugDir(slug), 'pending-operation.json')
+const claimFile = (slug: string): string => path.join(slugDir(slug), 'pending-operation.claim')
+
+const isStringList = (x: unknown): x is string[] => Array.isArray(x) && x.every(s => typeof s === 'string')
+const isRecord = (x: unknown): x is Record<string, unknown> =>
+  typeof x === 'object' && x !== null && !Array.isArray(x)
+
+function parsePending(text: string): PendingOperation | null {
+  let x: unknown
+  try {
+    x = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!isRecord(x) || x.version !== 1) return null
+  const ok =
+    typeof x.base === 'string' &&
+    isRecord(x.op) &&
+    isRecord(x.plan) &&
+    typeof x.username === 'string' &&
+    isStringList(x.notes) &&
+    isStringList(x.remaining) &&
+    Array.isArray(x.failures) &&
+    x.failures.every(f => isRecord(f) && typeof f.path === 'string' && typeof f.reason === 'string') &&
+    isStringList(x.written) &&
+    typeof x.configDone === 'boolean' &&
+    (x.writing === undefined ||
+      (Array.isArray(x.writing) && x.writing.every(w => isRecord(w) && typeof w.path === 'string' && isPropertyValue(w.value)))) &&
+    (x.preparing === undefined || x.preparing === true) &&
+    typeof x.owner === 'string' &&
+    typeof x.stamp === 'number' &&
+    Number.isFinite(x.stamp) &&
+    typeof x.startedAt === 'number'
+  return ok ? (x as unknown as PendingOperation) : null
+}
+
+const isPropertyValue = (x: unknown): boolean =>
+  x === null || typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean' || isStringList(x)
+
+const serializePending = (p: PendingOperation): string => `${JSON.stringify(p, null, 2)}\n`
+
+/** Cria a pendência; `false` = já existe uma (de outra operação, deste ou de outro processo). */
+export async function createPending(slug: string, p: PendingOperation): Promise<boolean> {
+  await fsp.mkdir(slugDir(slug), { recursive: true })
+  return writeNewFile(pendingFile(slug), serializePending(p))
+}
+
+/** Regrava a pendência inteira (troca atômica). */
+export async function writePending(slug: string, p: PendingOperation): Promise<void> {
+  await replaceFile(pendingFile(slug), serializePending(p))
+}
+
+/** Apaga a pendência; ausente não é erro. */
+export async function removePending(slug: string): Promise<void> {
+  try {
+    await overLocks(() => fsp.unlink(pendingFile(slug)))
+  } catch (e) {
+    if (codeOf(e) !== 'ENOENT') throw e
+  }
+}
+
+async function readOnce(slug: string): Promise<PendingRead> {
+  let text: string
+  try {
+    text = await overLocks(() => fsp.readFile(pendingFile(slug), 'utf8'))
+  } catch (e) {
+    if (codeOf(e) === 'ENOENT') return { kind: 'none' }
+    throw e
+  }
+  const pending = parsePending(text)
+  return pending ? { kind: 'ok', pending } : { kind: 'malformed' }
+}
+
+/** Lê a pendência. Uma que não se lê é relida uma vez depois de um instante. */
+export async function readPending(slug: string): Promise<PendingRead> {
+  const first = await readOnce(slug)
+  if (first.kind !== 'malformed') return first
+  await new Promise(resolve => setTimeout(resolve, REREAD_MS))
+  return readOnce(slug)
+}
+
+/**
+ * Leitura síncrona, para o estado (`getOperation`). Só o arquivo ausente conta como ausente; outro
+ * erro de leitura (Windows segurando o arquivo, uma permissão) conta como pendência que não se lê.
+ */
+export function readPendingSync(slug: string): PendingRead {
+  let text: string
+  try {
+    text = fs.readFileSync(pendingFile(slug), 'utf8')
+  } catch (e) {
+    return codeOf(e) === 'ENOENT' ? { kind: 'none' } : { kind: 'malformed' }
+  }
+  const pending = parsePending(text)
+  return pending ? { kind: 'ok', pending } : { kind: 'malformed' }
+}
+
+// Velho: mais de `STALE_AFTER_MS` no passado, ou no futuro além da mesma tolerância. Um carimbo
+// do futuro não vem de um dono vivo (o relógio voltou, ou alguém escreveu o arquivo à mão), e
+// sem isso a operação ficaria "em andamento" até a data chegar.
+const isOld = (stamp: number, now: number): boolean => Math.abs(now - stamp) > STALE_AFTER_MS
+
+/** O carimbo é de uma operação parada? */
+export const isStale = (p: PendingOperation, now = Date.now()): boolean => isOld(p.stamp, now)
+
+/**
+ * Reivindica a pendência para assumi-la (Continuar, Abandonar). Devolve a função que solta a
+ * reivindicação, ou `null` quando outro processo a segura. Uma reivindicação mais velha que
+ * `STALE_AFTER_MS` (ou do futuro além dela) é de um processo que morreu no meio: sai, e a
+ * tentativa se repete uma vez.
+ */
+export async function claimPending(slug: string, owner: string): Promise<(() => Promise<void>) | null> {
+  const file = claimFile(slug)
+  await fsp.mkdir(slugDir(slug), { recursive: true })
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (await writeNewFile(file, JSON.stringify({ owner, at: Date.now() }))) {
+      return async () => {
+        await overLocks(() => fsp.unlink(file)).catch(() => undefined)
+      }
+    }
+    let at = Number.NaN
+    try {
+      const x: unknown = JSON.parse(await fsp.readFile(file, 'utf8'))
+      if (isRecord(x) && typeof x.at === 'number') at = x.at
+    } catch {
+      // Ilegível: vale a data do arquivo.
+    }
+    if (!Number.isFinite(at)) {
+      try {
+        at = (await fsp.stat(file)).mtimeMs
+      } catch {
+        continue
+      }
+    }
+    if (!isOld(at, Date.now())) return null
+    await overLocks(() => fsp.unlink(file)).catch(() => undefined)
+  }
+  return null
+}

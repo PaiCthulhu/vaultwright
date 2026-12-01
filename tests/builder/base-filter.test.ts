@@ -323,3 +323,12 @@ describe('looseKeys', () => {
     expect(keys).toHaveLength(50_000)
   })
 })
+
+describe('looseKeys com objeto repetido ou circular', () => {
+  it('visita cada objeto uma vez: termina e lê as chaves', () => {
+    const list: unknown[] = ['note.alpha']
+    list.push(list, list, list)
+    const shared = { f: 'beta + 1' }
+    expect(looseKeys([list, shared, shared, { g: list }])).toEqual(['alpha', 'beta'])
+  }, 5000)
+})

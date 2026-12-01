@@ -49,6 +49,34 @@ type ReadBase =
   | { ok: true; data: Record<string, unknown> }
   | { ok: false; reason: string }
 
+// Um alias que cita o próprio nó (`a: &a [*a]`) vira um objeto circular no `toJS`, e quem
+// caminha pelo resultado (o filtro, as chaves frouxas, a comparação) não terminaria. Busca em
+// profundidade iterativa, com cada objeto visitado uma vez: linear, e sem pilha de chamadas.
+function hasCycle(root: unknown): boolean {
+  const done = new Set<object>()
+  const onPath = new Set<object>()
+  const stack: { node: object; children: unknown[]; i: number }[] = []
+  const enter = (x: unknown): boolean => {
+    if (x === null || typeof x !== 'object' || done.has(x)) return false
+    if (onPath.has(x)) return true
+    onPath.add(x)
+    stack.push({ node: x, children: Array.isArray(x) ? x : Object.values(x), i: 0 })
+    return false
+  }
+  if (enter(root)) return true
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1]
+    if (top.i < top.children.length) {
+      if (enter(top.children[top.i++])) return true
+    } else {
+      stack.pop()
+      onPath.delete(top.node)
+      done.add(top.node)
+    }
+  }
+  return false
+}
+
 // Lê o YAML do `.base`. Nunca lança: um arquivo ilegível vira uma base não suportada.
 // `text` null: o arquivo não pôde ser lido do disco.
 function readBase(text: string | null): ReadBase {
@@ -62,6 +90,7 @@ function readBase(text: string | null): ReadBase {
     }
     const data: unknown = doc.toJS()
     if (data === null || data === undefined) return { ok: true, data: {} }
+    if (hasCycle(data)) return { ok: false, reason: 'YAML com alias recursivo' }
     if (!isMap(data)) return { ok: false, reason: 'o .base não é um mapa YAML' }
     return { ok: true, data }
   } catch {
