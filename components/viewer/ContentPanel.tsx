@@ -47,6 +47,11 @@ interface ContentPanelProps {
   editProperties?: boolean
   // O `.base` da nota (`PageMeta.base`), para as sugestões dos editores de seleção.
   propertyBase?: string
+  // As bases de uma nota que entra em duas ou mais (`PageMeta.baseConflict`): quem edita vê um aviso.
+  propertyBaseConflict?: string[]
+  // O vault deixa o app mudar as propriedades das bases (`manageProperties`), e quem vê edita:
+  // as linhas `missing` se preenchem. Fora do `PageMeta`, como `editProperties`.
+  manageProperties?: boolean
 }
 
 const BG_URL_RE = /url\(['"]?([^'")]+)['"]?\)/
@@ -63,7 +68,7 @@ const externalPreviewCache = new Map<string, Promise<ExternalPreviewData>>()
 const PREVIEW_DELAY = 350
 const CARD_WIDTH = 320
 
-export function ContentPanel({ segments: incoming, css, articleClass, slug, pagePath, notice, noticePlacement = 'overlay', tabs, comments, properties, editProperties, propertyBase }: ContentPanelProps) {
+export function ContentPanel({ segments: incoming, css, articleClass, slug, pagePath, notice, noticePlacement = 'overlay', tabs, comments, properties, editProperties, propertyBase, propertyBaseConflict, manageProperties }: ContentPanelProps) {
   // Um router.refresh() entrega um `segments` novo mesmo quando o HTML não mudou (só os
   // comentários mudaram, por exemplo). Com o conteúdo igual na mesma página, fica o
   // array antigo: os elementos memoizados continuam os mesmos, o React não reaplica o
@@ -953,7 +958,10 @@ export function ContentPanel({ segments: incoming, css, articleClass, slug, page
                 <PropertiesBlock
                   properties={properties}
                   showLocks={editProperties === true}
-                  edit={editProperties ? { slug, pagePath, base: propertyBase } : undefined}
+                  edit={editProperties
+                    ? { slug, pagePath, base: propertyBase, ...(manageProperties ? { manage: true } : {}) }
+                    : undefined}
+                  baseConflict={propertyBaseConflict}
                 />
               </div>
             )

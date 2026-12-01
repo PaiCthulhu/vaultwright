@@ -59,6 +59,12 @@ export interface PageProperty {
   format?: 'multi-select' | 'url' | 'email' | 'phone'
   /** Cor personalizada por opção (`custom` das opções da base), em linha select ou de lista. */
   custom?: Record<string, { hex: string; opacity: number }>
+  /** Visibilidade que a base declara: `hide` sempre escondida, `hide-empty` escondida quando vazia. */
+  visibility?: 'hide-empty' | 'hide'
+  /** A base protege a chave (vale para as operações de estrutura). */
+  protected?: true
+  /** Chave gerida pela base que a nota não tem: a linha vem vazia, e preencher grava a chave. */
+  missing?: true
 }
 
 /** Nota que uma lista de relação pode citar: o link que o editor grava e o nome que mostra. */

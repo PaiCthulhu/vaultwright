@@ -4,6 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import { useI18n } from '@/components/i18n/I18nProvider'
 import type { PageProperty, PropertyType, PropertyValue } from '@/builder/types'
 import { ConfirmReplace, ListEditor, ScalarEditor, SelectEditor } from '@/components/viewer/PropertyEditors'
+import { PropertyIcon } from '@/components/viewer/PropertyIcon'
 import { patchProperty } from '@/lib/property-client'
 import {
   MAX_PROPERTY_TEXT, initialChecked, initialItems, initialText, isEditable, isListType, listDraftValue,
@@ -65,12 +66,18 @@ function LockIcon({ reason }: { reason: string }) {
 const isEmpty = (p: PageProperty) =>
   p.value === null || (Array.isArray(p.value) && p.value.length === 0) || p.html === ''
 
+// Escondida pela base: `hide` sempre, `hide-empty` quando vazia. Vale para todos os leitores.
+const isHidden = (p: PageProperty) => p.visibility === 'hide' || (p.visibility === 'hide-empty' && isEmpty(p))
+
 export interface PropertiesEditContext {
   slug: string
   // Caminho da nota, sem `.md`.
   pagePath: string
   // O `.base` da nota (`PageMeta.base`): as sugestões dos editores de seleção vêm dele.
   base?: string
+  // O vault deixa o app mudar as propriedades das bases (`manageProperties`): só então uma
+  // linha `missing` (chave da base que a nota não tem) se preenche. Vem de fora do `PageMeta`.
+  manage?: boolean
 }
 
 // O que está aberto. Um por vez: abrir outro troca este, e uma confirmação pendente some
@@ -108,12 +115,18 @@ const FOCUS_CONTROL = '.vault-prop-editable, input.vault-prop-checkbox'
 // Fechado por padrão, sem estado React para `open`: o React não toca no atributo, então
 // um <details> aberto continua aberto quando a página recebe propriedades novas.
 // `showLocks`: o cadeado só interessa a quem pode editar; o leitor não o vê.
-export function PropertiesBlock({ properties, showLocks = true, edit }: {
+// `baseConflict`: as bases de uma nota que entra em duas ou mais (`PageMeta.baseConflict`); quem
+// edita vê um aviso, já que nenhuma configuração de base vale para ela.
+export function PropertiesBlock({ properties, showLocks = true, edit, baseConflict }: {
   properties: PageProperty[]
   showLocks?: boolean
   edit?: PropertiesEditContext
+  baseConflict?: string[]
 }) {
   const { t } = useI18n()
+  // As linhas escondidas pela base estão à mostra. Só na tela: um refresh da mesma página
+  // mantém o bloco montado, e o estado fica.
+  const [showHidden, setShowHidden] = useState(false)
 
   const [local, setLocal] = useState<LocalProperties>(NO_LOCAL_PROPERTIES)
   const [active, setActive] = useState<Active | null>(null)
@@ -134,6 +147,9 @@ export function PropertiesBlock({ properties, showLocks = true, edit }: {
   }, [properties])
 
   const rows = useMemo(() => mergeProperties(properties, local), [properties, local])
+  // As escondidas pela base vão para o fim, atrás do "Mais N propriedades".
+  const visibleRows = rows.filter(p => !isHidden(p))
+  const hiddenRows = rows.filter(isHidden)
 
   // A linha cujo editor ou confirmação fechou com o foco dentro (Enter, Esc, um botão pelo
   // teclado). O input ou o botão some da tela, e o foco cairia no body. Quando fechou pelo
@@ -148,7 +164,13 @@ export function PropertiesBlock({ properties, showLocks = true, edit }: {
     if (!row) return
     focusRow.current = null
     const now = document.activeElement
-    if (!row.isConnected || (now && now !== document.body && !row.contains(now))) return
+    if (now && now !== document.body && !row.contains(now)) return
+    if (!row.isConnected) {
+      // A linha foi para trás do "Mais N" (uma `hide-empty` que ficou vazia): o foco vai para
+      // o botão, que é onde ela está agora.
+      bodyRef.current?.querySelector<HTMLElement>('.vault-prop-more')?.focus()
+      return
+    }
     const target = row.querySelector<HTMLElement>(FOCUS_CONFIRM) ?? row.querySelector<HTMLElement>(FOCUS_CONTROL)
     target?.focus()
   })
@@ -276,9 +298,11 @@ export function PropertiesBlock({ properties, showLocks = true, edit }: {
     if (res.ok) {
       const saved = res.property
       setLocal(l => withLocal(l, key, keep({ row: saved, stale: entry.stale, saving: false })))
-    } else if (res.status === 409 && res.property) {
+    } else if (res.status === 409 && res.property && res.property.key === key) {
       // O valor mudou em outro lugar: a linha mostra o que está no disco, e o próximo editor
-      // parte dele (e o manda como `expected`).
+      // parte dele (e o manda como `expected`). Uma linha de outra chave (a ausente que alguém
+      // criou em outra grafia) não entra no lugar desta: a linha volta ao que era, com o aviso,
+      // e o refresh traz a da outra grafia.
       const current = res.property
       setLocal(l => withLocal(l, key, keep({ row: current, stale: entry.stale, saving: false })))
       setNotice({ key, errorKey: res.errorKey })
@@ -291,6 +315,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit }: {
   function renderRow(p: PageProperty) {
     const keyCell = (
       <span className="vault-prop-key">
+        <PropertyIcon row={p} />
         {p.key}
         {showLocks && p.locked ? <LockIcon reason={p.locked} /> : null}
       </span>
@@ -299,13 +324,14 @@ export function PropertiesBlock({ properties, showLocks = true, edit }: {
       ? <span className="vault-prop-error" role="alert">{t(notice.errorKey)}</span>
       : null
 
-    const editable = edit !== undefined && isEditable(p)
+    // A linha `missing` só se preenche com `manageProperties` ligado; sem ele, a API recusa.
+    const editable = edit !== undefined && isEditable(p) && (!p.missing || edit.manage === true)
     if (!editable) {
       const value = isEmpty(p)
         ? <span className="vault-prop-val vault-prop-empty">{t('properties.empty')}</span>
         : <PropValue html={p.html} className="vault-prop-val" />
       return (
-        <div key={p.key} className="vault-prop">
+        <div key={'p:' + p.key} className="vault-prop">
           {keyCell}
           {message ? <div className="vault-prop-val-wrap">{value}{message}</div> : value}
         </div>
@@ -400,7 +426,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit }: {
 
     return (
       <div
-        key={p.key}
+        key={'p:' + p.key}
         className={'vault-prop' + (mine ? ' is-editing' : '') + (saving ? ' is-saving' : '')}
         aria-busy={saving ? 'true' : undefined}
       >
@@ -431,7 +457,28 @@ export function PropertiesBlock({ properties, showLocks = true, edit }: {
         <span>{t('properties.title')}</span>
       </summary>
       <div ref={bodyRef} className="vault-properties-body">
-        {rows.map(renderRow)}
+        {edit && baseConflict && baseConflict.length > 0 ? (
+          <p className="vault-prop-conflict">{t('properties.baseConflict', { bases: baseConflict.join(', ') })}</p>
+        ) : null}
+        {/* Um array só, com chaves que não colidem (`p:` nas linhas): uma linha que passa de
+            escondida a visível (ganhou valor) é movida, não remontada, e o foco volta a ela. */}
+        {[
+          ...visibleRows.map(renderRow),
+          hiddenRows.length > 0 ? (
+            <button
+              key="more" type="button" className="vault-prop-more" aria-expanded={showHidden}
+              onClick={() => setShowHidden(open => !open)}
+            >
+              {t(
+                showHidden
+                  ? hiddenRows.length === 1 ? 'properties.hideMoreOne' : 'properties.hideMoreMany'
+                  : hiddenRows.length === 1 ? 'properties.moreOne' : 'properties.moreMany',
+                { n: hiddenRows.length },
+              )}
+            </button>
+          ) : null,
+          ...(showHidden ? hiddenRows.map(renderRow) : []),
+        ]}
       </div>
     </details>
   )

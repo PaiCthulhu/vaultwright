@@ -3,7 +3,7 @@ import path from 'path'
 import { fromHtml } from 'hast-util-from-html'
 import { toHtml } from 'hast-util-to-html'
 import type { VaultConfig } from '@/types'
-import type { PageMeta, PageComment, CommentThread } from './types'
+import type { PageMeta, PageComment, CommentThread, PropertyType } from './types'
 import { scanVault, scanCanvases, scanBases, scanImages, noteTime } from './scanner'
 import { loadVaultIgnore } from './vault-ignore'
 import { extractFrontmatter, extractTags } from './frontmatter'
@@ -12,7 +12,8 @@ import { ImageHandler } from './image-handler'
 import { renderBanner, escapeTitleText } from './plugins/banners'
 import { renderCanvas, canvasTextSources } from './plugins/canvas'
 import { buildPageProperties, collectPropertyValues, PROPERTIES_MARKER, type PropertyRenderContext } from './plugins/properties'
-import { loadPropertyConfig } from './property-types'
+import { isNestedObject, loadPropertyConfig, resolvePropertyType } from './property-types'
+import { findKey } from '@/lib/nfc'
 import { collectPropertyRelations } from './property-relations'
 import { createBodyRenderer, type BodyRendererContext } from './body-renderer'
 import { newSlotNonce } from './dataview-slots'
@@ -217,6 +218,36 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
   for (const orphan of orphanEntries(propertyCtx.config.bases?.keys() ?? [], allBases)) {
     console.warn(`.vaultwright/properties.json: base ${JSON.stringify(orphan)}: nenhum .base do vault casa com a entrada; órfã`)
   }
+  // O tipo de uma chave gerida que a nota não tem, visto no grupo da base: o mais comum entre as
+  // notas que têm a chave com valor (não vazio, não aninhado); no empate, o primeiro visto.
+  const groupFrontmatter = new Map(baseNotes.map(n => [n.path, n.frontmatter]))
+  const groupNotes = new Map(bases.groups.map(g => [g.path, g.notes]))
+  const observed = new Map<string, Map<string, PropertyType | undefined>>()
+  const observedType = (basePath: string) => (key: string): PropertyType | undefined => {
+    let byKey = observed.get(basePath)
+    if (!byKey) observed.set(basePath, (byKey = new Map()))
+    if (byKey.has(key)) return byKey.get(key)
+    const counts = new Map<PropertyType, number>()
+    for (const note of groupNotes.get(basePath) ?? []) {
+      const fm = groupFrontmatter.get(note)
+      const k = fm && findKey(Object.keys(fm), key)
+      if (!fm || k === undefined) continue
+      const raw = fm[k]
+      if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '') || isNestedObject(raw)) continue
+      const type = resolvePropertyType(k, raw, propertyCtx.config)
+      counts.set(type, (counts.get(type) ?? 0) + 1)
+    }
+    let best: PropertyType | undefined
+    let most = 0
+    for (const [type, count] of counts) {
+      if (count > most) {
+        best = type
+        most = count
+      }
+    }
+    byKey.set(key, best)
+    return best
+  }
 
   // ── Passe 2: Renderização completa ──────────────────────────────────────────
   const pages: PageMeta[] = []
@@ -286,9 +317,13 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
 
     // Linhas do bloco Propriedades, na ordem do frontmatter (vazias incluídas). O viewer
     // monta o bloco no marcador, logo depois do título (ou no começo do artigo, com banner).
-    const view = viewOfBase(bases.baseOf.get(stub.path) ?? null)
+    // Numa nota de base, as chaves que a base gere e a nota não tem entram vazias (`missing`), e
+    // as linhas seguem a `order` da base.
+    const basePath = bases.baseOf.get(stub.path) ?? null
+    const view = viewOfBase(basePath)
     const properties = buildPageProperties(stub.frontmatter, { ...propertyCtx, view }, {
       familyNote: noteFamilyFields(stub.frontmatter).noteType !== null,
+      observedType: basePath === null ? undefined : observedType(basePath),
     })
     const hasProperties = properties.length > 0
 

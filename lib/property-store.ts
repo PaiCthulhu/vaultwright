@@ -24,7 +24,11 @@
 //   - `expected` e o "mesmo valor do disco" comparam textos em NFC: um valor que só muda a
 //     forma Unicode não reescreve a nota nem é conflito;
 //   - com `manageProperties` ligado, um valor novo de seleção (única ou múltipla) numa base que
-//     declara `options` para a chave vira opção no fim, sem cor; uma falha aí só avisa no log.
+//     declara `options` para a chave vira opção no fim, sem cor; uma falha aí só avisa no log;
+//   - com `manageProperties` ligado, uma chave que a base da nota gere e que a nota não tem (a
+//     linha `missing`) se preenche gravando a chave no lugar da `order` (`insertFrontmatterKey`,
+//     que cria o frontmatter numa nota sem ele); se outro já criou a chave, em qualquer grafia,
+//     é 409 com a linha atual.
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
@@ -33,7 +37,13 @@ import type { PageMeta, PageProperty } from '@/builder/types'
 import type { LinkResolver } from '@/builder/link-resolver'
 import { ImageHandler } from '@/builder/image-handler'
 import { isInCommentsFolder, noteFamilyFields } from '@/builder/note-family'
-import { isHiddenProperty, toPageProperty, type PropertyRenderContext } from '@/builder/plugins/properties'
+import {
+  isHiddenProperty,
+  missingPageProperty,
+  missingPropertyType,
+  toPageProperty,
+  type PropertyRenderContext,
+} from '@/builder/plugins/properties'
 import {
   LIST_PROPERTY_TYPES,
   parseObsidianTypes,
@@ -43,11 +53,19 @@ import {
 } from '@/builder/property-types'
 import { scanImages } from '@/builder/scanner'
 import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
-import { editFrontmatterValue, readFrontmatterData, validateEditValue, yamlString, type EditRefusal } from '@/lib/frontmatter-edit'
+import {
+  editFrontmatterValue,
+  readFrontmatterData,
+  readFrontmatterModel,
+  validateEditValue,
+  yamlString,
+  type EditRefusal,
+} from '@/lib/frontmatter-edit'
+import { insertFrontmatterKey, insertionAfter } from '@/lib/frontmatter-structure'
 import { safePagePath, scannedVaultFile } from '@/lib/pending-page'
 import { getBases, pageFilePath } from '@/lib/vault'
 import { MALFORMED_REREAD_MS, updateVaultwright } from '@/lib/vaultwright-store'
-import { nfc } from '@/lib/nfc'
+import { findKey, nfc } from '@/lib/nfc'
 import { baseView, type BaseView } from '@/builder/vaultwright'
 import { CONFIG_UNREADABLE, IMAGE_VALUE_ERROR, PropertyError, TYPE_CHANGE_ERROR } from '@/lib/property-messages'
 import { codeOf, markWrote, overLocks, replaceFileIfUnchanged, vaultLinkResolver, withVaultLock } from '@/lib/vault-write'
@@ -207,6 +225,13 @@ async function readBytes(abs: string): Promise<Buffer | null> {
   }
 }
 
+// As chaves do frontmatter na ordem do arquivo e na grafia dele (`[]` sem frontmatter): onde a
+// chave nova entra depende delas.
+function fileKeys(text: string): string[] {
+  const model = readFrontmatterModel(text)
+  return model.ok ? model.model.keyLines.map(line => line.key) : []
+}
+
 // O BOM fica no texto (`ignoreBOM`), para voltar igual na gravação.
 const decodeUtf8 = (b: Buffer): string => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b)
 
@@ -287,15 +312,37 @@ export function editProperty(
         throw new PropertyError(422, 'A nota não está em UTF-8')
       }
 
+      // Uma chave que a base da nota gere e que a nota não tem (a linha `missing` do build) se
+      // preenche gravando a chave, só com `manageProperties` ligado. Uma nota sem frontmatter
+      // ganha o bloco.
+      const managed = vault.manageProperties === true && view.path !== null && view.managedKeys().includes(key)
       const read = readFrontmatterData(text)
-      if (!read.ok) throw new PropertyError(422, REFUSAL_MESSAGES[read.reason])
-      const { data } = read
-      if (!Object.hasOwn(data, key)) throw new PropertyError(422, REFUSAL_MESSAGES['missing-key'])
+      if (!read.ok && !(read.reason === 'no-frontmatter' && managed)) {
+        throw new PropertyError(422, REFUSAL_MESSAGES[read.reason])
+      }
+      const data = read.ok ? read.data : {}
+      // Chave escondida é 422 para todos, antes de qualquer 409 (inclusive o de outra grafia).
       if (isHiddenProperty(key, noteFamilyFields(data).noteType !== null)) {
         throw new PropertyError(422, 'Esta propriedade não se edita')
       }
+      const missing = !Object.hasOwn(data, key)
+      if (missing) {
+        if (!managed) throw new PropertyError(422, REFUSAL_MESSAGES['missing-key'])
+        // Outro já criou a chave em outra grafia: o cliente recebe a linha que existe.
+        const other = findKey(Object.keys(data), key)
+        if (other !== undefined) {
+          throw new PropertyError(409, 'A propriedade mudou desde que foi aberta', {
+            property: toPageProperty(other, data[other], ctx),
+          })
+        }
+      }
 
-      const current = toPageProperty(key, data[key], ctx)
+      // A linha ausente tem o tipo que o build lhe deu (o `types.json`, o nome e o formato vêm
+      // antes, como no build; o tipo visto no grupo vem da linha do build).
+      const builtType = page.properties.find(row => row?.key === key)?.type
+      const current = missing
+        ? missingPageProperty(key, missingPropertyType(key, ctx, builtType), ctx)
+        : toPageProperty(key, data[key], ctx)
       last = current
       if (current.locked) throw new PropertyError(422, 'A propriedade é somente leitura')
 
@@ -335,7 +382,9 @@ export function editProperty(
 
       if (!current.mismatch && sameJson(value, current.value)) return { property: current, notePath, wrote: false }
 
-      const edited = editFrontmatterValue(text, key, { type: current.type, value })
+      const edited = missing
+        ? insertFrontmatterKey(text, key, { type: current.type, value }, insertionAfter(view.order, fileKeys(text), key))
+        : editFrontmatterValue(text, key, { type: current.type, value })
       if (!edited.ok) throw new PropertyError(422, REFUSAL_MESSAGES[edited.reason])
       // Uma edição nunca muda o tipo da propriedade: o tipo que o próximo build daria ao valor
       // gravado tem de ser o da linha. Limpar um número, um checkbox ou uma data inferidos

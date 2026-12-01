@@ -194,6 +194,13 @@ describe('listDraftValue', () => {
 })
 
 describe('provisionalRow', () => {
+  it('leva o que a base diz da chave (visibility, protected), e não leva missing', () => {
+    const base: PageProperty = { ...row('number', null), visibility: 'hide-empty', protected: true, missing: true }
+    expect(provisionalRow(base, 5)).toEqual({
+      key: 'k', type: 'number', value: 5, html: '5', visibility: 'hide-empty', protected: true,
+    })
+  })
+
   it('escapa o texto', () => {
     const r = provisionalRow(row('text', ''), `<b>&"'`)
     expect(r.html).toBe('&lt;b&gt;&amp;&quot;&#39;')

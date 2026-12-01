@@ -1192,6 +1192,125 @@ describe('base da nota (.vaultwright v2)', () => {
   })
 })
 
+describe('chave gerida pela base que a nota não tem (missing)', () => {
+  const BASE = 'Jogos/Jogos.base'
+  const CONFIG = JSON.stringify({
+    version: 2,
+    properties: { ID: { readonly: true } },
+    bases: {
+      [BASE]: {
+        order: ['status', 'prazo', 'nota', 'plataformas'],
+        properties: {
+          status: { format: 'select', options: [{ name: 'todo' }, { name: 'done' }] },
+          prazo: {},
+          nota: {},
+          plataformas: { format: 'multi-select' },
+          cover: {},
+          ID: {},
+        },
+      },
+    },
+  }, null, 2)
+  const A = 'Jogos/A'
+  const B = 'Jogos/B'
+  const A_TEXT = '---\nstatus: todo\nnota: 5\ntitulo: x\n---\nCorpo A.\n'
+  const B_TEXT = 'Corpo B.\n'
+  const fill = (p: string, key: string, value: unknown, expected: unknown = null) => patch({ path: p, key, value, expected })
+
+  beforeEach(async () => {
+    write(BASE, 'filters:\n  and:\n    - file.inFolder("Jogos")\n')
+    write(`${A}.md`, A_TEXT)
+    write(`${B}.md`, B_TEXT)
+    write('.vaultwright/properties.json', CONFIG)
+    setTypes({ rating: 'number', prazo: 'date' })
+    vault.manageProperties = true
+    await build()
+    vi.mocked(console.log).mockClear()
+  })
+
+  it('o build traz as linhas ausentes', () => {
+    expect(builtRow(A, 'prazo')).toMatchObject({ type: 'date', value: null, missing: true })
+    expect(builtRow(B, 'nota')).toMatchObject({ type: 'number', value: null, missing: true })
+    expect(builtRow(A, 'ID')).toMatchObject({ locked: 'readonly', missing: true })
+  })
+
+  it('preencher grava a chave no lugar da order, e a linha devolvida é a do próximo build', async () => {
+    const prazo = await fill(A, 'prazo', '2024-02-03')
+    expect(prazo.status).toBe(200)
+    expect(read(A)).toBe('---\nstatus: todo\nprazo: 2024-02-03\nnota: 5\ntitulo: x\n---\nCorpo A.\n')
+    expect(prazo.json.property.missing).toBeUndefined()
+    expect(runRebuild).toHaveBeenCalledWith('v', { first: [A] })
+    const plataformas = await fill(A, 'plataformas', ['pc'], [])
+    expect(plataformas.status).toBe(200)
+    expect(read(A)).toBe('---\nstatus: todo\nprazo: 2024-02-03\nnota: 5\nplataformas:\n  - "pc"\ntitulo: x\n---\nCorpo A.\n')
+    await build()
+    expect(prazo.json.property).toStrictEqual(builtRow(A, 'prazo'))
+    expect(plataformas.json.property).toStrictEqual(builtRow(A, 'plataformas'))
+  })
+
+  it('nota sem frontmatter ganha o bloco, e o corpo fica igual', async () => {
+    const res = await fill(B, 'nota', 7)
+    expect(res.status).toBe(200)
+    expect(read(B)).toBe('---\nnota: 7\n---\nCorpo B.\n')
+    await build()
+    expect(res.json.property).toStrictEqual(builtRow(B, 'nota'))
+  })
+
+  it('valor vazio numa linha ausente não grava nada', async () => {
+    const before = snapshot()
+    const res = await fill(A, 'prazo', null)
+    expect(res.status).toBe(200)
+    expect(res.json.property).toMatchObject({ key: 'prazo', missing: true })
+    expect(snapshot()).toEqual(before)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('valor fora do tipo da linha ausente é 400, sem gravar', async () => {
+    const before = snapshot()
+    expect((await fill(B, 'nota', 'sete')).status).toBe(400)
+    expect(snapshot()).toEqual(before)
+  })
+
+  it.each([
+    ['com a mesma grafia', 'prazo'],
+    ['em outra caixa', 'Prazo'],
+  ])('outro já criou a chave (%s): 409 com a linha atual, sem gravar', async (_, written) => {
+    write(`${A}.md`, `---\nstatus: todo\n${written}: 2024-01-01\nnota: 5\n---\nCorpo A.\n`)
+    const before = snapshot()
+    const res = await fill(A, 'prazo', '2024-02-03')
+    expect(res.status).toBe(409)
+    expect(res.json.property).toMatchObject({ key: written, value: '2024-01-01' })
+    expect(snapshot()).toEqual(before)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('chave escondida que a nota tem em outra caixa: o 422 vem antes do 409', async () => {
+    write(`${A}.md`, '---\nstatus: todo\nCover: "algo"\n---\nCorpo A.\n')
+    const before = snapshot()
+    const res = await fill(A, 'cover', 'x')
+    expect(res.status).toBe(422)
+    expect(res.json.error).toBe('Esta propriedade não se edita')
+    expect(res.json.property).toBeUndefined()
+    expect(snapshot()).toEqual(before)
+  })
+
+  it.each([
+    ['manageProperties desligado', A, 'prazo', '2024-02-03', 'A propriedade não existe na nota', false],
+    ['manageProperties desligado, sem frontmatter', B, 'status', 'todo', 'A nota não tem frontmatter', false],
+    ['chave que a base não gere', A, 'outra', 'x', 'A propriedade não existe na nota', true],
+    ['chave escondida', A, 'cover', 'x', 'Esta propriedade não se edita', true],
+    ['chave somente leitura', A, 'ID', 'x', 'A propriedade é somente leitura', true],
+  ])('%s: 422, sem gravar', async (_, p, key, value, error, manage) => {
+    vault.manageProperties = manage
+    const before = snapshot()
+    const res = await fill(p, key, value)
+    expect(res.status).toBe(422)
+    expect(res.json.error).toBe(error)
+    expect(snapshot()).toEqual(before)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+})
+
 describe('comparação em NFC', () => {
   const nfc = 'Ação'
   const nfd = 'Ac\u0327a\u0303o'

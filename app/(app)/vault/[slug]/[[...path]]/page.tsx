@@ -114,6 +114,7 @@ export default async function VaultPage({ params }: Props) {
       pageVersion={version}
       displayNames={displayNames}
       canEditProperties={canEdit}
+      canManageProperties={canEdit && vault.manageProperties === true}
     />
   )
 }

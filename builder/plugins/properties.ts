@@ -8,8 +8,10 @@
 
 import { escapeHtml as esc } from '../link-resolver'
 import {
+  inferPropertyType,
   inferValueType,
   isNestedObject,
+  lookupPropertyType,
   EMPTY_PROPERTY_CONFIG,
   isReadonlyProperty,
   LIST_PROPERTY_TYPES,
@@ -223,14 +225,26 @@ function citesImage(type: PropertyType, value: PropertyValue): boolean {
  * base (`ctx.view`) decide o formato, as opções e as cores; sem ela, a configuração geral.
  */
 export function toPageProperty(key: string, raw: unknown, ctx: PropertyRenderContext): PageProperty {
+  return propertyRow(key, raw, resolvePropertyType(key, raw, ctx.config), ctx)
+}
+
+// A visibilidade e a proteção que a base declara para a chave, por último na linha.
+function withBaseFields(row: PageProperty, view: BaseView): PageProperty {
+  const visibility = view.visibility(row.key)
+  if (visibility !== 'always') row.visibility = visibility
+  if (view.isProtected(row.key)) row.protected = true
+  return row
+}
+
+function propertyRow(key: string, raw: unknown, type: PropertyType, ctx: PropertyRenderContext): PageProperty {
   const view = viewOf(ctx)
-  const type = resolvePropertyType(key, raw, ctx.config)
   const readonly = isReadonlyProperty(ctx.config, key)
 
   if (isNestedObject(raw)) {
     // Objeto aninhado não cabe em tipo nenhum: vai a cópia JSON-safe, mostrada como JSON.
     const value = toJsonSafe(raw)
-    return { key, type, value, html: esc(JSON.stringify(value)), locked: readonly ? 'readonly' : 'object' }
+    const row: PageProperty = { key, type, value, html: esc(JSON.stringify(value)), locked: readonly ? 'readonly' : 'object' }
+    return withBaseFields(row, view)
   }
 
   const { value, mismatch } = normalizePropertyValue(type, raw)
@@ -275,21 +289,74 @@ export function toPageProperty(key: string, raw: unknown, ctx: PropertyRenderCon
   if (relation) row.relation = true
   if (rowFormat) row.format = rowFormat
   if (custom) row.custom = custom
+  return withBaseFields(row, view)
+}
+
+/**
+ * O tipo da linha de uma chave gerida que a nota não tem: o do `types.json`; senão o da regra do
+ * nome (`tags`, `aliases`); senão o do formato que a base declara; senão `observed` (o tipo mais
+ * comum entre as notas do grupo que têm a chave); senão `text`.
+ */
+export function missingPropertyType(key: string, ctx: PropertyRenderContext, observed?: PropertyType): PropertyType {
+  const declared = lookupPropertyType(ctx.config, key)
+  if (declared) return declared
+  const byName = inferPropertyType(key, null)
+  if (byName !== 'text') return byName
+  const format = viewOf(ctx).declared(key)?.format
+  if (format) return FORMAT_DISK_TYPE[format]
+  return observed ?? 'text'
+}
+
+/**
+ * A linha de uma chave gerida pela base que a nota não tem: o valor vazio do tipo (`[]` em lista,
+ * senão null), com `missing: true`. Preencher grava a chave na nota.
+ */
+export function missingPageProperty(key: string, type: PropertyType, ctx: PropertyRenderContext): PageProperty {
+  const row = propertyRow(key, LIST_PROPERTY_TYPES.has(type) ? [] : null, type, ctx)
+  row.missing = true
   return row
 }
 
-/** As linhas do bloco Propriedades, na ordem do frontmatter, vazias incluídas. */
+// As linhas na ordem da `order` da base (cada item casa com a chave da linha pelo `findKey`); as
+// de fora dela depois, na ordem em que vieram. Sem `order`, a ordem não muda.
+function orderRows(rows: PageProperty[], order: readonly string[]): PageProperty[] {
+  if (order.length === 0) return rows
+  const rest = [...rows]
+  const first: PageProperty[] = []
+  for (const name of order) {
+    const key = findKey(rest.map(r => r.key), name)
+    if (key === undefined) continue
+    const at = rest.findIndex(r => r.key === key)
+    first.push(...rest.splice(at, 1))
+  }
+  return [...first, ...rest]
+}
+
+/**
+ * As linhas do bloco Propriedades, na ordem do frontmatter, vazias incluídas. Numa nota de base
+ * (`ctx.view` com `path`), as chaves que a base gere e a nota não tem entram como linhas ausentes
+ * (`missingPageProperty`), e as linhas seguem a `order` da base; `observedType` dá o tipo de uma
+ * chave ausente visto nas notas do grupo. Nota sem base: exatamente as linhas de antes.
+ */
 export function buildPageProperties(
   frontmatter: Record<string, unknown>,
   ctx: PropertyRenderContext,
-  opts: { familyNote: boolean },
+  opts: { familyNote: boolean; observedType?: (key: string) => PropertyType | undefined },
 ): PageProperty[] {
   const rows: PageProperty[] = []
   for (const [key, raw] of Object.entries(frontmatter)) {
     if (isHiddenProperty(key, opts.familyNote)) continue
     rows.push(toPageProperty(key, raw, ctx))
   }
-  return rows
+  const view = viewOf(ctx)
+  if (view.path === null) return rows
+  const seen = Object.keys(frontmatter)
+  for (const key of view.managedKeys()) {
+    if (isHiddenProperty(key, opts.familyNote) || findKey(seen, key) !== undefined) continue
+    seen.push(key)
+    rows.push(missingPageProperty(key, missingPropertyType(key, ctx, opts.observedType?.(key)), ctx))
+  }
+  return orderRows(rows, view.order)
 }
 
 // Ordem pt-BR; o desempate por unidade de código deixa a ordem total e estável

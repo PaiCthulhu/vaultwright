@@ -328,3 +328,103 @@ describe('chaves dos índices em NFC', () => {
     expect(Object.keys(values)).toEqual([nfd])
   })
 })
+
+describe('visibilidade, ordem e chave ausente', () => {
+  const V2 = {
+    version: 2,
+    properties: {},
+    bases: {
+      'Notes/Jogos.base': {
+        order: ['status', 'nota', 'prazo'],
+        properties: {
+          status: { format: 'select', options: [{ name: 'todo' }, { name: 'done' }], visibility: 'always' },
+          nota: { visibility: 'hide-empty', protected: true },
+          prazo: { visibility: 'hide' },
+          plataformas: { format: 'multi-select' },
+          tags: {},
+          cover: {},
+        },
+      },
+    },
+  }
+
+  function writeVault() {
+    write('.obsidian/types.json', JSON.stringify({ types: { prazo: 'date' } }))
+    write('Notes/Jogos.base', 'filters: file.inFolder("Jogos")\n')
+    write('Jogos/A.md', '---\nnota: 5\nstatus: done\nextra: x\n---\na\n')
+    write('Jogos/B.md', 'sem frontmatter\n')
+    write('Jogos/C.md', '---\nrating: 3\nStatus: todo\n---\nc\n')
+    write('Loose/D.md', '---\nstatus: done\nnota: 2\n---\nd\n')
+  }
+
+  const keys = (rows: { key: string }[]) => rows.map(r => r.key)
+
+  it('linhas na ordem da order, as de fora depois na ordem do arquivo, as ausentes no fim', async () => {
+    writeVault()
+    write('.vaultwright/properties.json', JSON.stringify(V2))
+    const out = await build()
+    expect(keys(readPage(out, 'Jogos/A').properties)).toEqual(['status', 'nota', 'prazo', 'extra', 'plataformas', 'tags'])
+    expect(keys(readPage(out, 'Jogos/C').properties)).toEqual(['Status', 'nota', 'prazo', 'rating', 'plataformas', 'tags'])
+  })
+
+  it('chave gerida ausente entra com missing e o valor vazio do tipo', async () => {
+    writeVault()
+    write('.vaultwright/properties.json', JSON.stringify(V2))
+    const out = await build()
+    const rows = readPage(out, 'Jogos/A').properties
+    const row = (k: string) => rows.find((r: { key: string }) => r.key === k)
+    expect(row('prazo')).toEqual({ key: 'prazo', type: 'date', value: null, html: '', visibility: 'hide', missing: true })
+    expect(row('plataformas')).toEqual({ key: 'plataformas', type: 'multitext', value: [], html: '', format: 'multi-select', missing: true })
+    expect(row('tags')).toEqual({ key: 'tags', type: 'tags', value: [], html: '', missing: true })
+    // o tipo sai das notas do grupo que têm a chave: `nota: 5` em A
+    const nota = readPage(out, 'Jogos/C').properties.find((r: { key: string }) => r.key === 'nota')
+    expect(nota).toEqual({ key: 'nota', type: 'number', value: null, html: '', visibility: 'hide-empty', protected: true, missing: true })
+    // seleção da base: a linha ausente já é seleção
+    const status = readPage(out, 'Jogos/B').properties.find((r: { key: string }) => r.key === 'status')
+    expect(status).toMatchObject({ type: 'text', value: null, html: '', select: true, missing: true })
+    // chave escondida nunca vira linha, nem ausente
+    expect(rows.some((r: { key: string }) => r.key === 'cover')).toBe(false)
+  })
+
+  it('linhas presentes levam visibility e protected; as escondidas continuam no JSON', async () => {
+    writeVault()
+    write('.vaultwright/properties.json', JSON.stringify(V2))
+    const out = await build()
+    const rows = readPage(out, 'Jogos/A').properties
+    expect(rows.find((r: { key: string }) => r.key === 'nota')).toMatchObject({ value: 5, visibility: 'hide-empty', protected: true })
+    expect(rows.find((r: { key: string }) => r.key === 'status').visibility).toBeUndefined()
+    expect(rows.find((r: { key: string }) => r.key === 'prazo').visibility).toBe('hide')
+  })
+
+  it('nota do grupo sem frontmatter ganha properties, marcador e commentable', async () => {
+    writeVault()
+    write('.vaultwright/properties.json', JSON.stringify(V2))
+    const out = await build()
+    const b = readPage(out, 'Jogos/B')
+    expect(keys(b.properties)).toEqual(['status', 'nota', 'prazo', 'plataformas', 'tags'])
+    expect(b.html).toContain('<div class="vault-properties-slot"></div>')
+    expect(b.html).toContain('<div class="vault-comments-slot"></div>')
+    expect(b.commentable).toBe(true)
+    const summary = JSON.parse(fs.readFileSync(path.join(out, 'bases.json'), 'utf-8'))[0]
+    expect(summary.keys).toEqual(['extra', 'nota', 'plataformas', 'prazo', 'rating', 'status', 'tags'])
+  })
+
+  it('nota sem base e vault sem v2 não mudam', async () => {
+    writeVault()
+    const before = await build({ out: path.join(TMP, 'out-before') })
+    write('.vaultwright/properties.json', JSON.stringify(V2))
+    const after = await build({ out: path.join(TMP, 'out-after') })
+    expect(readPage(after, 'Loose/D')).toEqual(readPage(before, 'Loose/D'))
+    // sem a configuração v2, a nota de base sem frontmatter segue sem bloco
+    expect(readPage(before, 'Jogos/B').properties).toBeUndefined()
+    expect(readPage(before, 'Jogos/B').commentable).toBeUndefined()
+  })
+
+  it('com --first, a mesma saída', async () => {
+    writeVault()
+    write('.vaultwright/properties.json', JSON.stringify(V2))
+    const plain = await build({ out: path.join(TMP, 'out-plain') })
+    const first = await build({ out: path.join(TMP, 'out-first'), first: ['Jogos/B'] })
+    expect(dumpTree(first)).toEqual(dumpTree(plain))
+  })
+})

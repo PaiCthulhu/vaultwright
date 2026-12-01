@@ -222,6 +222,9 @@ export function provisionalRow(row: PageProperty, value: PropertyValue): PagePro
   if (row.relation) out.relation = row.relation
   if (row.format) out.format = row.format
   if (row.custom) out.custom = row.custom
+  // O que a base diz da chave continua valendo; `missing` não: a linha já tem o valor novo.
+  if (row.visibility) out.visibility = row.visibility
+  if (row.protected) out.protected = row.protected
   return out
 }
 

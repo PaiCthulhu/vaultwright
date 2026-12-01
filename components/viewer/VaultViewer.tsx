@@ -39,6 +39,9 @@ interface VaultViewerProps {
   displayNames?: Record<string, string | null>
   // O usuário edita propriedades neste vault (editor ou admin). Também fora do `page`.
   canEditProperties?: boolean
+  // Ele edita e o vault tem `manageProperties` ligado: preenche as chaves da base que a nota não
+  // tem. Também fora do `page`.
+  canManageProperties?: boolean
 }
 
 export function VaultViewer({
@@ -55,6 +58,7 @@ export function VaultViewer({
   pageVersion,
   displayNames,
   canEditProperties,
+  canManageProperties,
 }: VaultViewerProps) {
   const { t } = useI18n()
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -170,6 +174,8 @@ export function VaultViewer({
               properties={page.properties}
               editProperties={canEditProperties}
               propertyBase={page.base}
+              propertyBaseConflict={page.baseConflict}
+              manageProperties={canManageProperties}
               comments={
                 // A flag do vault é aplicada aqui: o `PageMeta` traz os comentários mesmo com ela desligada.
                 vault.comments === true && page.commentable === true

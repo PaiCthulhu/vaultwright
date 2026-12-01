@@ -79,13 +79,13 @@ export function validateEditValue(type: PropertyType, raw: unknown): EditValidat
 
 // ─── Leitura do frontmatter ───────────────────────────────────────────────────
 
-const BOM = '\uFEFF'
+export const BOM = '\uFEFF'
 
 export type FrontmatterRead =
   | { ok: true; data: Record<string, unknown> }
   | { ok: false; reason: 'no-frontmatter' | 'unreadable' | 'duplicate-key' | 'not-a-map' }
 
-function isPlainMap(x: unknown): x is Record<string, unknown> {
+export function isPlainMap(x: unknown): x is Record<string, unknown> {
   if (typeof x !== 'object' || x === null || Array.isArray(x)) return false
   const proto: unknown = Object.getPrototypeOf(x)
   return proto === Object.prototype || proto === null
@@ -126,7 +126,7 @@ function classify(line: string): LineKind {
 const NOT_PLAIN_KEY_START = new Set('?&*!|>%@`[]{},')
 
 // A chave como o js-yaml a lê, ou null quando o token não é uma chave só.
-function decodeKey(token: string): string | null {
+export function decodeKey(token: string): string | null {
   try {
     const data: unknown = parseYamlFrontmatter(`---\n${token}: 0\n---\n`).data
     if (!isPlainMap(data)) return null
@@ -137,7 +137,7 @@ function decodeKey(token: string): string | null {
   }
 }
 
-interface KeyToken {
+export interface KeyToken {
   key: string
   prefix: string // o texto da linha da coluna 0 até o `:` separador, inclusive
 }
@@ -276,7 +276,7 @@ const DATETIME_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/
 
 // As linhas novas da chave, sem a quebra. Lança se o valor não tem a forma do tipo: o valor
 // chega já validado, e data sem aspas fora do formato poderia escrever outra chave.
-function formatLines(prefix: string, { type, value }: EditNext): string[] {
+export function formatLines(prefix: string, { type, value }: EditNext): string[] {
   if (LIST_PROPERTY_TYPES.has(type)) {
     if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
       return value.length === 0 ? [`${prefix} []`] : [prefix, ...value.map((item) => `  - ${yamlString(item as string)}`)]
@@ -299,7 +299,7 @@ function formatLines(prefix: string, { type, value }: EditNext): string[] {
 }
 
 // O valor que o YAML tem de devolver para o que `formatLines` escreveu.
-function expectedValue({ type, value }: EditNext): unknown {
+export function expectedValue({ type, value }: EditNext): unknown {
   if (type === 'date' && typeof value === 'string') {
     const [y, m, d] = value.split('-').map(Number)
     return new Date(Date.UTC(y, m - 1, d))
@@ -309,7 +309,7 @@ function expectedValue({ type, value }: EditNext): unknown {
 
 // ─── Conferência ──────────────────────────────────────────────────────────────
 
-function sameYamlValue(a: unknown, b: unknown): boolean {
+export function sameYamlValue(a: unknown, b: unknown): boolean {
   if (a instanceof Date || b instanceof Date) {
     return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime())
   }
@@ -326,7 +326,7 @@ function sameYamlValue(a: unknown, b: unknown): boolean {
   return a === b || (Number.isNaN(a) && Number.isNaN(b))
 }
 
-const sameList = (a: readonly string[], b: readonly string[]): boolean =>
+export const sameList = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((x, i) => x === b[i])
 
 // A rede de segurança: relê o texto novo e confere que só a chave mudou, e para o valor certo.
@@ -361,6 +361,80 @@ export type EditResult = { ok: true; text: string } | { ok: false; reason: EditR
 
 const refuse = (reason: EditRefusal): EditResult => ({ ok: false, reason })
 
+// ─── Modelo do frontmatter ────────────────────────────────────────────────────
+
+export interface KeyLine extends KeyToken {
+  index: number // a linha da chave em `lines`
+}
+
+/** O frontmatter lido como linhas: o que a edição e a inserção de chave reescrevem. */
+export interface FrontmatterModel {
+  data: Record<string, unknown>
+  bom: string
+  lines: string[] // as linhas depois do BOM, cada uma com a sua quebra
+  close: number // a linha do `---` de fechamento
+  keyLines: KeyLine[]
+  eol: string // a quebra da linha de abertura, a das linhas novas
+}
+
+export type ModelRead = { ok: true; model: FrontmatterModel } | { ok: false; reason: EditRefusal }
+
+/**
+ * Lê o frontmatter de `text` como linhas, ou recusa quando o modelo de linhas não garante
+ * reescrever só o que se pede: frontmatter ilegível, sem fechamento, com `\r` solto ou com
+ * linha de coluna 0 que não é chave que se saiba ler.
+ */
+export function readFrontmatterModel(text: string): ModelRead {
+  const read = readFrontmatterData(text)
+  if (!read.ok) return { ok: false, reason: read.reason }
+  const { data } = read
+
+  const bom = text.startsWith(BOM) ? BOM : ''
+  const lines: string[] = text.slice(bom.length).match(LINE) ?? []
+  // Fechamento: a primeira linha depois da abertura que começa com `---`, como no gray-matter.
+  const close = lines.findIndex((line, i) => i > 0 && line.startsWith('---'))
+  if (close < 0) return { ok: false, reason: 'unsupported' }
+
+  // Um `\r` solto é quebra de linha para o js-yaml, mas não para este modelo de linhas.
+  for (let i = 0; i < close; i++) if (content(lines[i]).includes('\r')) return { ok: false, reason: 'unsupported' }
+
+  const keyLines: KeyLine[] = []
+  for (let i = 1; i < close; i++) {
+    const line = content(lines[i])
+    const kind = classify(line)
+    if (kind === 'key') {
+      const token = readKeyToken(line)
+      if (token === null) return { ok: false, reason: 'unsupported' }
+      keyLines.push({ ...token, index: i })
+    } else if (kind === 'continuation' && keyLines.length === 0 && !/^[ \t]+#/.test(line)) {
+      return { ok: false, reason: 'unsupported' }
+    }
+  }
+
+  // As chaves que o modelo de linhas vê têm de ser as que o YAML leu: isso cobre merge e
+  // continuação de valor sem recuo, que pareceriam linhas de chave.
+  const names = keyLines.map((k) => k.key)
+  if (new Set(names).size !== names.length) return { ok: false, reason: 'duplicate-key' }
+  if (!sameList([...names].sort(), Object.keys(data).sort())) return { ok: false, reason: 'unsupported' }
+
+  const eol = lines[0].endsWith('\r\n') ? '\r\n' : '\n'
+  return { ok: true, model: { data, bom, lines, close, keyLines, eol } }
+}
+
+/**
+ * O bloco da chave `at` (índice em `keyLines`): da linha dela até antes da próxima linha de
+ * chave ou do fechamento (`blockEnd`), e `end`, o mesmo sem as brancas e os comentários de
+ * coluna 0 do fim, que ficam no arquivo como estão.
+ */
+export function keyBlock(model: FrontmatterModel, at: number): { start: number; end: number; blockEnd: number } {
+  const { lines, keyLines, close } = model
+  const start = keyLines[at].index
+  const blockEnd = at + 1 < keyLines.length ? keyLines[at + 1].index : close
+  let end = blockEnd
+  while (end > start + 1 && classify(content(lines[end - 1])) !== 'continuation') end--
+  return { start, end, blockEnd }
+}
+
 /**
  * Troca o valor de `key` no frontmatter de `text` (o arquivo decodificado, com BOM e CRLF se
  * houver), reescrevendo só o bloco dessa chave. `next.value` vem de `validateEditValue`.
@@ -369,46 +443,13 @@ const refuse = (reason: EditRefusal): EditResult => ({ ok: false, reason })
  * `AAAA-MM-DD`, por exemplo). É erro de quem chama, fora do contrato de recusas.
  */
 export function editFrontmatterValue(text: string, key: string, next: EditNext): EditResult {
-  const read = readFrontmatterData(text)
+  const read = readFrontmatterModel(text)
   if (!read.ok) return refuse(read.reason)
-  const { data } = read
-
-  const bom = text.startsWith(BOM) ? BOM : ''
-  const lines: string[] = text.slice(bom.length).match(LINE) ?? []
-  // Fechamento: a primeira linha depois da abertura que começa com `---`, como no gray-matter.
-  const close = lines.findIndex((line, i) => i > 0 && line.startsWith('---'))
-  if (close < 0) return refuse('unsupported')
-
-  // Um `\r` solto é quebra de linha para o js-yaml, mas não para este modelo de linhas.
-  for (let i = 0; i < close; i++) if (content(lines[i]).includes('\r')) return refuse('unsupported')
-
-  const keyLines: (KeyToken & { index: number })[] = []
-  for (let i = 1; i < close; i++) {
-    const line = content(lines[i])
-    const kind = classify(line)
-    if (kind === 'key') {
-      const token = readKeyToken(line)
-      if (token === null) return refuse('unsupported')
-      keyLines.push({ ...token, index: i })
-    } else if (kind === 'continuation' && keyLines.length === 0 && !/^[ \t]+#/.test(line)) {
-      return refuse('unsupported')
-    }
-  }
-
-  // As chaves que o modelo de linhas vê têm de ser as que o YAML leu: isso cobre merge e
-  // continuação de valor sem recuo, que pareceriam linhas de chave.
-  const names = keyLines.map((k) => k.key)
-  if (new Set(names).size !== names.length) return refuse('duplicate-key')
-  if (!sameList([...names].sort(), Object.keys(data).sort())) return refuse('unsupported')
+  const { data, bom, lines, keyLines, eol } = read.model
   if (!Object.hasOwn(data, key)) return refuse('missing-key')
 
-  // Bloco da chave: da linha dela até antes da próxima linha de chave ou do fechamento, sem
-  // as brancas e os comentários de coluna 0 do fim, que ficam como estão.
-  const at = names.indexOf(key)
-  const start = keyLines[at].index
-  const blockEnd = at + 1 < keyLines.length ? keyLines[at + 1].index : close
-  let end = blockEnd
-  while (end > start + 1 && classify(content(lines[end - 1])) !== 'continuation') end--
+  const at = keyLines.findIndex((k) => k.key === key)
+  const { start, end, blockEnd } = keyBlock(read.model, at)
 
   const scan = scanBlock(lines.slice(start, end).map(content), keyLines[at].prefix.length)
   if (scan === 'anchor') return refuse('anchor')
@@ -422,7 +463,6 @@ export function editFrontmatterValue(text: string, key: string, next: EditNext):
     if (!probe.ok || !sameYamlValue(probe.data, data)) return refuse('unsupported')
   }
 
-  const eol = lines[0].endsWith('\r\n') ? '\r\n' : '\n'
   const replacement = formatLines(keyLines[at].prefix, next).map((line) => line + eol).join('')
   const out = bom + lines.slice(0, start).join('') + replacement + lines.slice(end).join('')
   return verifyEdit(text, out, data, key, next) ? { ok: true, text: out } : refuse('verify-failed')

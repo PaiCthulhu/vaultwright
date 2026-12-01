@@ -82,6 +82,48 @@
   line-height: 1;
 }
 
+/* Ícone do tipo antes da chave: enfeite, no tom da chave. */
+.vault-prop-icon {
+  display: inline-block;
+  margin-right: 0.4em;
+  font-size: 0.95em;
+  line-height: 1;
+  vertical-align: -0.12em;
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
+/* "Mais N propriedades" / "Ocultar N propriedades": as escondidas pela base ficam atrás dele. */
+.vault-prop-more {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0.4rem 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.82rem;
+  text-align: left;
+  cursor: pointer;
+}
+.vault-prop + .vault-prop-more,
+.vault-prop-more + .vault-prop { border-top: 1px solid var(--border); }
+.vault-prop-more:hover { color: var(--text); }
+.vault-prop-more:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+
+/* Nota em duas ou mais bases: o aviso para quem edita. Caminho longo quebra, sem rolagem. */
+.vault-prop-conflict {
+  margin: 0.4rem 0;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
 .vault-prop-val a { color: var(--link); text-decoration: none; }
 .vault-prop-val a:hover { text-decoration: underline; }
 
