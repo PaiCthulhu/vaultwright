@@ -8,6 +8,10 @@ This version has breaking changes — APIs, conventions, and file structure may 
 
 Guidance for AI coding agents (Codex, Cursor, Copilot, Antigravity, Claude Code, etc.) working in this repository. Claude Code reads `CLAUDE.md`, which mirrors this file. (The note above about the recent, breaking-change Next.js applies — read `node_modules/next/dist/docs/` before writing framework code.)
 
+## What this project is
+
+**Vaultwright** (formerly Vault Viewer): a Notion-style interface over Obsidian vaults. People read, discuss and edit notes and their properties in the browser the way they would in Notion, while the vault stays the source of truth: everything the app writes is a plain markdown file, frontmatter or config file inside the vault, readable and editable in Obsidian. When Notion and Obsidian disagree, the app follows Notion in the interface and stays compatible with Obsidian on disk. Direction and open items: `docs/roadmap.md`.
+
 ## Public repository: no real vault names
 
 This repository is public. Nothing tracked (code, tests, fixtures, docs, code comments, commit messages) may use the real name of one of the owner's vaults, or of a service that feeds one of them, in any spelling: not as a slug, a title, a folder, a path or an example. Use neutral placeholders instead (`my-vault`, `test-vault`, `Notes/My Note`, "the external sync service"). When a test needs a name as data (an accented title, a slug with capitals), pick a neutral one that exercises the same case. The rule deliberately lists no names: a list of them in a tracked file would defeat it. The same goes for anything specific to one machine (absolute paths, hosts, ports), which belongs in a gitignored file.

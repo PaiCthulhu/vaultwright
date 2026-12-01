@@ -11,6 +11,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 @CLAUDE.local.md
 
+## What this project is
+
+**Vaultwright** (formerly Vault Viewer): a Notion-style interface over Obsidian vaults. People read, discuss and edit notes and their properties in the browser the way they would in Notion, while the vault stays the source of truth: everything the app writes is a plain markdown file, frontmatter or config file inside the vault, readable and editable in Obsidian. When Notion and Obsidian disagree, the app follows Notion in the interface and stays compatible with Obsidian on disk. Direction and open items: `docs/roadmap.md`.
+
 ## This is NOT the Next.js you know
 
 This repo runs a recent Next.js (App Router, v16) with breaking changes — APIs, conventions, and file structure may differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing framework code, and heed deprecation notices.

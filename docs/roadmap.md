@@ -1,4 +1,4 @@
-# Roadmap: from Vault Viewer to Vaultwright
+# Roadmap: Vaultwright
 
 This document says where the project is going and why. It is a statement of direction, not a schedule: nothing here has a date, and the order of the items is not a promise.
 
@@ -6,12 +6,13 @@ This document says where the project is going and why. It is a statement of dire
 
 Vault Viewer started as a reader: it takes Obsidian vaults from disk and publishes them, faithfully rendered, behind accounts and per-vault permissions. Everything was written in Obsidian and only read here.
 
-The project is turning into **Vaultwright**: a manager for vaults, not only a reader of them. The goal is a home-made, self-hosted Notion: a place where people read, discuss and eventually write notes in the browser, with no third-party service in the loop.
+The project is now **Vaultwright**: a manager for vaults, not only a reader of them. The goal is a Notion interface that stays compatible with Obsidian: a place where people read, discuss and write notes and their properties in the browser the way they would in Notion, with no third-party service in the loop.
 
-Two principles hold through that change:
+Three principles hold through that change:
 
 - **The vault stays the source of truth.** Whatever the app writes is a plain markdown file with frontmatter inside the vault folder. It stays readable and editable in Obsidian, by a script or by an agent, and it survives the app. There is no second database holding content.
 - **Self-hosted, on your own machine.** No feature may depend on somebody else's service to work.
+- **Notion in the interface, Obsidian on disk.** Where the two disagree, the interface behaves like Notion and the files stay what Obsidian expects (its own `types.json`, `.base` files and frontmatter), with the extras Obsidian has no place for kept in `.vaultwright/`.
 
 ## What is already in
 
@@ -23,6 +24,8 @@ The first steps away from a read-only viewer:
 - **Display names.** A user can have a display name, shown next to the username on comments. For now only an admin can set it.
 - **Reader and editor levels.** Each per-vault grant is either `reader` (sees the vault) or `editor` (may also change it). Admins count as editors in every vault.
 - **Property values.** The Properties block knows each property's type (from Obsidian's `types.json` or inferred from the value), and an editor changes the value of an existing property right on the page: text, number, checkbox, date, date and time, and lists with suggestions from the values already used in the vault. The app rewrites only that key's lines in the note's own file, refuses to overwrite a change made elsewhere since the editor opened, never changes a property's type, and rebuilds the vault in the background. Keys marked read-only, nested values and images stay locked. The page banner no longer takes any frontmatter value raw, since an editor now writes those keys.
+- **Single select, chosen colors and relations.** A vault's `.vaultwright/properties.json` can make a text property a single choice from a list of options, pick the chip color of a value, and make a list property cite the notes of a folder through a Notion-style picker whose notes show by their titles.
+- **Dataview output.** What Dataview tables and lists, and the text DataviewJS writes, show of a property value is sanitized, so a value an editor saves never becomes markup or script on a page.
 
 ## What comes next
 
@@ -34,11 +37,9 @@ The first steps away from a read-only viewer:
 
 ### Properties
 
-- **Managing properties.** Creating, renaming and deleting a property, and changing its type. Today an editor only changes the value of a key that already exists, and a type comes from `types.json` or from the value.
-- **Chosen colors.** A list item's chip color comes from a hash of the key and the value. Letting people pick it needs somewhere to store the choice, inside the vault.
-- **Single select.** A property that takes one value out of a known set, shown as one chip, like Notion's select.
-- **Relation picker.** Choosing notes of the vault as the value of a property, written as wikilinks, instead of typing the link.
-- **Dataview output.** Dataview tables and lists, and DataviewJS, still trust the frontmatter, so a value an editor saves reaches them unescaped. Until that output is handled, the `editor` level is for people trusted as much as whoever writes the vault's files.
+- **Managing properties per base.** An Obsidian `.base` file groups notes the way a Notion database does. Adding a property to one note of a base adds it to every note of the base; renaming, deleting, duplicating and changing the type work on the whole base, and so do the options and colors of select and multi-select properties, edited in the interface. Multi-select, URL, email and phone join the property types, and each property gets a visibility (always shown, hidden when empty, always hidden).
+- **Editing a single note's properties.** Adding, renaming and deleting a property in a note that belongs to no base, Obsidian-style, touching only that note.
+- **More property types.** Status (a select with fixed groups), the file's created and last edited times, and the Notion types that need more than a value in the frontmatter (formulas, rollups, people, files).
 
 ### People
 
@@ -61,4 +62,4 @@ The first steps away from a read-only viewer:
 
 ### The rename
 
-- **Vaultwright everywhere.** The repository, the package name, the process name under the process manager and the local dashboard entry still say Vault Viewer. They change together, in one step, once the app does enough to deserve the new name.
+- **Vaultwright everywhere.** The name is adopted in the documentation, the package and the app itself. The repository, the local folder, the process name under the process manager and the local dashboard entry still say vault-viewer; they change together, in one step.

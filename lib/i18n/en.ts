@@ -261,7 +261,7 @@ export const en: Record<string, string> = {
   'admin.vaultDetail.delete': '🗑 Delete vault',
 
   // ── Login ──
-  'login.title': 'Vault Viewer',
+  'login.title': 'Vaultwright',
   'login.tagline': 'Your knowledge, organized and accessible anywhere.',
   'login.heading': 'Sign in',
   'login.subtitle': 'Use your access credentials',

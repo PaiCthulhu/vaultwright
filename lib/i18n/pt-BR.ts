@@ -260,7 +260,7 @@ export const ptBR: Record<string, string> = {
   'admin.vaultDetail.delete': '🗑 Excluir vault',
 
   // ── Login ──
-  'login.title': 'Vault Viewer',
+  'login.title': 'Vaultwright',
   'login.tagline': 'Seu conhecimento organizado, acessível de qualquer lugar.',
   'login.heading': 'Entrar',
   'login.subtitle': 'Use suas credenciais de acesso',

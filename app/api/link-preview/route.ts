@@ -278,7 +278,7 @@ export async function GET(request: NextRequest) {
       signal: AbortSignal.timeout(3500),
       redirect: 'follow',
       headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; VaultViewer/1.0)',
+        'User-Agent': 'Mozilla/5.0 (compatible; Vaultwright/1.0)',
         Accept: 'text/html',
       },
     })

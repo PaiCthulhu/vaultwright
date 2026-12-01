@@ -6,7 +6,7 @@ import { getLocale } from '@/lib/i18n/server'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'Vault Viewer',
+  title: 'Vaultwright',
   description: 'Your private knowledge space',
 }
 

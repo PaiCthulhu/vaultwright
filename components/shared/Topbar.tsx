@@ -46,7 +46,7 @@ export function Topbar({ username, isAdmin, vaultName, vaultSlug, pageName }: To
     >
       {/* Brand + breadcrumb */}
       <div className="flex min-w-0 items-center gap-1 text-[0.95rem] font-extrabold tracking-tight text-[var(--text)]">
-        <Link href="/" className="shrink-0 hover:text-[var(--accent)]">Vault Viewer</Link>
+        <Link href="/" className="shrink-0 hover:text-[var(--accent)]">Vaultwright</Link>
         {vaultName && vaultSlug && (
           <>
             <span className="text-[var(--text-muted)] font-normal mx-1">/</span>

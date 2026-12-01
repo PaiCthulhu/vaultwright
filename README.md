@@ -1,4 +1,4 @@
-# Vault Viewer
+# Vaultwright
 
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC_BY--NC_4.0-lightgrey?logo=creativecommons&logoColor=white)](LICENSE)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js&logoColor=white)](https://nextjs.org)
@@ -7,11 +7,11 @@
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-38BDF8?logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
 [![i18n](https://img.shields.io/badge/i18n-EN_·_PT--BR-success)](#adding-a-language)
 
-A self-hosted, multi-vault, access-controlled viewer for [Obsidian](https://obsidian.md) vaults — built to render the plugins and syntax a real vault actually uses.
+A self-hosted, multi-vault, access-controlled, Notion-style interface for [Obsidian](https://obsidian.md) vaults — built to render the plugins and syntax a real vault actually uses, and to edit notes and their properties the way Notion does while staying compatible with Obsidian.
 
-> **In short:** yet another Obsidian publish tool. It exists because the existing ones didn't cover my case: faithful rendering of the plugins I rely on, fully self-hosted, multiple vaults from one instance, and per-user access control.
+> **How it started:** as yet another Obsidian publish tool, called Vault Viewer. It exists because the existing ones didn't cover my case: faithful rendering of the plugins I rely on, fully self-hosted, multiple vaults from one instance, and per-user access control.
 
-> **Where it is going:** the project is growing from a reader of vaults into a manager of them, a self-hosted, home-made Notion, under the name **Vaultwright**. See the [roadmap](docs/roadmap.md).
+> **What it is now:** **Vaultwright**, a Notion interface that stays compatible with Obsidian: the vault on disk is the source of truth, and everything the app writes is plain markdown, frontmatter or config that Obsidian reads. See the [roadmap](docs/roadmap.md).
 
 ---
 
