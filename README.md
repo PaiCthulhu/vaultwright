@@ -49,6 +49,7 @@ There are great tools for publishing Obsidian vaults — [Quartz](https://quartz
 - **Local graph** (current page + direct neighbors) and a full **global graph** of every page, both interactive (click a node to navigate).
 - **Right panel** with collapsible sections: local graph, **table of contents**, and **backlinks** ("mentioned in"). Collapse state persists across navigation within a session.
 - **Properties block** — a collapsible, Obsidian-style frontmatter table at the top of each page, with property types (from Obsidian's `types.json` or inferred from the values), list values as colored chips (a vault can pick the chip color of a value, make a text property a single choice from a list of options, and make a list property cite the notes of a folder with a Notion-style relation picker, whose notes show by their titles instead of chips, in its `.vaultwright/properties.json`), empty properties shown as "Empty", locked (read-only) properties marked with a lock; editors (and admins) change property values right on the page, Notion-style: the change shows at once and the vault rebuilds in the background; wikilink values become links, image properties (e.g. `screenshots`) become clickable thumbnails.
+- **Properties per base** — an Obsidian base (a `.base` file) works like a Notion database: on a vault with `manageProperties` turned on, editors create, rename, retype, duplicate and delete a property in every note of the base at once, set its visibility, drag the properties into the base's order, and edit the options and colors of a select. See [Properties per base](#properties-per-base).
 - **Interactive Dataview tables** (filter + sort) and **Notion-style filters** for galleries.
 - **Link hover previews** — internal links show a thumbnail + snippet; external links fetch Open Graph metadata (title/description/image/favicon).
 - **Image lightbox**, dark/light theme, mobile drawers, and SPA navigation.
@@ -64,7 +65,7 @@ There are great tools for publishing Obsidian vaults — [Quartz](https://quartz
 
 - **Multiple vaults** from one instance, each with its own config.
 - **Accounts** with admin/user roles; **per-vault access** granted per user, as **reader** or **editor** (admins see everything and count as editors in every vault). A user can have a **display name**, set by an admin and shown on their comments.
-- **Admin panel** to manage users and vaults (create/edit/delete a vault, set its home page, cover/title property, turn comments on, and trigger rebuilds — all from the browser).
+- **Admin panel** to manage users and vaults (create/edit/delete a vault, set its home page, cover/title property, turn comments and property management on, and trigger rebuilds — all from the browser).
 - **`.viewerignore`** (gitignore syntax) per vault to hide files/folders from the build.
 
 ---
@@ -141,7 +142,8 @@ Then edit it **or** add vaults from the admin UI (step 6).
       "coverImage": "assets/banner.png",  // relative path to the card image (or null)
       "titleProperty": "title",           // optional: frontmatter property to use as page title
       "coverProperty": "cover",           // optional: frontmatter property holding the banner (cover/banner)
-      "comments": false                   // optional: turn comments on for this vault (default: off)
+      "comments": false,                  // optional: turn comments on for this vault (default: off)
+      "manageProperties": false           // optional: let editors change the properties of the vault's bases (default: off)
     }
   ]
 }
@@ -188,7 +190,7 @@ Log in with the admin account you seeded. Admins see all vaults; create user acc
 ### From the admin UI (`/admin` → **Vaults**)
 
 - **Create** a vault (name + absolute path; the slug is derived automatically).
-- **Edit** name, path, description, home page, cover image, the title/cover frontmatter properties, and whether comments are on.
+- **Edit** name, path, description, home page, cover image, the title/cover frontmatter properties, and whether comments and property management are on.
 - **Regenerate build** — runs the builder for that vault from the browser.
 - **Delete** a vault (removes it from the config and its built data).
 
@@ -256,9 +258,22 @@ Comments are off by default. Turn them on per vault with `"comments": true` in `
 - Deleting a comment removes its file for good, and deleting the first comment of a conversation removes its replies with it.
 - The app must be able to write to the vault folder. If `.viewerignore` hides `_comments/`, comments can't be created.
 
-## Changing a base's properties from the CLI
+## Properties per base
 
-An Obsidian base (a `.base` file) groups the notes its filter accepts. `scripts/properties.ts` creates, renames, duplicates, changes the format of or deletes a property in every note of one base, and updates what goes with it: the base's columns and sorting, `.obsidian/types.json` and the base's settings in `.vaultwright/properties.json`. Run it from the project root (where `vaults.config.json` is):
+An Obsidian base (a `.base` file) groups the notes its filter accepts, the way a Notion database groups its pages. Vaultwright treats the properties of those notes as shared:
+
+- **Property menu.** Clicking a property's name opens a menu to rename it, change its type (text, number, select, multi-select, date, date and time, checkbox, URL, email, phone), set its visibility (always shown, hidden when empty, always hidden), duplicate it or delete it, in every note of the base. **+ Add property** creates one in all of them. A note that lacks a property of its base shows it empty, ready to fill.
+- **Order.** Dragging a property by its handle sets the order for the whole base; notes take it as they are saved.
+- **Options.** A select or multi-select has an options panel: create, reorder, rename, delete and color its options, with the palette or a **custom color** (any hex, at an opacity, readable in both themes). Once a base declares the options of a property, a new value typed into a note becomes an option too.
+- **Safe by default.** Every change that rewrites notes shows a preview first, counting the notes that change and the ones that would lose a value, and is refused when it would break something (a property the base's filter uses, the vault's title, a protected key). An operation that stops halfway can be continued or abandoned.
+
+Everything is written to plain files Obsidian reads: the notes' frontmatter, the `.base`, `.obsidian/types.json`, and the base's settings in `.vaultwright/properties.json`. It is **off by default**: turn it on per vault with the **Manage properties** checkbox in the admin panel, or `"manageProperties": true` in `vaults.config.json`. Only editors and admins of the vault get the controls, and only on a note that belongs to exactly one base the app understands.
+
+The settings file format, how a note falls into a base, every operation and refusal, and the known limits are in [docs/properties.md](docs/properties.md).
+
+### From the CLI
+
+`scripts/properties.ts` runs the same operations from the command line: it creates, renames, duplicates, changes the format of or deletes a property, or renames or deletes an option of a select, in every note of one base, and updates what goes with it: the base's columns and sorting, `.obsidian/types.json` and the base's settings in `.vaultwright/properties.json`. Run it from the project root (where `vaults.config.json` is):
 
 ```bash
 npx tsx scripts/properties.ts bases     --vault <slug>                                   # bases, note counts, orphan settings
@@ -267,6 +282,8 @@ npx tsx scripts/properties.ts rename    --vault <slug> --base "Notes/My Base.bas
 npx tsx scripts/properties.ts duplicate --vault <slug> --base "Notes/My Base.base" --key state   # copy named "state (cópia)"
 npx tsx scripts/properties.ts retype    --vault <slug> --base "Notes/My Base.base" --key rating --format text
 npx tsx scripts/properties.ts delete    --vault <slug> --base "Notes/My Base.base" --key rating
+npx tsx scripts/properties.ts rename-option --vault <slug> --base "Notes/My Base.base" --key state --option todo --to "to do"
+npx tsx scripts/properties.ts delete-option --vault <slug> --base "Notes/My Base.base" --key state --option "to do"
 npx tsx scripts/properties.ts relink    --vault <slug> --base "Notes/My Base.base" [--entry "Old/My Base.base"]
 npx tsx scripts/properties.ts continue  --vault <slug>
 npx tsx scripts/properties.ts abandon   --vault <slug>
@@ -277,7 +294,7 @@ npx tsx scripts/properties.ts abandon   --vault <slug>
 - Formats: `text`, `number`, `select`, `multi-select`, `date`, `datetime`, `checkbox`, `url`, `email`, `phone`.
 - Some properties can't be changed: one the base's filter uses, one that is protected or read-only, the vault's title or cover property, and the keys the app reserves (`tags`, `aliases`, `cover`, `banner`, …). Neither can a new name the base's filter uses. Formulas and view filters that use the property are never rewritten; the preview warns about them, and also when the `.base` itself can't be rewritten safely.
 - If some notes fail (for example a note being edited at the same time), the operation stays pending: fix them and run `continue`, or `abandon` it. `relink` points the settings of a base that was moved or renamed at its new path.
-- `--user <name>` is the name written to the log (default `script`). The exit code is 0 on success and 1 on a refusal, an error, a failed note, a failed build or an `abandon` that couldn't write some of the settings (it lists them; the operation stays pending only when a file was busy, and then run `abandon` again).
+- `--user <name>` is the name written to the log (default `script`). The exit code is 0 on success and 1 on a refusal (a dry run included), an error, a failed note, a failed build, an operation of another process or an `abandon` that couldn't write some of the settings (it lists them; the operation stays pending only when a file was busy, and then run `abandon` again).
 
 ---
 
@@ -321,6 +338,6 @@ components/   # viewer + admin React components
 lib/          # auth, db, vault data loaders, helpers
 data/         # build output per vault (gitignored)
 scripts/      # seed-admin, properties
-docs/         # roadmap, screenshots
+docs/         # roadmap, properties, screenshots
 vaults.config.json   # vault definitions
 ```

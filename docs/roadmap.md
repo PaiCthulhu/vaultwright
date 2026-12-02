@@ -26,6 +26,7 @@ The first steps away from a read-only viewer:
 - **Property values.** The Properties block knows each property's type (from Obsidian's `types.json` or inferred from the value), and an editor changes the value of an existing property right on the page: text, number, checkbox, date, date and time, and lists with suggestions from the values already used in the vault. The app rewrites only that key's lines in the note's own file, refuses to overwrite a change made elsewhere since the editor opened, never changes a property's type, and rebuilds the vault in the background. Keys marked read-only, nested values and images stay locked. The page banner no longer takes any frontmatter value raw, since an editor now writes those keys.
 - **Single select, chosen colors and relations.** A vault's `.vaultwright/properties.json` can make a text property a single choice from a list of options, pick the chip color of a value, and make a list property cite the notes of a folder through a Notion-style picker whose notes show by their titles.
 - **Dataview output.** What Dataview tables and lists, and the text DataviewJS writes, show of a property value is sanitized, so a value an editor saves never becomes markup or script on a page.
+- **Properties per base.** An Obsidian `.base` file groups notes the way a Notion database does, and on vaults that turn the `manageProperties` option on, the notes of a base share their properties: an editor creates, renames, duplicates, deletes and changes the type of a property in every note of the base at once, from a menu on the property's name or from a script. Multi-select, URL, email and phone joined the property types. Each property has a visibility (always shown, hidden when empty, always hidden), the base has an order set by dragging, and a note that lacks a property of its base shows it empty, ready to fill. The options of a select or multi-select are edited in the interface: created, reordered, renamed, deleted and colored with the palette or a custom color. Every change that rewrites notes shows a preview counting the notes that would lose a value, refuses what would break the base, and can be continued or abandoned when it stops halfway. The settings Obsidian has no place for live in version 2 of `.vaultwright/properties.json`, a format outside tools can rely on.
 
 ## What comes next
 
@@ -37,9 +38,12 @@ The first steps away from a read-only viewer:
 
 ### Properties
 
-- **Managing properties per base.** An Obsidian `.base` file groups notes the way a Notion database does. Adding a property to one note of a base adds it to every note of the base; renaming, deleting, duplicating and changing the type work on the whole base, and so do the options and colors of select and multi-select properties, edited in the interface. Multi-select, URL, email and phone join the property types, and each property gets a visibility (always shown, hidden when empty, always hidden).
 - **Editing a single note's properties.** Adding, renaming and deleting a property in a note that belongs to no base, Obsidian-style, touching only that note.
 - **More property types.** Status (a select with fixed groups), the file's created and last edited times, and the Notion types that need more than a value in the frontmatter (formulas, rollups, people, files).
+- **Creating a base from the interface.** Today a base is a `.base` file written in Obsidian; the app only manages the properties of the bases it finds.
+- **Relation in the type menu.** A relation is configured by hand in `.vaultwright/properties.json` (it needs a folder); the type menu lists it but can't pick it yet.
+- **Rewriting what reads a property.** Renaming or deleting a property updates the base's columns and sorting, but never its formulas and view filters, nor the Dataview queries of the vault; the preview only warns about the first two.
+- **History and restore.** A record of the structure operations, with a way to undo one. Today an operation is confirmed with its losses counted, and what it removes is gone.
 
 ### People
 
