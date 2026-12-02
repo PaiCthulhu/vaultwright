@@ -378,8 +378,11 @@ function isEmptyRaw(raw: unknown): boolean {
   )
 }
 
-/** Converte um item escalar de lista em texto; undefined = item vazio (sai); null = não cabe. */
-function listItem(item: unknown): string | undefined | null {
+/**
+ * Converte um item escalar de lista em texto; undefined = item vazio (sai); null = não cabe.
+ * É a regra do texto de um item no build, e as operações de opção a usam também.
+ */
+export function listItem(item: unknown): string | undefined | null {
   if (item === null || item === undefined) return undefined
   if (typeof item === 'string') {
     const t = item.trim()

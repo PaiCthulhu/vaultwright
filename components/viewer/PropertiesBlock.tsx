@@ -21,6 +21,10 @@ import {
   NO_LOCAL_PROPERTIES, localWins, mergeProperties, pruneLocalProperties, staleValues, withLocal,
   type LocalProperties, type LocalProperty,
 } from '@/lib/property-local'
+import {
+  pruneLocalColors, setLocalColor, undoLocalColor, withLocalColors, type LocalColors,
+} from '@/lib/property-options'
+import type { ChipColor } from '@/lib/property-color'
 
 // Bloco Propriedades, montado no segmento `properties` (o slot que o builder deixa no HTML).
 // Usa a mesma marcação e as mesmas classes do <details> que o builder gravava no HTML, para
@@ -216,6 +220,8 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   const [active, setActive] = useState<Active | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [visLocal, setVisLocal] = useState<ReadonlyMap<string, LocalVisibility>>(() => new Map())
+  // A cor trocada de uma opção no menu, enquanto o build não a traz (por linha, por nome em NFC).
+  const [colorLocal, setColorLocal] = useState<LocalColors>(() => new Map())
   const ops = useBaseOps(edit?.slug ?? '', edit?.manage)
   const [orderLocal, setOrderLocal] = useState<LocalOrder | null>(null)
   const [orderSaving, setOrderSaving] = useState(false)
@@ -231,6 +237,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     setSeen(properties)
     setLocal(l => pruneLocalProperties(properties, l))
     setVisLocal(v => pruneVisibility(properties, v))
+    setColorLocal(c => pruneLocalColors(c, properties))
     setOrderLocal(o => (o && !o.stale.includes(keyOrder(properties)) ? null : o))
   }
 
@@ -243,12 +250,12 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
 
   const rows = useMemo(() => {
     const merged = mergeProperties(properties, local)
-    const shown = visLocal.size === 0 ? merged : merged.map(p => {
+    const shown = visLocal.size === 0 && colorLocal.size === 0 ? merged : merged.map(p => {
       const v = visLocal.get(p.key)
-      return v ? withVisibility(p, v.to) : p
+      return withLocalColors(v ? withVisibility(p, v.to) : p, colorLocal.get(p.key))
     })
     return orderLocal ? applyOrder(shown, orderLocal.keys) : shown
-  }, [properties, local, visLocal, orderLocal])
+  }, [properties, local, visLocal, colorLocal, orderLocal])
   // As escondidas pela base vão para o fim, atrás do "Mais N propriedades".
   const visibleRows = rows.filter(p => !isHidden(p))
   const hiddenRows = rows.filter(isHidden)
@@ -301,6 +308,19 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     }
     const target = row.querySelector<HTMLElement>(FOCUS_CONFIRM) ?? row.querySelector<HTMLElement>(FOCUS_CONTROL)
     target?.focus()
+  })
+
+  // A falha de uma visibilidade que chegou depois de o menu sumir (a linha foi para trás do "Mais N"
+  // e voltou): o foco, que caiu no body com o menu, vai para o nome da linha.
+  const keyFocus = useRef<string | null>(null)
+  useEffect(() => {
+    const key = keyFocus.current
+    if (key === null) return
+    keyFocus.current = null
+    const now = document.activeElement
+    if (now && now !== document.body) return
+    const buttons = bodyRef.current?.querySelectorAll<HTMLElement>('.vault-prop-keybtn') ?? []
+    Array.from(buttons).find(b => b.textContent === key)?.focus()
   })
 
   function rememberFocus() {
@@ -373,6 +393,16 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     })
     const row = rows.find(p => p.key === key)
     if (rowEl && row && !showHidden && isHidden(withVisibility(row, v))) focusRow.current = rowEl
+  }
+
+  // Cor de uma opção escolhida no menu: vale na página já (as `colors` da linha e os chips de texto
+  // com aquele nome). Devolve como desfazê-la, se a gravação falhar.
+  function optionColor(key: string, name: string, color: ChipColor): () => void {
+    const prev = colorLocal.get(key)?.get(nfc(name))
+    const next = setLocalColor(colorLocal, serverRef.current.find(p => p.key === key), key, name, color)
+    const entry = next.get(key)!.get(nfc(name))!
+    setColorLocal(next)
+    return () => setColorLocal(m => undoLocalColor(m, key, entry, prev))
   }
 
   function openEditor(p: PageProperty) {
@@ -513,8 +543,11 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
         <PropertyIcon row={p} />
         {ops ? (
           <PropertyMenu
-            row={p} ops={ops} onVisibility={applyVisibility}
-            onFailure={(key, errorKey) => setNotice({ key, errorKey })}
+            row={p} ops={ops} onVisibility={applyVisibility} onOptionColor={optionColor}
+            onFailure={(key, errorKey) => {
+              keyFocus.current = key
+              setNotice({ key, errorKey })
+            }}
           />
         ) : p.key}
         {showLocks && p.locked ? <LockIcon reason={p.locked} /> : null}

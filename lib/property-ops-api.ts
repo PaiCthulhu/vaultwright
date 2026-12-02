@@ -8,6 +8,8 @@ import {
   OperationLostChanged, OperationRefused, REFUSAL_MESSAGES, isCreatableFormat, type CreatableFormat, type PropertyOp,
 } from '@/lib/property-ops'
 import { PropertyError } from '@/lib/property-messages'
+import { isValidOptionName } from '@/builder/vaultwright'
+import { nfc } from '@/lib/nfc'
 
 export const MAX_KEY_CHARS = 1000
 
@@ -32,13 +34,19 @@ export function onlyFields(data: Record<string, unknown>, required: string[], op
 
 const keyField = (v: unknown): v is string => typeof v === 'string' && v !== '' && v.length <= MAX_KEY_CHARS
 
-// Os campos de cada operação. As de opção (`rename-option`, `delete-option`) ainda não existem.
+// Nome de opção: texto que, aparado e em NFC, não é vazio, não tem quebra de linha e tem até
+// 10.000 caracteres.
+const optionField = (v: unknown): v is string => typeof v === 'string' && isValidOptionName(nfc(v.trim()))
+
+// Os campos de cada operação.
 const OP_FIELDS: Record<string, string[]> = {
   create: ['kind', 'key', 'format'],
   rename: ['kind', 'key', 'to'],
   duplicate: ['kind', 'key'],
   retype: ['kind', 'key', 'format'],
   delete: ['kind', 'key'],
+  'rename-option': ['kind', 'key', 'option', 'to'],
+  'delete-option': ['kind', 'key', 'option'],
 }
 
 /** A operação do corpo, conferida campo a campo; `null` quando ela não tem a forma de nenhuma. */
@@ -49,9 +57,14 @@ export function parseOp(raw: unknown): PropertyOp | null {
   if (typeof kind !== 'string' || !Object.hasOwn(OP_FIELDS, kind)) return null
   if (!onlyFields(op, OP_FIELDS[kind])) return null
   if (!keyField(op.key)) return null
-  if (Object.hasOwn(op, 'to') && !keyField(op.to)) return null
+  // Nas operações de opção, `to` é o nome novo da opção, não de uma chave.
+  const option = kind === 'rename-option' || kind === 'delete-option'
+  if (Object.hasOwn(op, 'to') && !(option ? optionField(op.to) : keyField(op.to))) return null
+  if (Object.hasOwn(op, 'option') && !optionField(op.option)) return null
   if (Object.hasOwn(op, 'format') && !isCreatableFormat(op.format)) return null
   switch (kind) {
+    case 'rename-option': return { kind, key: op.key, option: op.option as string, to: op.to as string }
+    case 'delete-option': return { kind, key: op.key, option: op.option as string }
     case 'create': return { kind, key: op.key, format: op.format as CreatableFormat }
     case 'retype': return { kind, key: op.key, format: op.format as CreatableFormat }
     case 'rename': return { kind, key: op.key, to: op.to as string }

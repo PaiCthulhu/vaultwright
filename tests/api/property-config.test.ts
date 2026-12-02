@@ -520,3 +520,284 @@ describe('com operação de estrutura', () => {
     expect(blocked.json.code).toBe('operation')
   })
 })
+
+describe('opções', () => {
+  const OPTIONS_CONFIG = {
+    ...CONFIG,
+    properties: { ...CONFIG.properties, topics: { colors: { space: 'blue' } } },
+    bases: {
+      ...CONFIG.bases,
+      [BASE]: {
+        order: ['rating'],
+        properties: {
+          cover: {},
+          genre: {
+            format: 'multi-select',
+            options: [{ name: 'rpg', color: 'red', custom: { hex: '#ff0000', opacity: 50 } }, { name: 'fps' }],
+          },
+          guarded: { format: 'select', options: [{ name: 'a' }], protected: true },
+        },
+      },
+    },
+  }
+  const change = async (c: unknown, ver?: string) => patch({ base: BASE, version: ver ?? (await version()), change: c })
+  const baseProps = () => config().bases[BASE].properties
+  function gate() {
+    let release!: () => void
+    const p = new Promise<void>(res => { release = res })
+    opHooks.beforeNote = () => p
+    return release
+  }
+
+  beforeEach(async () => {
+    v.write(CONFIG_FILE, `${JSON.stringify(OPTIONS_CONFIG, null, 2)}\n`)
+    v.write('Games/N1.md', note('status: todo\nrating: 1\ngenre:\n  - rpg\n  - indie\nguarded: a\ntopics:\n  - space\n  - ocean\n'))
+    v.write('Games/N2.md', note('status: todo\nrating: 2\ngenre:\n  - fps\ntopics:\n  - zoo\n'))
+    v.write('Games/N3.md', note('status: todo\nrating: 3\ngenre:\n  - ação\n'))
+    await buildVault(v.vault, { dataRoot: path.join(root, 'data') })
+    vi.mocked(console.log).mockClear()
+    runRebuild.mockClear()
+  })
+
+  it('a leitura traz a lista de cada chave de seleção: as declaradas e depois as usadas, em pt-BR', async () => {
+    const r = await get()
+    expect(r.json.options.genre).toEqual([
+      { name: 'rpg', color: 'red', custom: { hex: '#ff0000', opacity: 50 }, declared: true },
+      { name: 'fps', declared: true },
+      { name: 'ação', declared: false },
+      { name: 'indie', declared: false },
+    ])
+    // Sem options na base: o select geral inteiro, com as cores, é o que a primeira mudança gravaria.
+    expect(r.json.options.status).toEqual([{ name: 'todo', declared: true }, { name: 'done', color: 'green', declared: true }])
+    // Sem select geral: os usados em pt-BR, com as cores gerais.
+    expect(r.json.options.topics).toEqual([
+      { name: 'ocean', declared: true }, { name: 'space', color: 'blue', declared: true }, { name: 'zoo', declared: true },
+    ])
+    expect(Object.hasOwn(r.json.options, 'rating')).toBe(false)
+  })
+
+  it('criar: acrescenta no fim, devolve a lista, loga e pede build', async () => {
+    const r = await change({ kind: 'create-option', key: 'genre', name: ' moba ' })
+    expect(r.status).toBe(200)
+    expect(baseProps().genre.options).toEqual([
+      { name: 'rpg', color: 'red', custom: { hex: '#ff0000', opacity: 50 } }, { name: 'fps' }, { name: 'moba' },
+    ])
+    expect(r.json.options.genre.map((o: { name: string }) => o.name)).toEqual(['rpg', 'fps', 'moba', 'ação', 'indie'])
+    expect(logs()).toEqual([`[properties] config "ana" "v" "${BASE}" create-option "genre" "moba"`])
+    expect(runRebuild).toHaveBeenCalledTimes(1)
+  })
+
+  it('a primeira mudança numa chave sem options grava a lista inteira antes', async () => {
+    expect((await change({ kind: 'create-option', key: 'status', name: 'doing' })).status).toBe(200)
+    expect(baseProps().status.options).toEqual([{ name: 'todo' }, { name: 'done', color: 'green' }, { name: 'doing' }])
+    expect((await change({ kind: 'color-option', key: 'topics', name: 'zoo', color: 'pink' })).status).toBe(200)
+    expect(baseProps().topics.options).toEqual([{ name: 'ocean' }, { name: 'space', color: 'blue' }, { name: 'zoo', color: 'pink' }])
+  })
+
+  it('criar um nome que já está na lista (em NFC, aparado, declarado ou só usado): 422 exists, nada gravado', async () => {
+    const before = configText()
+    for (const name of [' fps', 'indie', 'ação']) {
+      const r = await change({ kind: 'create-option', key: 'genre', name })
+      expect(r.status).toBe(422)
+      expect(r.json).toMatchObject({ code: 'exists', error: 'Já existe uma opção com esse nome nesta propriedade' })
+    }
+    expect(configText()).toBe(before)
+  })
+
+  it.each([
+    ['vazio', ''],
+    ['só espaços', '   '],
+    ['quebra de linha', 'a\nb'],
+    ['longo demais', 'x'.repeat(10_001)],
+    ['não texto', 5],
+  ])('nome %s: 400 e nada gravado', async (_, name) => {
+    const before = configText()
+    expect((await change({ kind: 'create-option', key: 'genre', name })).status).toBe(400)
+    expect((await change({ kind: 'color-option', key: 'genre', name, color: 'blue' })).status).toBe(400)
+    expect((await change({ kind: 'order-options', key: 'genre', names: ['rpg', name] })).status).toBe(400)
+    expect(configText()).toBe(before)
+  })
+
+  it('cor fora das 10, campo a mais ou lista vazia: 400', async () => {
+    expect((await change({ kind: 'color-option', key: 'genre', name: 'rpg', color: 'teal' })).status).toBe(400)
+    expect((await change({ kind: 'create-option', key: 'genre', name: 'x', color: 'red' })).status).toBe(400)
+    expect((await change({ kind: 'order-options', key: 'genre', names: [] })).status).toBe(400)
+  })
+
+  it('reordenar: a lista inteira numa ordem nova; as usadas que vieram passam a ser declaradas', async () => {
+    const r = await change({ kind: 'order-options', key: 'genre', names: ['indie', 'fps', 'ação', 'rpg'] })
+    expect(r.status).toBe(200)
+    expect(baseProps().genre.options).toEqual([
+      { name: 'indie' }, { name: 'fps' }, { name: 'ação' }, { name: 'rpg', color: 'red', custom: { hex: '#ff0000', opacity: 50 } },
+    ])
+    expect(r.json.options.genre.every((o: { declared: boolean }) => o.declared)).toBe(true)
+    expect(logs()).toEqual([`[properties] config "ana" "v" "${BASE}" order-options "genre" "indie" "fps" "ação" "rpg"`])
+  })
+
+  it.each([
+    ['faltando uma', ['rpg', 'fps', 'ação']],
+    ['com uma a mais', ['rpg', 'fps', 'ação', 'indie', 'moba']],
+    ['repetida', ['rpg', 'fps', 'ação', 'indie', 'rpg']],
+  ])('reordenar com nomes diferentes da lista (%s): 409 options com o estado atual, nada gravado', async (_, names) => {
+    const before = configText()
+    const r = await change({ kind: 'order-options', key: 'genre', names })
+    expect(r.status).toBe(409)
+    expect(r.json.code).toBe('options')
+    expect(r.json.version).toBe(await version())
+    expect(r.json.options.genre).toHaveLength(4)
+    expect(r.json.base.properties.genre.options).toHaveLength(2)
+    expect(configText()).toBe(before)
+  })
+
+  it('colorir: troca a cor e tira o custom; uma usada não declarada entra no fim com a cor', async () => {
+    expect((await change({ kind: 'color-option', key: 'genre', name: 'rpg', color: 'default' })).status).toBe(200)
+    expect((await change({ kind: 'color-option', key: 'genre', name: 'indie', color: 'purple' })).status).toBe(200)
+    expect(baseProps().genre.options).toEqual([
+      { name: 'rpg', color: 'default' }, { name: 'fps' }, { name: 'indie', color: 'purple' },
+    ])
+    expect(logs()[1]).toBe(`[properties] config "ana" "v" "${BASE}" color-option "genre" "indie" "purple"`)
+  })
+
+  it('colorir uma opção que não está na lista: 422 option', async () => {
+    const r = await change({ kind: 'color-option', key: 'genre', name: 'moba', color: 'blue' })
+    expect(r.status).toBe(422)
+    expect(r.json.code).toBe('option')
+  })
+
+  it('chave protegida: criar, reordenar e colorir passam', async () => {
+    expect((await change({ kind: 'create-option', key: 'guarded', name: 'b' })).status).toBe(200)
+    expect((await change({ kind: 'order-options', key: 'guarded', names: ['b', 'a'] })).status).toBe(200)
+    expect((await change({ kind: 'color-option', key: 'guarded', name: 'a', color: 'yellow' })).status).toBe(200)
+    expect(baseProps().guarded).toEqual({ format: 'select', options: [{ name: 'b' }, { name: 'a', color: 'yellow' }], protected: true })
+  })
+
+  it('chave que não é de seleção: 422 option; chave que a base não tem: 422 name', async () => {
+    const r = await change({ kind: 'create-option', key: 'rating', name: 'x' })
+    expect(r.status).toBe(422)
+    expect(r.json.code).toBe('option')
+    expect((await change({ kind: 'create-option', key: 'nada', name: 'x' })).json.code).toBe('name')
+  })
+
+  it('versão velha: 409 com a versão, a base e as opções atuais', async () => {
+    const r = await change({ kind: 'create-option', key: 'genre', name: 'moba' }, 'velha')
+    expect(r.status).toBe(409)
+    expect(r.json).toMatchObject({ version: await version() })
+    expect(r.json.options.genre).toHaveLength(4)
+  })
+
+  it('operação em andamento nesta base: 409 operation, nada gravado', async () => {
+    const ver = await version()
+    const release = gate()
+    await startOperation(v.vault, BASE, { kind: 'create', key: 'mood', format: 'text' }, { confirmedLost: 0, username: 'ana' })
+    const before = configText()
+    for (const c of [
+      { kind: 'create-option', key: 'genre', name: 'moba' },
+      { kind: 'order-options', key: 'genre', names: ['fps', 'rpg', 'ação', 'indie'] },
+      { kind: 'color-option', key: 'genre', name: 'fps', color: 'blue' },
+    ]) {
+      const r = await change(c, ver)
+      expect(r.status).toBe(409)
+      expect(r.json.code).toBe('operation')
+    }
+    expect(configText()).toBe(before)
+    release()
+    await operationDone('v')
+  })
+
+  it('índice velho (o .vaultwright mudou depois do build): a lista vem das notas e a opção excluída não volta', async () => {
+    await startOperation(v.vault, BASE, { kind: 'delete-option', key: 'genre', option: 'fps' }, { confirmedLost: 10, username: 'ana' })
+    await operationDone('v')
+    expect(baseProps().genre.options.map((o: { name: string }) => o.name)).toEqual(['rpg'])
+    // Sem build no meio (o `runRebuild` é falso): o índice ainda traz `fps` em primeiro.
+    const r = await get()
+    expect(r.json.options.genre.map((o: { name: string }) => o.name)).toEqual(['rpg', 'ação', 'indie'])
+    const color = await change({ kind: 'color-option', key: 'genre', name: 'fps', color: 'blue' })
+    expect(color.status).toBe(422)
+    expect(color.json.code).toBe('option')
+    const stale = await change({ kind: 'order-options', key: 'genre', names: ['fps', 'rpg', 'ação', 'indie'] })
+    expect(stale.status).toBe(409)
+    expect(stale.json.code).toBe('options')
+    expect((await change({ kind: 'order-options', key: 'genre', names: ['indie', 'rpg', 'ação'] })).status).toBe(200)
+    expect((await change({ kind: 'create-option', key: 'genre', name: 'fps' })).status).toBe(200)
+    expect(baseProps().genre.options.map((o: { name: string }) => o.name)).toEqual(['indie', 'rpg', 'ação', 'fps'])
+  })
+
+  it('índice atual (o build começou depois da última mudança do .vaultwright): a lista vem do índice', async () => {
+    const past = new Date(Date.now() - 60_000)
+    fs.utimesSync(path.join(v.vault.path, CONFIG_FILE), past, past)
+    fs.utimesSync(path.join(v.vault.path, '.vaultwright'), past, past)
+    // Uma nota mudada depois do build só entra na lista com o próximo build.
+    v.write('Games/N2.md', note('status: todo\nrating: 2\ngenre:\n  - moba\n'))
+    const r = await get()
+    expect(r.json.options.genre.map((o: { name: string }) => o.name)).toEqual(['rpg', 'fps', 'ação', 'indie'])
+  })
+
+  it('a mudança confere a lista nas notas do disco, mesmo com o índice atual: o valor que saiu das notas não volta', async () => {
+    // Excluir um valor usado e não declarado não muda o `.vaultwright` (a base já declara options).
+    await startOperation(v.vault, BASE, { kind: 'delete-option', key: 'genre', option: 'indie' }, { confirmedLost: 10, username: 'ana' })
+    await operationDone('v')
+    const past = new Date(Date.now() - 60_000)
+    fs.utimesSync(path.join(v.vault.path, CONFIG_FILE), past, past)
+    fs.utimesSync(path.join(v.vault.path, '.vaultwright'), past, past)
+    // A leitura ainda mostra `indie` até o build; a mudança não a aceita nem a grava.
+    const ver = await version()
+    const stale = await change({ kind: 'order-options', key: 'genre', names: ['indie', 'fps', 'rpg', 'ação'] }, ver)
+    expect(stale.status).toBe(409)
+    expect(stale.json.code).toBe('options')
+    expect(stale.json.options.genre.map((o: { name: string }) => o.name)).toEqual(['rpg', 'fps', 'ação'])
+    const ok = await change({ kind: 'order-options', key: 'genre', names: ['fps', 'rpg', 'ação'] }, ver)
+    expect(ok.status).toBe(200)
+    expect(baseProps().genre.options.map((o: { name: string }) => o.name)).toEqual(['fps', 'rpg', 'ação'])
+    expect(ok.json.options.genre.map((o: { name: string }) => o.name)).toEqual(['fps', 'rpg', 'ação'])
+  })
+
+  it('a leitura traz as travas das operações de opção: tags passa, protected trava', async () => {
+    v.write('Games/N4.md', note('status: todo\ntags:\n  - a\n'))
+    await buildVault(v.vault, { dataRoot: path.join(root, 'data') })
+    const r = await get()
+    expect(r.json.locks.tags).toBe('reserved')
+    expect(Object.hasOwn(r.json.optionLocks, 'tags')).toBe(false)
+    expect(r.json.optionLocks.guarded).toBe('protected')
+  })
+
+  it('itens número, booleano e data: a lista do índice e a do disco são a mesma, e colorir e ordenar aceitam', async () => {
+    v.write('Games/N4.md', note('status: todo\nyears:\n  - 2019\n  - true\n  - 2024-01-05\n  - x\n'))
+    await buildVault(v.vault, { dataRoot: path.join(root, 'data') })
+    const fromDisk = (await get()).json.options.years
+    const past = new Date(Date.now() - 60_000)
+    fs.utimesSync(path.join(v.vault.path, CONFIG_FILE), past, past)
+    fs.utimesSync(path.join(v.vault.path, '.vaultwright'), past, past)
+    const fromIndex = (await get()).json.options.years
+    expect(fromDisk).toEqual(fromIndex)
+    expect(fromIndex.map((o: { name: string }) => o.name)).toEqual(['2019', '2024-01-05', 'true', 'x'])
+    const color = await change({ kind: 'color-option', key: 'years', name: '2019', color: 'blue' })
+    expect(color.status).toBe(200)
+    const order = await change({ kind: 'order-options', key: 'years', names: ['x', 'true', '2024-01-05', '2019'] })
+    expect(order.status).toBe(200)
+    expect(baseProps().years.options.map((o: { name: string }) => o.name)).toEqual(['x', 'true', '2024-01-05', '2019'])
+  })
+
+  it('o build pedido pela mudança, ao terminar, torna o índice válido de novo', async () => {
+    expect((await change({ kind: 'create-option', key: 'genre', name: 'moba' })).status).toBe(200)
+    // O build que a mudança pede começa logo depois dela (bem menos que 2 s).
+    const wrote = Date.now()
+    while (Date.now() <= wrote + 1) { /* um milissegundo inteiro depois da gravação */ }
+    await buildVault(v.vault, { dataRoot: path.join(root, 'data') })
+    // Uma nota mudada depois do build só entra na lista com o próximo build.
+    v.write('Games/N2.md', note('status: todo\nrating: 2\ngenre:\n  - novo\n'))
+    const r = await get()
+    expect(r.json.options.genre.map((o: { name: string }) => o.name)).toEqual(['rpg', 'fps', 'moba', 'ação', 'indie'])
+  })
+
+  it('o build que começou antes da mudança não vale', async () => {
+    const before = Date.now() - 500
+    expect((await change({ kind: 'create-option', key: 'genre', name: 'moba' })).status).toBe(200)
+    const index = path.join(root, 'data', 'v', 'index.json')
+    const meta = JSON.parse(fs.readFileSync(index, 'utf8'))
+    meta.startedAt = new Date(before).toISOString()
+    fs.writeFileSync(index, JSON.stringify(meta))
+    v.write('Games/N2.md', note('status: todo\nrating: 2\ngenre:\n  - novo\n'))
+    const r = await get()
+    expect(r.json.options.genre.map((o: { name: string }) => o.name)).toContain('novo')
+  })
+})

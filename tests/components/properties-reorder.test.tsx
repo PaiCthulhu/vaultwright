@@ -26,7 +26,7 @@ const ROWS: PageProperty[] = [
   { key: 'mood', type: 'text', value: null, html: '', missing: true },
 ]
 const CONFIG = { version: 'v1', base: { order: [], properties: {} }, uses: {}, locks: {}, otherBase: {}, orphan: false }
-const RUNNING: OpStatus = { state: 'running', base: BASE, op: { kind: 'delete', key: 'rating' }, done: 1, total: 4, failures: [] }
+const RUNNING: OpStatus = { state: 'running', base: BASE, op: { kind: 'delete', key: 'rating' }, done: 1, written: 1, total: 4, failures: [] }
 const STOPPED: OpStatus = { ...RUNNING, state: 'incomplete', done: 3 }
 
 const edit = (operation?: OpStatus): PropertiesEditContext => ({

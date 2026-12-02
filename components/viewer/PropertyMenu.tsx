@@ -1,18 +1,22 @@
 'use client'
 
 // Menu de uma propriedade, aberto pelo nome dela (só para quem edita, com `manageProperties`, numa
-// nota de base suportada): renomear (Enter no nome), Tipo, Visibilidade, Duplicar e Excluir.
-// Renomear, tipo, duplicar e excluir passam por uma prévia e uma confirmação dentro do menu; a
-// visibilidade grava na hora. Item que não pode agora fica apagado, com o motivo escrito.
+// nota de base suportada): renomear (Enter no nome), Tipo, Opções (só numa seleção), Visibilidade,
+// Duplicar e Excluir. Renomear, tipo, duplicar, excluir e renomear ou excluir uma opção passam por
+// uma prévia e uma confirmação dentro do menu; a visibilidade e as mudanças de opção que só mexem
+// na configuração (criar, ordem, cor) gravam na hora. Item que não pode agora fica apagado, com o
+// motivo escrito.
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import type { PageProperty } from '@/builder/types'
 import type { CreatableFormat, PropertyOp } from '@/lib/property-ops'
+import type { ChipColor } from '@/lib/property-color'
 import { previewOp, startOp } from '@/lib/property-ops-client'
 import {
   CREATABLE_FORMATS, OpConfirm, failureText, keyEntry, operationBlock, sameBase, useOpFlow, type BaseOps,
 } from '@/components/viewer/PropertyOperation'
+import { PropertyOptions } from '@/components/viewer/PropertyOptions'
 
 export type Visibility = 'always' | 'hide-empty' | 'hide'
 const VISIBILITIES: readonly Visibility[] = ['always', 'hide-empty', 'hide']
@@ -25,8 +29,33 @@ function rowFormat(p: PageProperty): string {
   return p.type === 'multitext' || p.type === 'tags' || p.type === 'aliases' ? 'multi-select' : p.type
 }
 
-// Foco do menu: o campo do nome e os itens, na ordem da tela.
-const NAV = 'input.vault-prop-keymenu-name, [role="menuitem"], [role="menuitemradio"]'
+// Foco do menu: os campos e os itens, na ordem da tela; de um grupo de cores, só a marcada (as
+// setas do lado andam dentro dele).
+const NAV = 'input.vault-prop-keymenu-name, input.vault-prop-keymenu-field, .vault-prop-keymenu-item, '
+  + '[role="radio"][tabindex="0"]'
+
+// Folga entre o menu e a borda da janela, e a altura mínima dele.
+const FIT_MARGIN = 8
+const FIT_MIN = 120
+
+/**
+ * Faz o menu caber na janela: abre para cima (`is-up`) quando não cabe embaixo da linha e há mais
+ * espaço em cima, e limita a altura ao espaço do lado escolhido (e a 70% da janela). A altura
+ * natural vem do `scrollHeight`, que não depende do limite já posto.
+ */
+function fitPopup(el: HTMLElement) {
+  const anchor = el.parentElement?.closest<HTMLElement>('.vault-prop') ?? el.parentElement
+  if (!anchor) return
+  const a = anchor.getBoundingClientRect()
+  const natural = Math.max(el.getBoundingClientRect().height, el.scrollHeight + el.offsetHeight - el.clientHeight)
+  const below = window.innerHeight - a.bottom - FIT_MARGIN
+  const above = a.top - FIT_MARGIN
+  const up = natural > below && above > below
+  el.classList.toggle('is-up', up)
+  el.style.maxHeight = Math.round(Math.max(FIT_MIN, Math.min(up ? above : below, window.innerHeight * 0.7))) + 'px'
+}
+
+type Panel = 'main' | 'type' | 'visibility' | 'options'
 
 function MenuItem({ label, reason, onSelect, radio, checked, className }: {
   label: string
@@ -54,17 +83,23 @@ function MenuItem({ label, reason, onSelect, radio, checked, className }: {
   )
 }
 
-export function PropertyMenu({ row, ops, onVisibility, onFailure }: {
+export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure }: {
   row: PageProperty
   ops: BaseOps
   /** Aplica a visibilidade na tela na hora (e a desfaz numa falha, com `row` nulo). */
   onVisibility: (key: string, visibility: Visibility, rowEl: HTMLElement | null) => void
-  /** Falha que chega depois de o menu sumir (a linha foi para trás do "mais"). */
+  /** Mostra a cor nova de uma opção na página na hora; devolve como desfazê-la. */
+  onOptionColor: (key: string, name: string, color: ChipColor) => () => void
+  /** Falha que chega depois de o menu sumir (a linha foi para trás do "mais", o menu fechou). */
   onFailure: (key: string, errorKey: string) => void
 }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
-  const [panel, setPanel] = useState<'main' | 'type' | 'visibility'>('main')
+  const [panel, setPanel] = useState<Panel>('main')
+  // No painel de opções: a opção aberta, ou null (a lista).
+  const [option, setOption] = useState<string | null>(null)
+  // A opção de onde se voltou para a lista, para o foco voltar a ela.
+  const lastOption = useRef<string | null>(null)
   const [name, setName] = useState(row.key)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -93,6 +128,7 @@ export function PropertyMenu({ row, ops, onVisibility, onFailure }: {
   function openMenu() {
     setOpen(true)
     setPanel('main')
+    setOption(null)
     setName(row.key)
     setError(null)
     cancel()
@@ -124,16 +160,38 @@ export function PropertyMenu({ row, ops, onVisibility, onFailure }: {
   })
 
   // Ao abrir, ao trocar de painel e ao mostrar ou fechar a confirmação, o foco vai para o
-  // primeiro controle do que está à mostra; na confirmação, para o Cancelar.
-  const showing = !open ? 'closed' : flow ? 'confirm:' + flow.phase : loading ? 'loading' : panel
+  // primeiro controle do que está à mostra; na confirmação, para o Cancelar; de volta à lista de
+  // opções, para a opção de onde se saiu.
+  const showing = !open ? 'closed' : flow ? 'confirm:' + flow.phase : loading ? 'loading'
+    : panel === 'options' && option !== null ? 'option:' + option : panel
   useEffect(() => {
     const el = popupRef.current
     if (!el || showing === 'loading') return
-    const target = showing.startsWith('confirm:')
-      ? el.querySelector<HTMLElement>('.vault-prop-op-actions .vault-prop-btn:not(.is-primary)')
-      : el.querySelector<HTMLElement>(NAV)
-    target?.focus()
+    let target: HTMLElement | null | undefined
+    if (showing.startsWith('confirm:')) {
+      target = el.querySelector<HTMLElement>('.vault-prop-op-actions .vault-prop-btn:not(.is-primary)')
+    } else if (showing === 'options' && lastOption.current !== null) {
+      const back = lastOption.current
+      target = Array.from(el.querySelectorAll<HTMLElement>('.vault-prop-option-open')).find(b => b.dataset.option === back)
+    }
+    lastOption.current = null
+    ;(target ?? el.querySelector<HTMLElement>(NAV))?.focus()
   }, [showing])
+
+  // O menu cabe na janela: medido depois de cada render com ele aberto (o painel e o conteúdo
+  // mudam a altura) e quando a janela muda de tamanho. Mexe só no DOM: a classe e o estilo não
+  // vêm de props, e o React não os reescreve.
+  useLayoutEffect(() => {
+    if (popupRef.current) fitPopup(popupRef.current)
+  })
+  useEffect(() => {
+    if (!open) return
+    const onResize = () => {
+      if (popupRef.current) fitPopup(popupRef.current)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [open])
 
   const config = ops.config
   const lock = config ? keyEntry(config.locks, row.key) ?? null : null
@@ -141,6 +199,12 @@ export function PropertyMenu({ row, ops, onVisibility, onFailure }: {
   const lockReason = lock ? t('propertyOps.refusal.' + lock) : null
   const opReason = blocked ? t(blocked) : null
   const renameReason = opReason ?? lockReason
+  // Renomear e excluir uma opção têm travas próprias (`optionLocks`: tags, aliases, título e capa
+  // aceitam); um servidor de antes não as manda, e valem as da chave.
+  const optionLock = config
+    ? (config.optionLocks === undefined ? lock : keyEntry(config.optionLocks, row.key) ?? null)
+    : null
+  const optionReason = opReason ?? (optionLock ? t('propertyOps.refusal.' + optionLock) : null)
   const retypeReason = opReason ?? lockReason ??
     (config && keyEntry(config.otherBase, row.key) !== undefined ? t('propertyOps.refusal.other-base') : null)
   // Reservada que aparece como linha só pode ser `parent` ou `order` numa nota comum (`tags` e
@@ -153,12 +217,20 @@ export function PropertyMenu({ row, ops, onVisibility, onFailure }: {
           : null
   // O motor não duplica chave escondida (`parent`/`order` aparecem como linha só numa nota comum).
   const duplicateReason = opReason ?? (reservedRow ? lockReason : null)
+  // Criar, ordenar e a cor das opções só mexem na configuração da base: a regra da visibilidade,
+  // sem a da chave reservada (uma chave protegida também pode).
+  const optionConfigReason = ops.status?.state === 'running' ? t('propertyOps.refusal.running')
+    : ops.status?.state === 'incomplete' && sameBase(ops.status.base, ops.base) ? t('propertyOps.error.operation')
+      : config?.orphan ? t('propertyOps.refusal.orphan')
+        : null
   const current = rowFormat(row)
+  const hasOptions = current === 'select' || current === 'multi-select'
   const visibility: Visibility = row.visibility ?? 'always'
 
-  function run(op: PropertyOp, title: string) {
+  function run(op: PropertyOp, title: string, option = false) {
     void ask({
       title,
+      option,
       preview: () => previewOp(ops.slug, ops.base, op),
       start: lost => startOp(ops.slug, ops.base, op, lost),
     })
@@ -201,24 +273,31 @@ export function PropertyMenu({ row, ops, onVisibility, onFailure }: {
       close()
       return
     }
-    if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || flow || !popupRef.current) return
+    // Uma seta que um controle já usou (a alça de uma opção move a opção) não anda pelo menu.
+    if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.defaultPrevented || flow || !popupRef.current) return
     const list = Array.from(popupRef.current.querySelectorAll<HTMLElement>(NAV))
     if (list.length === 0) return
     e.preventDefault()
-    const i = list.indexOf(document.activeElement as HTMLElement)
+    // Numa cor do grupo, a posição é a do grupo (só a marcada está na lista).
+    let active = document.activeElement as HTMLElement | null
+    if (active?.getAttribute('role') === 'radio') {
+      active = active.parentElement?.querySelector<HTMLElement>('[role="radio"][tabindex="0"]') ?? active
+    }
+    const i = list.indexOf(active as HTMLElement)
     const next = e.key === 'ArrowDown' ? (i + 1) % list.length : i <= 0 ? list.length - 1 : i - 1
     list[next].focus()
   }
 
   let body: ReactNode
   if (flow) {
-    // Cancelar volta ao painel principal do menu, não ao submenu de onde a operação saiu.
+    // Cancelar volta ao painel principal do menu, não ao submenu de onde a operação saiu; numa
+    // operação de opção, volta ao painel da opção.
     body = (
       <OpConfirm
         flow={flow} onConfirm={() => void confirm()}
         onCancel={() => {
           cancel()
-          setPanel('main')
+          if (panel !== 'options' || option === null) setPanel('main')
         }}
       />
     )
@@ -241,6 +320,25 @@ export function PropertyMenu({ row, ops, onVisibility, onFailure }: {
         />
         <MenuItem label={t('propertyOps.menu.back')} onSelect={() => setPanel('main')} className="is-back" />
       </div>
+    )
+  } else if (panel === 'options') {
+    body = (
+      <PropertyOptions
+        row={row} ops={ops} option={option}
+        onOpen={name => {
+          if (name === null) lastOption.current = option
+          setOption(name)
+        }}
+        onBack={() => {
+          setOption(null)
+          setPanel('main')
+        }}
+        onRun={(op, title) => run(op, title, true)}
+        onColor={(name, color) => onOptionColor(row.key, name, color)}
+        onFailure={errorKey => onFailure(row.key, errorKey)}
+        configReason={optionConfigReason}
+        opReason={optionReason}
+      />
     )
   } else if (panel === 'visibility') {
     body = (
@@ -274,6 +372,15 @@ export function PropertyMenu({ row, ops, onVisibility, onFailure }: {
         {renameReason !== null ? <span id={whyId} className="vault-prop-keymenu-why">{renameReason}</span> : null}
         <div role="menu" aria-label={t('propertyOps.menu.label', { key: row.key })}>
           <MenuItem label={t('propertyOps.menu.type')} reason={retypeReason} onSelect={() => setPanel('type')} className="has-sub" />
+          {hasOptions ? (
+            <MenuItem
+              label={t('propertyOps.menu.options')} className="has-sub"
+              onSelect={() => {
+                setOption(null)
+                setPanel('options')
+              }}
+            />
+          ) : null}
           <MenuItem label={t('propertyOps.menu.visibility')} reason={visibilityReason} onSelect={() => setPanel('visibility')} className="has-sub" />
           <MenuItem
             label={t('propertyOps.menu.duplicate')} reason={duplicateReason}

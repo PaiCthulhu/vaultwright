@@ -40,6 +40,7 @@ import {
   inferPropertyType,
   isNestedObject,
   isReadonlyProperty,
+  listItem,
   lookupPropertyType,
   normalizePropertyValue,
   resolvePropertyType,
@@ -59,6 +60,7 @@ import {
 } from '@/lib/frontmatter-edit'
 import {
   duplicateFrontmatterKey,
+  editListItems,
   insertFrontmatterKey,
   removeFrontmatterKey,
   renameFrontmatterKey,
@@ -68,6 +70,7 @@ import { findKey, foldKey, nfc } from '@/lib/nfc'
 import { updateObsidianTypes, type MutableTypes } from '@/lib/obsidian-types'
 import { convertValue, hasSeconds, keepsSeconds, type CreatableFormat } from '@/lib/property-convert'
 import { PropertyError } from '@/lib/property-messages'
+import { chipColor, isChipColor, type ChipColor } from '@/lib/property-color'
 import {
   STAMP_EVERY_MS,
   claimPending,
@@ -84,7 +87,7 @@ import {
 import { MAX_EDIT_ATTEMPTS, readPropertyConfig } from '@/lib/property-store'
 import { scannedVaultFile } from '@/lib/pending-page'
 import { runRebuild, type RebuildResult } from '@/lib/rebuild'
-import { decodeUtf8, readVaultwright, updateVaultwright } from '@/lib/vaultwright-store'
+import { decodeUtf8, optionList, readVaultwright, updateVaultwright } from '@/lib/vaultwright-store'
 import { codeOf, isLocked, overLocks, replaceFileIfUnchanged, withVaultLock } from '@/lib/vault-write'
 
 // ─── Tipos públicos ───────────────────────────────────────────────────────────
@@ -97,7 +100,7 @@ export type PropertyOp =
   | { kind: 'duplicate'; key: string }
   | { kind: 'retype'; key: string; format: CreatableFormat }
   | { kind: 'delete'; key: string }
-  // Tipos já previstos; a execução chega numa Task seguinte.
+  // Opções de uma chave de seleção (única ou múltipla): trocam o valor nas notas do grupo.
   | { kind: 'rename-option'; key: string; option: string; to: string }
   | { kind: 'delete-option'; key: string; option: string }
 
@@ -117,6 +120,7 @@ export type RefusalCode =
   | 'pending'
   | 'running'
   | 'disabled'
+  | 'option'
 
 export interface OpPreview {
   /** Notas do grupo que a operação considera (sem as que ficam de fora). */
@@ -127,16 +131,30 @@ export interface OpPreview {
   lost: number
   /** Notas listadas fora do grupo que também têm a chave. */
   outside: number
+  /**
+   * Notas do grupo que já se sabe que vão falhar (a chave em duas grafias, frontmatter ilegível,
+   * arquivo que não é UTF-8): ficam como falha da rodada, para o Continuar.
+   */
+  failing: number
   skipped: { reason: 'conflict' | 'hidden' | 'unreadable'; count: number }[]
   warnings: ('formula' | 'view-filter' | 'base-file')[]
   refusal?: { code: RefusalCode; detail?: string }
+  /**
+   * Só na prévia do que falta (`previewContinue`): as notas que ficariam sem a operação num
+   * Abandonar agora (as que faltam e ainda não estão no estado final), o número que o resultado
+   * do Abandonar lista.
+   */
+  left?: number
 }
 
 export interface OpStatus {
   state: 'idle' | 'running' | 'incomplete' | 'done'
   base?: string
   op?: PropertyOp
+  /** Notas já conferidas (gravadas, já no estado final ou com falha): o progresso. */
   done: number
+  /** Notas gravadas por esta operação, em todas as rodadas: o número do log. */
+  written: number
   total: number
   failures: { path: string; reason: string }[]
 }
@@ -157,15 +175,33 @@ export const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
   pending: 'Há uma operação pendente neste vault',
   running: 'Há uma operação em andamento neste vault',
   disabled: 'A gestão de propriedades está desligada neste vault',
+  option: 'A opção não existe nesta propriedade',
+}
+
+/**
+ * Nas operações de opção, `exists` e `name` falam da opção, não da propriedade. Só o texto muda:
+ * o código é o mesmo.
+ */
+export const OPTION_REFUSAL_MESSAGES: Partial<Record<RefusalCode, string>> = {
+  exists: 'Já existe uma opção com esse nome nesta propriedade',
+  name: 'Nome de opção inválido',
+}
+
+/** O texto de uma recusa, com o das operações de opção quando é uma delas. */
+export function refusalMessage(code: RefusalCode, op?: Pick<PropertyOp, 'kind'>): string {
+  const option = op?.kind === 'rename-option' || op?.kind === 'delete-option'
+  return (option ? OPTION_REFUSAL_MESSAGES[code] : undefined) ?? REFUSAL_MESSAGES[code]
 }
 
 export class OperationRefused extends Error {
+  /** `op`: a operação recusada, para o texto de `exists` e `name` falar da opção quando é uma delas. */
   constructor(
     readonly code: RefusalCode,
     readonly detail?: string,
     readonly preview?: OpPreview,
+    op?: Pick<PropertyOp, 'kind'>,
   ) {
-    super(detail ? `${REFUSAL_MESSAGES[code]}: ${detail}` : REFUSAL_MESSAGES[code])
+    super(detail ? `${refusalMessage(code, op)}: ${detail}` : refusalMessage(code, op))
   }
 }
 
@@ -239,6 +275,22 @@ export function keyLock(
   if (ctx.view.isProtected(key)) return 'protected'
   if (isReadonlyProperty(ctx.config, key)) return 'readonly'
   if (isTitleOrCover(key, ctx.vault)) return 'title-property'
+  return null
+}
+
+/**
+ * O que impede renomear ou excluir uma opção da chave: a chave escondida (`reserved`), `filter`,
+ * `protected` e `readonly`. Ao contrário do `keyLock`, `tags`, `aliases` e as propriedades de título
+ * e de capa aceitam: a operação só troca valores, não a chave.
+ */
+export function optionKeyLock(
+  key: string,
+  ctx: { config: PropertyConfig; view: BaseView; filterKeys: readonly string[] },
+): RefusalCode | null {
+  if (isHiddenProperty(key, true)) return 'reserved'
+  if (ctx.filterKeys.some(k => foldKey(k) === foldKey(key))) return 'filter'
+  if (ctx.view.isProtected(key)) return 'protected'
+  if (isReadonlyProperty(ctx.config, key)) return 'readonly'
   return null
 }
 
@@ -474,7 +526,7 @@ async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
 
 /** O que o início decide e Continuar repete igual; vai na pendência. */
 interface OpPlan {
-  kind: 'create' | 'rename' | 'duplicate' | 'retype' | 'delete'
+  kind: 'create' | 'rename' | 'duplicate' | 'retype' | 'delete' | 'rename-option' | 'delete-option'
   /** A chave (no criar, o nome novo já normalizado). */
   key: string
   to?: string
@@ -505,6 +557,15 @@ interface OpPlan {
    * antes deste campo não o tem, e as notas dela não se reordenam.
    */
   order?: string[]
+  /** Renomear e excluir opção: a opção (aparada, em NFC). O nome novo vai em `to`. */
+  option?: string
+  /** Renomear opção: a cor que a opção tinha na tela, gravada quando ela não tinha cor. */
+  color?: ChipColor
+  /**
+   * Opções: os valores usados no grupo no início (aparados, em NFC, em ordem pt-BR), a semente da
+   * lista quando a base ainda não declara `options` (`MutableBase.fillOptions`).
+   */
+  seed?: string[]
 }
 
 type Decision = { ok: true; plan: OpPlan } | { ok: false; code: RefusalCode; detail?: string }
@@ -617,6 +678,8 @@ function orderAfter(order: readonly string[], plan: OpPlan): string[] {
     case 'delete':
       return items.filter(v => foldKey(v) !== foldKey(plan.key))
     case 'retype':
+    case 'rename-option':
+    case 'delete-option':
       return items
   }
 }
@@ -761,9 +824,95 @@ function decideOp(a: Analysis, op: PropertyOp): Decision {
       const r = checkExisting(op.key, true)
       return r ?? { ok: true, plan: { kind: 'delete', key: op.key } }
     }
-    default:
-      throw new Error('Operação ainda não implementada')
+    case 'rename-option':
+    case 'delete-option': {
+      // Só a chave escondida, o filtro, `protected` e `readonly` impedem: tags, aliases, título e
+      // capa aceitam, já que a operação só troca valores. Sem a chave não há opção.
+      if (isHiddenProperty(op.key, true)) return refuse('reserved')
+      if (!inGroup(op.key)) return refuse('option', 'A propriedade não existe nesta base')
+      const lock = optionKeyLock(op.key, { config: a.config, view, filterKeys: a.group.filterKeys })
+      if (lock) return refuse(lock)
+      const uses = groupKeys(a, op.key)
+      const declaredFormat = view.declared(op.key)?.format
+      const fromType = lookupPropertyType(a.config, op.key)
+      const type = groupType(a, op.key) ?? (declaredFormat ? FORMAT_DISK_TYPE[declaredFormat] : 'text')
+      const format = view.format(op.key, type)
+      if (format !== 'select' && format !== 'multi-select') return refuse('option', 'A propriedade não é de seleção')
+      const seed = usedOptions(uses, a.config)
+      // A lista da tela (`optionList`): as opções declaradas, ou a semente com os valores coloridos
+      // fora do select geral, e depois os usados.
+      const list = new Set(optionList(a.config, view, op.key, seed).map(o => nfc(o.name.trim())))
+      const option = nfc(op.option.trim())
+      if (!list.has(option)) return refuse('option')
+      const plan: OpPlan = { kind: op.kind, key: op.key, option, seed, ...(fromType ? { fromType } : {}) }
+      if (op.kind === 'rename-option') {
+        const to = nfc(op.to.trim())
+        if (!isValidOptionName(to)) return refuse('name')
+        if (list.has(to)) return refuse('exists')
+        // A cor do hash é a da grafia da linha na tela (a da operação), quando alguma nota a usa.
+        const spelling = uses.some(u => u.key === op.key) ? op.key : uses[0]?.key ?? op.key
+        // Um nome com cara de data mudaria o tipo inferido do valor de texto, como a edição de valor
+        // recusa: na seleção única, e em cada nota que guarda a opção como valor solto.
+        const changesType = (key: string, raw: unknown) =>
+          resolvePropertyType(key, to, a.config) !== resolvePropertyType(key, raw, a.config)
+        if ((format === 'select' && changesType(spelling, option))
+          || uses.some(u => !Array.isArray(u.raw) && scalarText(u.key, u.raw, fromType) === option && changesType(u.key, u.raw))) {
+          return refuse('name', 'o nome novo mudaria o tipo da propriedade nas notas')
+        }
+        plan.to = to
+        plan.color = chipColor(spelling, option, Object.fromEntries(view.colors(op.key) ?? []))
+      }
+      return { ok: true, plan }
+    }
   }
+}
+
+/**
+ * Os valores de seleção que as notas do grupo da base usam agora, lidos do disco uma vez: a função
+ * devolve os de cada chave (a regra de `usedOptions`). É o que a configuração da base usa para
+ * decidir uma mudança, e para mostrar a lista quando o índice do último build (`base-values.json`)
+ * já não vale (`lib/property-config.ts`).
+ */
+export async function groupUsedOptions(vault: VaultConfig, base: string): Promise<(key: string) => string[]> {
+  const a = await analyze(vault, base)
+  return key => usedOptions(groupKeys(a, key), a.config)
+}
+
+/**
+ * O texto de um item de lista como o build o mostra e o põe no índice de valores (`listItem`:
+ * texto aparado, número e booleano como texto, data como `YYYY-MM-DD`), em NFC; null quando o
+ * item não tem texto (vazio, nulo, mapa, lista).
+ */
+function itemText(item: unknown): string | null {
+  const t = listItem(item)
+  return typeof t === 'string' ? nfc(t) : null
+}
+
+/**
+ * O texto de um valor solto (não lista) como o build o põe no índice: no tipo `text` (o declarado,
+ * senão o inferido), o valor como texto (`listItem`); num tipo de lista, o texto solto aparado
+ * (`tags: foo`); em outro tipo (número, data, checkbox sem declaração de texto), null. `fromType`
+ * é o tipo declarado no `types.json` (o do início, no plano).
+ */
+function scalarText(key: string, raw: unknown, fromType: PropertyType | undefined): string | null {
+  const type = fromType ?? inferPropertyType(key, raw)
+  if (type === 'text') return itemText(raw)
+  if (LIST_PROPERTY_TYPES.has(type) && typeof raw === 'string') return itemText(raw)
+  return null
+}
+
+// Os valores de uma seleção usados nas notas, como o build os põe no índice de valores: os valores
+// soltos (`scalarText`) e os itens das listas (`itemText`), aparados, em NFC, uma vez cada, em ordem
+// pt-BR. A linha que o build trava (chave `readonly`, valor aninhado, imagem do vault) não entra, e
+// um nome que não serve de opção (vazio, quebra de linha, longo demais) fica de fora.
+function usedOptions(uses: readonly { key: string; raw: unknown }[], config: PropertyConfig): string[] {
+  const names = new Set<string>()
+  for (const { key, raw } of uses) {
+    if (isReadonlyProperty(config, key) || isNestedObject(raw) || citesImage(raw)) continue
+    const texts = Array.isArray(raw) ? raw.map(itemText) : [scalarText(key, raw, lookupPropertyType(config, key))]
+    for (const n of texts) if (n !== null && isValidOptionName(n)) names.add(n)
+  }
+  return [...names].sort(compareText)
 }
 
 // ─── Uma nota ─────────────────────────────────────────────────────────────────
@@ -892,8 +1041,55 @@ function planEdit(text: string, plan: OpPlan, done?: Done): NotePlan {
       if (!after.ok) return fail(REFUSAL_REASONS[after.reason])
       return { ...r, value: normalizePropertyValue(target, after.data[key]).value as PropertyValue }
     }
+    case 'rename-option':
+    case 'delete-option':
+      return planOptionEdit(text, data, from, plan)
   }
 }
+
+// Renomear ou excluir a opção numa nota. Um valor solto igual à opção (`scalarText`) vira o nome
+// novo ou fica vazio. Numa lista, só o item da opção (`itemText`) muda: vira o nome novo (ou sai, se
+// a nota já tem o nome novo ou se a opção se repete) ou sai, e os outros itens ficam como estão
+// escritos (`editListItems`). Quando a lista não se reescreve item por item (lista em flow, item em
+// várias linhas), ela se regrava inteira só se os outros itens forem textos, que perdem no máximo
+// aspas e espaços nas pontas; senão a nota é falha prevista. Só excluir perde valor.
+function planOptionEdit(text: string, data: Record<string, unknown>, from: string[], plan: OpPlan): NotePlan {
+  const option = plan.option!
+  const to = plan.kind === 'rename-option' ? plan.to! : null
+  const holds = (k: string, raw: unknown) =>
+    Array.isArray(raw) ? raw.some(item => itemText(item) === option) : scalarText(k, raw, plan.fromType) === option
+  if (from.length > 1) return from.some(k => holds(k, data[k])) ? fail(TWO_SPELLINGS) : SAME
+  if (from.length === 0) return SAME
+  const key = from[0]
+  const raw = data[key]
+  if (!holds(key, raw)) return SAME
+  if (!Array.isArray(raw)) {
+    return fromEdit(editFrontmatterValue(text, key, { type: 'text', value: to }), to === null)
+  }
+  if (isNestedObject(raw)) return fail('A propriedade tem valor aninhado')
+  const texts = raw.map(itemText)
+  const edits = new Map<number, string | null>()
+  let placed = to === null || texts.some(t => t === to)
+  texts.forEach((t, i) => {
+    if (t !== option) return
+    edits.set(i, placed ? null : to)
+    placed = true
+  })
+  const r = editListItems(text, key, edits)
+  if (r.ok || r.reason !== 'unsupported') return fromEdit(r, to === null)
+  // A lista inteira de novo: só quando os outros itens são textos (perdem só aspas e espaços).
+  if (!raw.every((item, i) => edits.has(i) || (typeof item === 'string' && item.trim() !== ''))) {
+    return fail(LIST_NOT_REWRITABLE)
+  }
+  const next = raw.flatMap((item, i) => {
+    if (!edits.has(i)) return [(item as string).trim()]
+    const v = edits.get(i)
+    return v === null || v === undefined ? [] : [v]
+  })
+  return fromEdit(editFrontmatterValue(text, key, { type: 'multitext', value: next }), to === null)
+}
+
+const LIST_NOT_REWRITABLE = 'A lista não pode ser reescrita sem mudar outros itens dela'
 
 function errorText(e: unknown): string {
   if (e instanceof PropertyError) return e.message
@@ -945,28 +1141,36 @@ async function applyToNote(ctx: NoteContext, p: string): Promise<NoteOutcome> {
 // ─── Prévia ───────────────────────────────────────────────────────────────────
 
 // Sobre os bytes que a análise já leu.
-async function countNotes(a: Analysis, plan: OpPlan): Promise<{ changed: number; lost: number }> {
+// `failing`: as notas em que a execução falharia (frontmatter que não se lê, a chave em duas
+// grafias, uma edição recusada, bytes que não são UTF-8, a nota que sumiu). As que não se leram não
+// estão em `a.notes`: contam em `skipped`.
+async function countNotes(a: Analysis, plan: OpPlan): Promise<{ changed: number; lost: number; failing: number }> {
   let changed = 0
   let lost = 0
+  let failing = 0
   const pause = slicer()
   for (const p of a.notes) {
     await pause()
     const bytes = a.bytes.get(p)
-    if (!bytes || !scannedVaultFile(a.vault.path, `${p}.md`, a.ig)) continue
+    if (!bytes || !scannedVaultFile(a.vault.path, `${p}.md`, a.ig)) {
+      failing++
+      continue
+    }
     let text: string
     try {
       text = decodeUtf8(bytes)
     } catch {
       // Não é UTF-8 válido: não muda, e entra nas falhas na execução.
+      failing++
       continue
     }
     const r = planNote(text, plan)
     if (r.kind === 'write') {
       changed++
       if (r.lost) lost++
-    }
+    } else if (r.kind === 'fail') failing++
   }
-  return { changed, lost }
+  return { changed, lost, failing }
 }
 
 // Notas fora do grupo com a chave: toda `.md` do vault, como em `outsideTypes`.
@@ -1049,9 +1253,10 @@ async function buildPreview(a: Analysis, op: PropertyOp, busy: { code: RefusalCo
     total: a.notes.length,
     changed: 0,
     lost: 0,
+    failing: 0,
     outside: outsideCount(a, key),
     skipped: skippedOf(a),
-    warnings: op.kind === 'rename' || op.kind === 'delete' || op.kind === 'retype' ? warningsFor(a, op.key) : [],
+    warnings: op.kind === 'create' || op.kind === 'duplicate' ? [] : warningsFor(a, op.key),
   }
   if (decision.ok) {
     Object.assign(base, await countNotes(a, decision.plan))
@@ -1062,13 +1267,8 @@ async function buildPreview(a: Analysis, op: PropertyOp, busy: { code: RefusalCo
   return { preview: base, plan: decision.ok ? decision.plan : undefined }
 }
 
-function assertImplemented(op: PropertyOp): void {
-  if (op.kind === 'rename-option' || op.kind === 'delete-option') throw new Error('Operação ainda não implementada')
-}
-
 /** O ensaio da operação: nada se grava. Funciona com `manageProperties` desligado. */
 export async function previewOperation(vault: VaultConfig, base: string, op: PropertyOp): Promise<OpPreview> {
-  assertImplemented(op)
   const a = await analyze(vault, base)
   return (await buildPreview(a, op, await busyRefusal(vault.slug))).preview
 }
@@ -1097,7 +1297,7 @@ function state(): OpsState {
   return (g[STATE_KEY] ??= { id: randomUUID(), slots: new Map() })
 }
 
-const IDLE: OpStatus = { state: 'idle', done: 0, total: 0, failures: [] }
+const IDLE: OpStatus = { state: 'idle', done: 0, written: 0, total: 0, failures: [] }
 
 function statusOf(p: PendingOperation, st: OpStatus['state']): OpStatus {
   return {
@@ -1105,6 +1305,7 @@ function statusOf(p: PendingOperation, st: OpStatus['state']): OpStatus {
     base: p.base,
     op: p.op as unknown as PropertyOp,
     done: p.notes.length - p.remaining.length,
+    written: p.written.length,
     total: p.notes.length,
     failures: p.failures.map(f => ({ ...f })),
   }
@@ -1117,7 +1318,7 @@ export function getOperation(slug: string): OpStatus {
   const slot = state().slots.get(slug)
   if (slot?.running) return copyStatus(slot.status)
   const read = readPendingSync(slug)
-  if (read.kind === 'malformed') return { state: 'incomplete', done: 0, total: 0, failures: [] }
+  if (read.kind === 'malformed') return { state: 'incomplete', done: 0, written: 0, total: 0, failures: [] }
   if (read.kind === 'ok') {
     const p = read.pending
     return statusOf(p, p.owner !== state().id && !isStale(p) ? 'running' : 'incomplete')
@@ -1148,7 +1349,7 @@ export function operationRebuild(slug: string): Promise<RebuildResult> | null {
 function reserve(slug: string): Slot {
   const slots = state().slots
   if (slots.get(slug)?.running) throw new OperationRefused('running')
-  const slot: Slot = { running: true, status: { state: 'running', done: 0, total: 0, failures: [] }, done: null, rebuild: null }
+  const slot: Slot = { running: true, status: { state: 'running', done: 0, written: 0, total: 0, failures: [] }, done: null, rebuild: null }
   slots.set(slug, slot)
   return slot
 }
@@ -1420,8 +1621,27 @@ async function checkEntryTarget(ctx: ConfigContext): Promise<void> {
   if (matchBaseEntry(entries, ctx.base, ctx.allBases) === undefined) throw new PropertyError(404, BASE_MISSING)
 }
 
-/** A configuração da operação, idempotente. Cada passo que falha vira uma falha com o arquivo. */
-async function applyConfig(ctx: ConfigContext): Promise<ConfigFailure[]> {
+// A semente das opções quando a configuração só se grava ao Continuar ou ao Abandonar: a do plano
+// mais os valores que as notas do grupo usam agora (as que a rodada já mudou e as que mudaram fora
+// dela), em NFC, sem repetir, em ordem pt-BR. O nome novo de um renomear não entra: ele vem da
+// própria opção renomeada. Sem conseguir ler o grupo, fica a do plano.
+async function resumedSeed(ctx: ConfigContext): Promise<string[]> {
+  const { plan } = ctx
+  const names = new Set(plan.seed!)
+  try {
+    for (const n of (await groupUsedOptions(ctx.vault, ctx.base))(plan.key)) names.add(n)
+  } catch {
+    // Fica a semente do plano.
+  }
+  if (plan.to !== undefined) names.delete(plan.to)
+  return [...names].sort(compareText)
+}
+
+/**
+ * A configuração da operação, idempotente. Cada passo que falha vira uma falha com o arquivo.
+ * `resumed`: a configuração se grava ao Continuar ou ao Abandonar (a semente das opções muda).
+ */
+async function applyConfig(ctx: ConfigContext, resumed = false): Promise<ConfigFailure[]> {
   const { vault, plan, base } = ctx
   const failures: ConfigFailure[] = []
   const step = async (file: string, fn: () => Promise<unknown>) => {
@@ -1434,7 +1654,9 @@ async function applyConfig(ctx: ConfigContext): Promise<ConfigFailure[]> {
     )
   }
 
-  await step(TYPES_FILE, () =>
+  // As opções não mudam o tipo de nada: o `types.json` fica.
+  const option = plan.kind === 'rename-option' || plan.kind === 'delete-option'
+  if (!option) await step(TYPES_FILE, () =>
     typesStep(ctx, t => {
       switch (plan.kind) {
         case 'create':
@@ -1456,6 +1678,7 @@ async function applyConfig(ctx: ConfigContext): Promise<ConfigFailure[]> {
 
   await step(CONFIG_FILE, async () => {
     await checkEntryTarget(ctx)
+    const seed = option ? (resumed ? await resumedSeed(ctx) : plan.seed!) : []
     await updateVaultwright(
       vault,
       base,
@@ -1478,6 +1701,14 @@ async function applyConfig(ctx: ConfigContext): Promise<ConfigFailure[]> {
           case 'delete':
             b.removeKey(plan.key)
             break
+          case 'rename-option':
+            b.fillOptions(plan.key, seed)
+            b.renameOption(plan.key, plan.option!, plan.to!, plan.color!)
+            break
+          case 'delete-option':
+            b.fillOptions(plan.key, seed)
+            b.removeOption(plan.key, plan.option!)
+            break
         }
       },
       undefined,
@@ -1498,6 +1729,10 @@ function describe(plan: OpPlan): string {
       return `duplicate ${yamlString(plan.key)} ${yamlString(plan.copy!)}`
     case 'delete':
       return `delete ${yamlString(plan.key)}`
+    case 'rename-option':
+      return `rename-option ${yamlString(plan.key)} ${yamlString(plan.option!)} ${yamlString(plan.to!)}`
+    case 'delete-option':
+      return `delete-option ${yamlString(plan.key)} ${yamlString(plan.option!)}`
   }
 }
 
@@ -1606,7 +1841,9 @@ async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
     const noteFailures = [...pending.failures]
     // Continuar com a configuração já gravada não a aplica de novo.
     const config = { ...ctx, base: pending.base }
-    const configFailures = publicFailures(await (pending.configDone ? finishConfig(vault, async () => config) : applyConfig(config)))
+    const configFailures = publicFailures(
+      await (pending.configDone ? finishConfig(vault, async () => config) : applyConfig(config, what === 'continue')),
+    )
     await persist()
     stopIfLost()
     await persist.close()
@@ -1621,8 +1858,7 @@ async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
       await writePending(vault.slug, pending)
     }
     finishRun(vault, slot, pending, ctx.plan, what, failures.length, ctx.by)
-    const status = statusOf({ ...pending, failures }, failures.length === 0 ? 'done' : 'incomplete')
-    return failures.length === 0 ? { ...status, done: pending.notes.length } : status
+    return statusOf({ ...pending, failures }, failures.length === 0 ? 'done' : 'incomplete')
   } finally {
     await persist.close()
   }
@@ -1651,12 +1887,12 @@ async function runContext(
 async function prepareStart(vault: VaultConfig, base: string, op: PropertyOp, confirmedLost: number) {
   const a = await analyze(vault, base)
   const decision = decide(a, op)
-  if (!decision.ok || op.kind === 'retype' || op.kind === 'delete') {
+  if (!decision.ok || op.kind === 'retype' || op.kind === 'delete' || op.kind === 'delete-option') {
     const { preview } = await buildPreview(a, op, null)
-    if (preview.refusal) throw new OperationRefused(preview.refusal.code, preview.refusal.detail, preview)
+    if (preview.refusal) throw new OperationRefused(preview.refusal.code, preview.refusal.detail, preview, op)
     if (preview.lost > confirmedLost) throw new OperationLostChanged(preview)
   }
-  if (!decision.ok) throw new OperationRefused(decision.code, decision.detail)
+  if (!decision.ok) throw new OperationRefused(decision.code, decision.detail, undefined, op)
   const notes = [...a.notes, ...a.unread.keys()].sort(compareText)
   return { base: a.base, notes, unread: a.unread, plan: decision.plan, config: a.config, ig: a.ig, allBases: a.bases.all }
 }
@@ -1672,11 +1908,6 @@ export function startOperation(
   op: PropertyOp,
   opts: { confirmedLost: number; username: string },
 ): Promise<OpStatus> {
-  try {
-    assertImplemented(op)
-  } catch (e) {
-    return Promise.reject(e)
-  }
   return launch(vault, async (slot, started) => {
     const basePath = resolveBasePath(readBases(vault.path, loadVaultIgnore(vault.path)).all, base)
     const busy = await busyRefusal(vault.slug, slot)
@@ -1738,7 +1969,7 @@ export function startOperation(
 
 // ─── Pendência parada ─────────────────────────────────────────────────────────
 
-const PLAN_KINDS = new Set(['create', 'rename', 'duplicate', 'retype', 'delete'])
+const PLAN_KINDS = new Set(['create', 'rename', 'duplicate', 'retype', 'delete', 'rename-option', 'delete-option'])
 const PROPERTY_TYPE_SET = new Set<string>(['text', 'number', 'checkbox', 'date', 'datetime', 'multitext', 'tags', 'aliases'])
 
 function parsePlan(x: Record<string, unknown>): OpPlan {
@@ -1779,7 +2010,25 @@ function parsePlan(x: Record<string, unknown>): OpPlan {
     if (!Array.isArray(x.order) || !x.order.every(str)) throw bad()
     plan.order = x.order as string[]
   }
+  if (x.option !== undefined) {
+    if (!str(x.option)) throw bad()
+    plan.option = x.option as string
+  }
+  if (x.color !== undefined) {
+    if (!isChipColor(x.color)) throw bad()
+    plan.color = x.color
+  }
+  if (x.seed !== undefined) {
+    if (!Array.isArray(x.seed) || !x.seed.every(str)) throw bad()
+    plan.seed = x.seed as string[]
+  }
+  // Uma opção (e o nome novo) do plano é como o início a grava: aparada, em NFC e válida como nome
+  // de opção; a semente é uma lista desses nomes. Fora disso o plano está estragado e não grava nada.
+  const optionName = (v: string | undefined) => v !== undefined && nfc(v.trim()) === v && isValidOptionName(v)
+  const option = plan.kind === 'rename-option' || plan.kind === 'delete-option'
   const needs =
+    (option && (!optionName(plan.option) || plan.seed === undefined || !plan.seed.every(optionName))) ||
+    (plan.kind === 'rename-option' && (!optionName(plan.to) || plan.color === undefined)) ||
     (plan.kind === 'rename' && plan.to === undefined) ||
     (plan.kind === 'duplicate' && plan.copy === undefined) ||
     ((plan.kind === 'create' || plan.kind === 'retype') && (plan.format === undefined || plan.toType === undefined))
@@ -1829,7 +2078,9 @@ export async function previewContinue(vault: VaultConfig): Promise<OpPreview | n
   return busy?.code === 'running' ? { ...preview, refusal: { code: 'running' } } : preview
 }
 
-// A conta das notas que faltam: as que mudariam e as que perderiam valor. Sem refusal.
+// A conta das notas que faltam: as que mudariam, as que perderiam valor, as que falhariam e as que
+// ficariam sem a operação ao Abandonar (`left`, com a regra do Abandonar: toda nota que falta, menos
+// a que já está no estado final). Sem refusal.
 async function remainingPreview(vault: VaultConfig, p: PendingOperation): Promise<OpPreview> {
   // Interrompida ainda no início: nenhuma nota foi decidida (`remaining` está vazia).
   const plan = p.preparing ? null : parsePlan(p.plan)
@@ -1838,24 +2089,38 @@ async function remainingPreview(vault: VaultConfig, p: PendingOperation): Promis
   const { failed, out } = await recheckUnread(vault, p)
   let changed = 0
   let lost = 0
+  let failing = 0
+  let left = 0
   for (const n of plan ? p.remaining : []) {
-    if (failed.has(n) || out.has(n)) continue
+    if (out.has(n)) continue
+    if (failed.has(n)) {
+      left++
+      continue
+    }
     try {
       const note = await readNote(vault.path, n, ig)
-      if (typeof note === 'string') continue
+      if (typeof note === 'string') {
+        failing++
+        left++
+        continue
+      }
       const r = planNote(note.text, plan!, done.get(n))
+      if (r.kind !== 'same') left++
       if (r.kind === 'write') {
         changed++
         if (r.lost) lost++
-      }
+      } else if (r.kind === 'fail') failing++
     } catch {
-      // Conta como nota que não muda.
+      failing++
+      left++
     }
   }
   return {
     total: p.remaining.length - out.size,
     changed,
     lost,
+    failing,
+    left,
     outside: 0,
     skipped: failed.size > 0 ? [{ reason: 'unreadable', count: failed.size }] : [],
     warnings: [],
@@ -1899,7 +2164,7 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string }
     const pending = await takeOver(vault.slug, 'null')
     if (pending === null) {
       await removePending(vault.slug)
-      return { state: 'done', done: 0, total: 0, failures: [] }
+      return { state: 'done', done: 0, written: 0, total: 0, failures: [] }
     }
     if (pending.preparing) {
       // Interrompida ainda no início: nada foi gravado no vault.
@@ -1933,7 +2198,7 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string }
     const context = async () => ({ vault, ...(await runContext(vault, pending.base, plan, true)), base: pending.base })
     // Com a configuração gravada, nem o que se lê para decidir a declaração velha segura a pendência.
     const configFailures = !pending.configDone
-      ? await applyConfig(await context())
+      ? await applyConfig(await context(), true)
       : leavesKey(plan)
         ? await finishConfig(vault, context)
         : []

@@ -5,6 +5,7 @@ import path from 'path'
 import type { VaultConfig } from '@/types'
 import {
   MAX_VAULTWRIGHT_ATTEMPTS,
+  optionSeed,
   readVaultwright,
   updateVaultwright,
   vaultwrightHooks,
@@ -755,5 +756,93 @@ describe('setOrder', () => {
     writeFile(JSON.stringify({ version: 1, properties: { status: { readonly: true } } }))
     await updateVaultwright(vault, BASE, (b) => b.setOrder(['status']))
     expect(readJson()).toEqual({ version: 2, properties: { status: { readonly: true } }, bases: { [BASE]: { order: ['status'], properties: {} } } })
+  })
+})
+
+describe('opções de uma chave', () => {
+  const v2 = (bases: Record<string, unknown>, properties: Record<string, unknown> = {}) =>
+    writeFile(JSON.stringify({ version: 2, properties, bases }, null, 2) + '\n')
+  const status = () => readJson().bases[BASE].properties.status
+
+  it('optionSeed: com select geral, ele inteiro com as cores; sem ele, os usados com as cores e os coloridos sem uso', () => {
+    const general = parseVaultwrightProperties(JSON.stringify({ version: 1, properties: { s: { select: ['A', 'B'], colors: { A: 'red', Z: 'blue' } }, t: { colors: { y: 'green', w: 'pink' } } } }))
+    expect(optionSeed(general, 's', ['q'])).toEqual([{ name: 'A', color: 'red' }, { name: 'B' }, { name: 'Z', color: 'blue' }])
+    expect(optionSeed(general, 't', ['x', ' y ', 'x', ''])).toEqual([{ name: 'x' }, { name: 'y', color: 'green' }, { name: 'w', color: 'pink' }])
+    expect(optionSeed(null, 't', [])).toEqual([])
+  })
+
+  it('fillOptions grava a lista inteira só quando a base não declara options; vazia vira []', async () => {
+    v2({ [BASE]: { order: [], properties: {} } }, { status: { colors: { done: 'green' } } })
+    await updateVaultwright(vault, BASE, b => b.fillOptions('status', ['todo', 'done']))
+    expect(status()).toEqual({ options: [{ name: 'todo' }, { name: 'done', color: 'green' }] })
+    await updateVaultwright(vault, BASE, b => b.fillOptions('status', ['outro']))
+    expect(status().options).toHaveLength(2)
+    await updateVaultwright(vault, BASE, b => b.fillOptions('vazia', []))
+    expect(readJson().bases[BASE].properties.vazia).toEqual({ options: [] })
+  })
+
+  it('fillOptions recusa options que não é lista e chave que não é objeto', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { options: 'x' } } } })
+    expect((await refused(updateVaultwright(vault, BASE, b => b.fillOptions('status', [])))).status).toBe(503)
+    v2({ [BASE]: { order: [], properties: { status: 'x' } } })
+    expect((await refused(updateVaultwright(vault, BASE, b => b.fillOptions('status', [])))).status).toBe(503)
+  })
+
+  it('renameOption mantém cor e custom; sem cor grava a dada; tira a repetida; não declarada entra no fim; nome que já é opção recusa', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { options: [{ name: 'a', color: 'red', custom: { hex: '#ff0000', opacity: 5 } }, { name: 'b' }, { name: 'b ' }] } } } })
+    await updateVaultwright(vault, BASE, b => {
+      b.renameOption('status', 'a', ' A2 ', 'blue')
+      b.renameOption('status', 'b', 'B2', 'green')
+      b.renameOption('status', 'solta', 'nova', 'pink')
+    })
+    expect(status().options).toEqual([
+      { name: 'A2', color: 'red', custom: { hex: '#ff0000', opacity: 5 } },
+      { name: 'B2', color: 'green' },
+      { name: 'nova', color: 'pink' },
+    ])
+    // Para um nome que já é opção, recusa: duas opções nunca se fundem.
+    const before = readText()
+    const e = await refused(updateVaultwright(vault, BASE, b => b.renameOption('status', 'nova', 'B2', 'gray')))
+    expect(e).toMatchObject({ status: 422, message: 'Já existe uma opção com esse nome nesta propriedade' })
+    expect(readText()).toBe(before)
+  })
+
+  it('renameOption troca uma cor inválida pela dada e tira o custom que não valia', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { options: [{ name: 'a', color: 'roxo', custom: { hex: '#ff0000', opacity: 5 } }] } } } })
+    await updateVaultwright(vault, BASE, b => b.renameOption('status', 'a', 'b', 'purple'))
+    expect(status().options).toEqual([{ name: 'b', color: 'purple' }])
+  })
+
+  it('removeOption tira em NFC e pode deixar []', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { options: [{ name: 'ação' }, { name: 'x' }] } } } })
+    await updateVaultwright(vault, BASE, b => b.removeOption('status', 'ação'.normalize('NFD')))
+    expect(status().options).toEqual([{ name: 'x' }])
+    await updateVaultwright(vault, BASE, b => b.removeOption('status', 'x'))
+    expect(status().options).toEqual([])
+    const before = readText()
+    await updateVaultwright(vault, BASE, b => b.removeOption('status', 'x'))
+    expect(readText()).toBe(before)
+  })
+
+  it('orderOptions reaproveita os objetos, declara o que não estava e deixa o resto no fim', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { options: [{ name: 'a', color: 'red' }, { name: 'b' }, { name: 'c' }] } } } })
+    await updateVaultwright(vault, BASE, b => b.orderOptions('status', ['c', 'novo', 'a']))
+    expect(status().options).toEqual([{ name: 'c' }, { name: 'novo' }, { name: 'a', color: 'red' }, { name: 'b' }])
+    const before = readText()
+    await updateVaultwright(vault, BASE, b => b.orderOptions('status', ['c', 'novo', 'a', 'b']))
+    expect(readText()).toBe(before)
+  })
+
+  it('colorOption troca a cor e tira o custom; a mesma cor não grava; não declarada entra com a cor', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { options: [{ name: 'a', color: 'red', custom: { hex: '#ff0000', opacity: 5 } }, { name: 'b' }] } } } })
+    const before = readText()
+    await updateVaultwright(vault, BASE, b => b.colorOption('status', 'a', 'red'))
+    expect(readText()).toBe(before)
+    await updateVaultwright(vault, BASE, b => {
+      b.colorOption('status', 'a', 'blue')
+      b.colorOption('status', 'b', 'default')
+      b.colorOption('status', 'solta', 'yellow')
+    })
+    expect(status().options).toEqual([{ name: 'a', color: 'blue' }, { name: 'b', color: 'default' }, { name: 'solta', color: 'yellow' }])
   })
 })

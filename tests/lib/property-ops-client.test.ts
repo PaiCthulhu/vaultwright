@@ -6,10 +6,10 @@ import {
 import { en } from '../../lib/i18n/en'
 import { ptBR } from '../../lib/i18n/pt-BR'
 
-const STATUS = { state: 'running', base: 'Notes/My Base.base', op: { kind: 'delete', key: 'x' }, done: 1, total: 4, failures: [] }
-const PREVIEW = { total: 4, changed: 4, lost: 2, outside: 0, skipped: [], warnings: [] }
+const STATUS = { state: 'running', base: 'Notes/My Base.base', op: { kind: 'delete', key: 'x' }, done: 1, written: 1, total: 4, failures: [] }
+const PREVIEW = { total: 4, changed: 4, lost: 2, outside: 0, failing: 0, skipped: [], warnings: [] }
 const CONFIG = {
-  version: 'abc', base: { order: [], properties: {} }, uses: {}, locks: {}, otherBase: {}, orphan: false,
+  version: 'abc', base: { order: [], properties: {} }, uses: {}, locks: {}, otherBase: {}, orphan: false, options: {},
 }
 
 function mockFetch(...answers: [number, unknown][]) {
@@ -109,6 +109,14 @@ describe('chamadas', () => {
     expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
   })
 
+  it('optionLocks: objeto de códigos passa; outra forma é erro genérico', async () => {
+    const ok = { ...CONFIG, optionLocks: { guarded: 'protected' } }
+    mockFetch([200, ok], [200, { ...CONFIG, optionLocks: ['x'] }], [200, { ...CONFIG, optionLocks: { x: 3 } }])
+    expect(await fetchBaseConfig('v', 'b.base')).toEqual({ ok: true, data: ok })
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
+  })
+
   it('recusa: 422 com code e detail', async () => {
     mockFetch([422, { error: 'x', code: 'exists', detail: 'd' }])
     expect(await startOp('v', 'b.base', { kind: 'delete', key: 'x' }, 0)).toEqual({
@@ -150,6 +158,94 @@ describe('chamadas', () => {
       expect(Object.hasOwn(en, k), k).toBe(true)
       expect(Object.hasOwn(ptBR, k), k).toBe(true)
     }
+  })
+})
+
+describe('respostas antigas e campos novos', () => {
+  const { written: _w, ...OLD_STATUS } = STATUS
+  void _w
+  const { failing: _f, ...OLD_PREVIEW } = PREVIEW
+  void _f
+  const { options: _o, ...OLD_CONFIG } = CONFIG
+  void _o
+
+  it('estado sem written (servidor antigo): vale o done', async () => {
+    mockFetch([200, { ...OLD_STATUS, done: 3 }])
+    expect(await fetchOperation('v')).toEqual({ ok: true, data: { ...OLD_STATUS, done: 3, written: 3 } })
+  })
+
+  it('estado com written: fica o dele', async () => {
+    mockFetch([200, { ...STATUS, done: 3, written: 2 }])
+    expect(await fetchOperation('v')).toMatchObject({ ok: true, data: { done: 3, written: 2 } })
+  })
+
+  it('written que não é número: erro genérico', async () => {
+    mockFetch([200, { ...STATUS, written: '2' }])
+    expect(await fetchOperation('v')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
+  })
+
+  it('prévia sem failing nem left: failing 0; o left que vem fica', async () => {
+    mockFetch([200, OLD_PREVIEW], [200, { ...PREVIEW, failing: 2, left: 3 }])
+    expect(await previewOp('v', 'b.base', { kind: 'delete', key: 'x' })).toEqual({ ok: true, data: { ...OLD_PREVIEW, failing: 0 } })
+    expect(await previewResume('v')).toEqual({ ok: true, data: { ...PREVIEW, failing: 2, left: 3 } })
+  })
+
+  it.each([
+    ['failing', { failing: '1' }],
+    ['left', { left: null }],
+  ])('%s que não é número: erro genérico', async (_, extra) => {
+    mockFetch([200, { ...PREVIEW, ...extra }])
+    expect(await previewResume('v')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
+  })
+
+  it('configuração sem options (servidor antigo): lista vazia', async () => {
+    mockFetch([200, OLD_CONFIG])
+    expect(await fetchBaseConfig('v', 'b.base')).toEqual({ ok: true, data: { ...OLD_CONFIG, options: {} } })
+  })
+
+  it('options válidas passam inteiras; __proto__ é só uma chave', async () => {
+    const status = [
+      { name: 'todo', declared: true },
+      { name: 'done', color: 'green', custom: { hex: '#22aa55', opacity: 60 }, declared: true },
+      { name: 'later', declared: false },
+    ]
+    // Texto JSON à mão: um literal de objeto com `__proto__` trocaria o protótipo em vez de criar a chave.
+    const raw = `{"status":${JSON.stringify(status)},"__proto__":[{"name":"x","color":"default","declared":true}]}`
+    mockFetch([200, { ...CONFIG, options: JSON.parse(raw) }])
+    const r = await fetchBaseConfig('v', 'b.base')
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.data.options.status).toEqual(status)
+    expect(Object.hasOwn(r.data.options, '__proto__')).toBe(true)
+  })
+
+  it.each([
+    ['lista em vez de objeto', []],
+    ['valor que não é lista', { status: 'todo' }],
+    ['nome que não é texto', { status: [{ name: 1, declared: true }] }],
+    ['sem declared', { status: [{ name: 'todo' }] }],
+    ['cor fora da paleta', { status: [{ name: 'todo', color: 'teal', declared: true }] }],
+    ['item que não é objeto', { status: ['todo'] }],
+  ])('options com forma errada (%s): erro genérico', async (_, options) => {
+    mockFetch([200, { ...CONFIG, options }])
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
+  })
+
+  it('409 da lista de opções (code options): chave própria, com a versão, a base e as opções atuais', async () => {
+    const options = { status: [{ name: 'todo', declared: true }] }
+    mockFetch([409, { error: 'x', code: 'options', version: 'v2', base: CONFIG.base, options }])
+    const change = { kind: 'order-options' as const, key: 'status', names: ['todo'] }
+    expect(await patchBaseConfig('v', 'b.base', 'v1', change)).toEqual({
+      ok: false, status: 409, errorKey: 'propertyOps.error.options', code: 'options', version: 'v2', base: CONFIG.base, options,
+    })
+  })
+
+  it('409 de versão traz as opções atuais quando vêm; com forma errada, ficam de fora', async () => {
+    const options = { status: [{ name: 'todo', declared: true }] }
+    mockFetch([409, { error: 'x', version: 'v2', base: CONFIG.base, options }], [409, { error: 'x', version: 'v3', base: CONFIG.base, options: [] }])
+    const change = { kind: 'create-option', key: 'status', name: 'done' } as const
+    expect(await patchBaseConfig('v', 'b.base', 'v1', change)).toMatchObject({ errorKey: 'propertyOps.error.conflict', options })
+    expect(await patchBaseConfig('v', 'b.base', 'v1', change)).not.toHaveProperty('options')
   })
 })
 

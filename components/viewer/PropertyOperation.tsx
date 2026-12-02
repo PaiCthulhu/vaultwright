@@ -24,24 +24,38 @@ export const CREATABLE_FORMATS: readonly CreatableFormat[] = [
 
 const REFUSALS = new Set([
   'name', 'reserved', 'exists', 'filter', 'protected', 'readonly', 'title-property', 'nested', 'other-base',
-  'other-type', 'unsupported-base', 'orphan', 'pending', 'running', 'disabled',
+  'other-type', 'unsupported-base', 'orphan', 'pending', 'running', 'disabled', 'option',
 ])
 const SKIPPED = new Set(['conflict', 'hidden', 'unreadable'])
 const WARNINGS = new Set(['formula', 'view-filter', 'base-file'])
-const KINDS = new Set(['create', 'rename', 'duplicate', 'retype', 'delete'])
+const KINDS = new Set(['create', 'rename', 'duplicate', 'retype', 'delete', 'rename-option', 'delete-option'])
 
-export function refusalText(t: TFunc, code: string, detail?: string): string {
-  const text = REFUSALS.has(code) ? t('propertyOps.refusal.' + code) : t('propertyOps.error.refused')
+// Numa mudança de opção (criar, renomear, excluir), `exists` e `name` falam da opção.
+const OPTION_REFUSALS: Record<string, string> = {
+  exists: 'propertyOps.refusal.optionExists',
+  name: 'propertyOps.refusal.optionName',
+}
+
+export function refusalText(t: TFunc, code: string, detail?: string, option = false): string {
+  const text = option && Object.hasOwn(OPTION_REFUSALS, code) ? t(OPTION_REFUSALS[code])
+    : REFUSALS.has(code) ? t('propertyOps.refusal.' + code) : t('propertyOps.error.refused')
   return detail ? `${text}: ${detail}` : text
 }
 
-export function failureText(t: TFunc, f: OpsFailure): string {
-  if (f.status === 422 && f.code !== undefined) return refusalText(t, f.code, f.detail)
+/** `option`: a falha é de uma mudança de opção (o 400 é o nome de opção inválido). */
+export function failureText(t: TFunc, f: OpsFailure, option = false): string {
+  if (f.status === 422 && f.code !== undefined) return refusalText(t, f.code, f.detail, option)
+  if (option && f.status === 400) return t('propertyOps.refusal.optionName')
   return t(f.errorKey)
 }
 
+export const isOptionOp = (op: Pick<PropertyOp, 'kind'>): boolean =>
+  op.kind === 'rename-option' || op.kind === 'delete-option'
+
 export const kindText = (t: TFunc, op: PropertyOp): string =>
-  t(KINDS.has(op.kind) ? 'propertyOps.kind.' + op.kind : 'propertyOps.kind.other', { key: op.key })
+  t(KINDS.has(op.kind) ? 'propertyOps.kind.' + op.kind : 'propertyOps.kind.other', {
+    key: op.key, option: 'option' in op ? op.option : '',
+  })
 
 export const sameBase = (a: string | undefined, b: string): boolean =>
   a === undefined || a === b || foldKey(a) === foldKey(b)
@@ -132,9 +146,10 @@ export function useBaseOps(slug: string, manage: { base: string; operation?: OpS
       setConfig(r.data)
       return null
     }
-    // 409 de versão: a próxima mudança parte da versão e da base atuais.
+    // 409 de versão (ou da lista de opções): a próxima mudança parte da versão, da base e das
+    // opções atuais.
     if (r.version !== undefined && r.base !== undefined) {
-      const next = { ...current, version: r.version, base: r.base }
+      const next = { ...current, version: r.version, base: r.base, ...(r.options ? { options: r.options } : {}) }
       configRef.current = next
       setConfig(next)
     }
@@ -166,6 +181,10 @@ export interface FlowSpec {
   /** Sem prévia (Abandonar): a confirmação mostra só `note`. */
   preview?: () => Promise<OpsResult<OpPreview>>
   note?: string
+  /** Sem prévia, a nota vem de uma leitura (Abandonar: quantas notas ficam); enquanto lê, "Conferindo". */
+  loadNote?: () => Promise<string>
+  /** Operação de opção: `exists` e `name` falam da opção. */
+  option?: boolean
   start: (confirmedLost: number) => Promise<OpsResult<OpStatus>>
 }
 export interface Flow {
@@ -173,6 +192,8 @@ export interface Flow {
   phase: 'analyzing' | 'confirm' | 'starting'
   preview: OpPreview | null
   error: string | null
+  /** A nota que `loadNote` leu. */
+  note?: string
   /** Não se sabe se o início valeu (sem resposta nem releitura): sem Confirmar. */
   noConfirm?: boolean
 }
@@ -192,7 +213,13 @@ export function useOpFlow(ops: BaseOps, after?: () => void) {
 
   async function ask(spec: FlowSpec) {
     if (!spec.preview) {
-      setFlow({ spec, phase: 'confirm', preview: null, error: null })
+      if (!spec.loadNote) {
+        setFlow({ spec, phase: 'confirm', preview: null, error: null })
+        return
+      }
+      setFlow({ spec, phase: 'analyzing', preview: null, error: null })
+      const note = await spec.loadNote()
+      if (ref.current?.spec === spec) setFlow({ spec, phase: 'confirm', preview: null, error: null, note })
       return
     }
     setFlow({ spec, phase: 'analyzing', preview: null, error: null })
@@ -201,7 +228,7 @@ export function useOpFlow(ops: BaseOps, after?: () => void) {
     if (ref.current?.spec !== spec) return
     setFlow(r.ok
       ? { spec, phase: 'confirm', preview: r.data, error: null }
-      : { spec, phase: 'confirm', preview: null, error: failureText(t, r) })
+      : { spec, phase: 'confirm', preview: null, error: failureText(t, r, spec.option) })
   }
 
   async function confirm() {
@@ -238,7 +265,7 @@ export function useOpFlow(ops: BaseOps, after?: () => void) {
     if (r.status === 404 || (r.status === 409 && !r.preview)) ops.refresh()
     if (ref.current?.spec !== f.spec) return
     // Perda maior que a confirmada: a prévia nova entra no lugar, e confirmar de novo vale por ela.
-    setFlow({ ...f, phase: 'confirm', preview: r.preview ?? f.preview, error: failureText(t, r) })
+    setFlow({ ...f, phase: 'confirm', preview: r.preview ?? f.preview, error: failureText(t, r, f.spec.option) })
   }
 
   return { flow, ask, confirm, cancel: () => setFlow(null) }
@@ -253,11 +280,12 @@ export function OpConfirm({ flow, onConfirm, onCancel }: { flow: Flow; onConfirm
     <div className="vault-prop-op-confirm" aria-busy={flow.phase === 'confirm' ? undefined : 'true'}>
       <p className="vault-prop-op-title">{flow.spec.title}</p>
       {flow.phase === 'analyzing' ? <p role="status">{t('propertyOps.confirm.analyzing')}</p> : null}
-      {flow.spec.note ? <p>{flow.spec.note}</p> : null}
+      {(flow.note ?? flow.spec.note) ? <p>{flow.note ?? flow.spec.note}</p> : null}
       {p ? (
         <ul className="vault-prop-op-counts">
           <li>{t('propertyOps.confirm.changed', { changed: p.changed, total: p.total })}</li>
           {p.lost > 0 ? <li className="vault-prop-op-lost">{t('propertyOps.confirm.lost', { n: p.lost })}</li> : null}
+          {p.failing > 0 ? <li>{t('propertyOps.confirm.failing', { n: p.failing })}</li> : null}
           {p.skipped.filter(s => s.count > 0 && SKIPPED.has(s.reason)).map(s => (
             <li key={s.reason}>{t('propertyOps.confirm.skipped.' + s.reason, { n: s.count })}</li>
           ))}
@@ -267,7 +295,9 @@ export function OpConfirm({ flow, onConfirm, onCancel }: { flow: Flow; onConfirm
           ))}
         </ul>
       ) : null}
-      {p?.refusal ? <p className="vault-prop-error" role="alert">{refusalText(t, p.refusal.code, p.refusal.detail)}</p> : null}
+      {p?.refusal ? (
+        <p className="vault-prop-error" role="alert">{refusalText(t, p.refusal.code, p.refusal.detail, flow.spec.option)}</p>
+      ) : null}
       {flow.error ? <p className="vault-prop-error" role="alert">{flow.error}</p> : null}
       <div className="vault-prop-op-actions">
         {canConfirm ? (
@@ -283,13 +313,49 @@ export function OpConfirm({ flow, onConfirm, onCancel }: { flow: Flow; onConfirm
 
 // ─── Faixa da operação ─────────────────────────────────────────────────────────
 
+// O nome (botão do menu) da propriedade da operação, quando a linha dela está no bloco: o nome
+// novo de um renomear, senão a chave (exata, depois na mesma dobra). Sem a linha, o título do bloco.
+function closeTarget(from: HTMLElement | null, op: PropertyOp | undefined): HTMLElement | null {
+  const block = from?.closest('details.vault-properties')
+  if (!block) return null
+  const buttons = Array.from(block.querySelectorAll<HTMLElement>('.vault-prop-keybtn'))
+  const names = op ? [...(op.kind === 'rename' ? [op.to] : []), op.key] : []
+  for (const name of names) {
+    const found = buttons.find(b => b.textContent === name) ??
+      buttons.find(b => foldKey(b.textContent ?? '') === foldKey(name))
+    if (found) return found
+  }
+  return block.querySelector<HTMLElement>('summary.vault-properties-summary')
+}
+
 export function PropertyOperation({ ops }: { ops: BaseOps }) {
   const { t } = useI18n()
-  const { flow, ask, confirm, cancel } = useOpFlow(ops)
+  const stripRef = useRef<HTMLDivElement>(null)
+  const resumeRef = useRef<HTMLButtonElement>(null)
+  const abandonRef = useRef<HTMLButtonElement>(null)
+  // Confirmou Continuar, Tentar de novo ou Abandonar: o foco vai para a faixa, que segue à mostra
+  // (a confirmação sumiu com o botão que tinha o foco).
+  const { flow, ask, confirm, cancel } = useOpFlow(ops, () => stripRef.current?.focus())
+  // Cancelar devolve o foco ao botão que abriu a confirmação, que só volta à tela no render seguinte.
+  const opener = useRef<'resume' | 'abandon' | null>(null)
+  useEffect(() => {
+    if (flow || !opener.current) return
+    const target = opener.current === 'resume' ? resumeRef.current : abandonRef.current
+    opener.current = null
+    target?.focus()
+  }, [flow])
+  // Ao mostrar a confirmação (e a cada fase dela), o foco vai para o Cancelar, como no menu: o
+  // botão que a abriu sumiu, e o Confirmar fica desabilitado enquanto começa.
+  const phase = flow?.phase ?? null
+  useEffect(() => {
+    if (!phase) return
+    stripRef.current?.querySelector<HTMLElement>('.vault-prop-op-actions .vault-prop-btn:not(.is-primary)')?.focus()
+  }, [phase])
   const s = ops.shown
   if (!s) return null
   const failed = s.failures.length
-  const vars = { done: s.done, total: s.total, failed }
+  // `done` são as notas conferidas (o progresso); `written`, as gravadas (o resultado).
+  const vars = { done: s.done, total: s.total, written: s.written, failed }
   // `done` com falhas só vem do Abandonar: as notas deixadas e os passos de configuração que não
   // se fizeram. Não há o que refazer ali (refazer a operação inteira duplicaria de novo).
   const text = s.state === 'running' ? t('propertyOps.op.running', vars)
@@ -303,15 +369,27 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     preview: () => previewResume(ops.slug),
     start: lost => resumeOp(ops.slug, 'continue', lost),
   })
+  // Quantas notas ficam sem a operação vem da prévia do que falta (`left`: as que não estão no
+  // estado final). Sem ela, um texto sem número.
   const abandon = () => void ask({
     title: t('propertyOps.confirm.abandon'),
-    note: t('propertyOps.confirm.left', { n: Math.max(0, s.total - s.done) }),
+    loadNote: async () => {
+      const r = await previewResume(ops.slug)
+      if (!r.ok && (r.status === 404 || r.status === 409)) ops.refresh()
+      return r.ok && typeof r.data.left === 'number'
+        ? t('propertyOps.confirm.left', { n: r.data.left })
+        : t('propertyOps.confirm.leftUnknown')
+    },
     start: () => resumeOp(ops.slug, 'abandon'),
   })
   const { op } = s
+  const close = () => {
+    closeTarget(stripRef.current, op)?.focus()
+    ops.dismiss()
+  }
 
   return (
-    <div className={'vault-prop-op' + (flow ? ' is-confirming' : '')}>
+    <div ref={stripRef} tabIndex={-1} className={'vault-prop-op' + (flow ? ' is-confirming' : '')}>
       {op ? <p className="vault-prop-op-what">{kindText(t, op)}</p> : null}
       <p className="vault-prop-op-text" role="status">{text}</p>
       {failed > 0 ? (
@@ -328,14 +406,28 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
         <div className="vault-prop-op-actions">
           {s.state === 'incomplete' ? (
             <>
-              <button type="button" className="vault-prop-btn is-primary" onClick={resume}>
+              <button
+                ref={resumeRef} type="button" className="vault-prop-btn is-primary"
+                onClick={() => {
+                  opener.current = 'resume'
+                  resume()
+                }}
+              >
                 {t(failed > 0 ? 'propertyOps.op.retry' : 'propertyOps.op.continue')}
               </button>
-              <button type="button" className="vault-prop-btn" onClick={abandon}>{t('propertyOps.op.abandon')}</button>
+              <button
+                ref={abandonRef} type="button" className="vault-prop-btn"
+                onClick={() => {
+                  opener.current = 'abandon'
+                  abandon()
+                }}
+              >
+                {t('propertyOps.op.abandon')}
+              </button>
             </>
           ) : null}
           {s.state === 'done' ? (
-            <button type="button" className="vault-prop-btn" onClick={ops.dismiss}>{t('propertyOps.op.close')}</button>
+            <button type="button" className="vault-prop-btn" onClick={close}>{t('propertyOps.op.close')}</button>
           ) : null}
         </div>
       )}

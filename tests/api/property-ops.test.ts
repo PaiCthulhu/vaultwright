@@ -167,7 +167,15 @@ describe('corpo', () => {
     ['sem op', { base: BASE, confirmedLost: 0 }],
     ['op não objeto', { base: BASE, op: 'create', confirmedLost: 0 }],
     ['kind desconhecido', { base: BASE, op: { kind: 'explode', key: 'x' }, confirmedLost: 0 }],
-    ['kind de opção (ainda não existe)', { base: BASE, op: { kind: 'rename-option', key: 'x', option: 'a', to: 'b' }, confirmedLost: 0 }],
+    ['rename-option sem to', { base: BASE, op: { kind: 'rename-option', key: 'status', option: 'todo' }, confirmedLost: 0 }],
+    ['delete-option com to', { base: BASE, op: { kind: 'delete-option', key: 'status', option: 'todo', to: 'x' }, confirmedLost: 0 }],
+    ['delete-option sem option', { base: BASE, op: { kind: 'delete-option', key: 'status' }, confirmedLost: 0 }],
+    ['option não texto', { base: BASE, op: { kind: 'delete-option', key: 'status', option: 1 }, confirmedLost: 0 }],
+    ['option só espaços', { base: BASE, op: { kind: 'delete-option', key: 'status', option: '   ' }, confirmedLost: 0 }],
+    ['option com quebra de linha', { base: BASE, op: { kind: 'delete-option', key: 'status', option: 'a\nb' }, confirmedLost: 0 }],
+    ['option longa demais', { base: BASE, op: { kind: 'delete-option', key: 'status', option: 'o'.repeat(10_001) }, confirmedLost: 0 }],
+    ['nome novo da opção vazio', { base: BASE, op: { kind: 'rename-option', key: 'status', option: 'todo', to: '' }, confirmedLost: 0 }],
+    ['nome novo da opção com quebra de linha', { base: BASE, op: { kind: 'rename-option', key: 'status', option: 'todo', to: 'a\rb' }, confirmedLost: 0 }],
     ['campo a mais', { base: BASE, op: { ...CREATE, extra: 1 }, confirmedLost: 0 }],
     ['to num delete', { base: BASE, op: { kind: 'delete', key: 'status', to: 'x' }, confirmedLost: 0 }],
     ['key não texto', { base: BASE, op: { kind: 'delete', key: 5 }, confirmedLost: 0 }],
@@ -188,6 +196,26 @@ describe('corpo', () => {
     expect(typeof r.json.error).toBe('string')
     expect(vaultFiles()).toEqual(before)
     expect(fs.existsSync(path.join(root, 'data', 'v', 'pending-operation.json'))).toBe(false)
+  })
+
+  it('opções: renomear e excluir passam pela rota (prévia, início, log com a opção, recusa com o texto da opção)', async () => {
+    v.write('.vaultwright/properties.json', JSON.stringify({ version: 1, properties: { status: { select: ['todo', 'done'] } } }))
+    const op = { kind: 'rename-option', key: 'status', option: 'todo', to: ' pending ' }
+    const p = await call(preview, 'POST', { base: BASE, op })
+    expect(p.status).toBe(200)
+    expect(p.json).toMatchObject({ total: 4, changed: 4, lost: 0, failing: 0 })
+    expect((await call(start, 'POST', { base: BASE, op, confirmedLost: 0 })).status).toBe(202)
+    expect(await operationDone('v')).toMatchObject({ state: 'done', written: 4 })
+    expect(v.read('Games/N1.md')).toContain('status: "pending"')
+    expect(logs().some(l => l.includes('rename-option "status" "todo" "pending" 4/4 falhas 0'))).toBe(true)
+    const refused = await call(start, 'POST', { base: BASE, op: { ...op, option: 'pending', to: 'done' }, confirmedLost: 0 })
+    expect(refused.status).toBe(422)
+    expect(refused.json).toMatchObject({ code: 'exists', error: 'Já existe uma opção com esse nome nesta propriedade' })
+    const del = await call(preview, 'POST', { base: BASE, op: { kind: 'delete-option', key: 'status', option: 'pending' } })
+    expect(del.json).toMatchObject({ changed: 4, lost: 4 })
+    const lost = await call(start, 'POST', { base: BASE, op: { kind: 'delete-option', key: 'status', option: 'pending' }, confirmedLost: 0 })
+    expect(lost.status).toBe(409)
+    expect(lost.json.code).toBe('lost')
   })
 
   it('prévia com op inválida ou campo a mais: 400', async () => {
@@ -221,7 +249,7 @@ describe('prévia e início', () => {
   it('estado sem operação: idle, sem cache', async () => {
     const r = await call(getState, 'GET')
     expect(r.status).toBe(200)
-    expect(r.json).toEqual({ state: 'idle', done: 0, total: 0, failures: [] })
+    expect(r.json).toEqual({ state: 'idle', done: 0, written: 0, total: 0, failures: [] })
     expect(r.headers.get('cache-control')).toBe('no-store')
   })
 

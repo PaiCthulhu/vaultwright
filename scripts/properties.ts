@@ -7,6 +7,8 @@
 //   npx tsx scripts/properties.ts duplicate --vault <slug> --base <.base> --key <nome> [--yes]
 //   npx tsx scripts/properties.ts retype    --vault <slug> --base <.base> --key <nome> --format <formato> [--yes]
 //   npx tsx scripts/properties.ts delete    --vault <slug> --base <.base> --key <nome> [--yes]
+//   npx tsx scripts/properties.ts rename-option --vault <slug> --base <.base> --key <nome> --option <opção> --to <nova> [--yes]
+//   npx tsx scripts/properties.ts delete-option --vault <slug> --base <.base> --key <nome> --option <opção> [--yes]
 //   npx tsx scripts/properties.ts relink    --vault <slug> --base <.base> [--entry <entrada>] [--yes]
 //   npx tsx scripts/properties.ts continue  --vault <slug> [--yes]
 //   npx tsx scripts/properties.ts abandon   --vault <slug> [--yes]
@@ -20,7 +22,6 @@ import { PropertyError } from '@/lib/property-messages'
 import {
   OperationLostChanged,
   OperationRefused,
-  REFUSAL_MESSAGES,
   abandonOperation,
   continueOperation,
   describeBases,
@@ -31,6 +32,7 @@ import {
   operationRebuild,
   previewContinue,
   previewOperation,
+  refusalMessage,
   relinkBase,
   startOperation,
   type OpPreview,
@@ -42,12 +44,13 @@ import type { VaultConfig } from '@/types'
 
 type Out = (line: string) => void
 
-const OPS = new Set(['create', 'rename', 'duplicate', 'retype', 'delete'])
+const OPS = new Set(['create', 'rename', 'duplicate', 'retype', 'delete', 'rename-option', 'delete-option'])
 const COMMANDS = new Set([...OPS, 'bases', 'relink', 'continue', 'abandon'])
 
 const USAGE =
-  'Uso: npx tsx scripts/properties.ts <bases|create|rename|duplicate|retype|delete|relink|continue|abandon> ' +
-  '--vault <slug> [--base <.base>] [--key <nome>] [--to <novo>] [--format <formato>] [--entry <entrada>] ' +
+  'Uso: npx tsx scripts/properties.ts ' +
+  '<bases|create|rename|duplicate|retype|delete|rename-option|delete-option|relink|continue|abandon> ' +
+  '--vault <slug> [--base <.base>] [--key <nome>] [--option <opção>] [--to <novo>] [--format <formato>] [--entry <entrada>] ' +
   '[--user <nome>] [--dry-run] [--yes]'
 
 class UsageError extends Error {}
@@ -63,18 +66,19 @@ const SKIPPED = {
   unreadable: 'não puderam ser lidas',
 }
 
-function printPreview(out: Out, p: OpPreview): void {
+function printPreview(out: Out, p: OpPreview, op?: PropertyOp): void {
   out(`  notas consideradas: ${p.total}`)
   out(`  seriam gravadas: ${p.changed}`)
   out(`  perderiam valor: ${p.lost}`)
+  if (p.failing > 0) out(`  falhariam: ${p.failing}`)
   if (p.outside > 0) out(`  notas fora da base com a mesma chave (não mudam): ${p.outside}`)
   for (const s of p.skipped) out(`  de fora, ${SKIPPED[s.reason]}: ${s.count}`)
   for (const w of p.warnings) out(`  aviso: ${WARNINGS[w]}`)
-  if (p.refusal) out(`  recusa: ${refusalText(p.refusal.code, p.refusal.detail)}`)
+  if (p.refusal) out(`  recusa: ${refusalText(p.refusal.code, p.refusal.detail, op)}`)
 }
 
-const refusalText = (code: keyof typeof REFUSAL_MESSAGES, detail?: string) =>
-  detail ? `${REFUSAL_MESSAGES[code]} (${detail})` : REFUSAL_MESSAGES[code]
+const refusalText = (code: Parameters<typeof refusalMessage>[0], detail?: string, op?: PropertyOp) =>
+  detail ? `${refusalMessage(code, op)} (${detail})` : refusalMessage(code, op)
 
 function printStatus(out: Out, s: OpStatus): void {
   out(`Estado: ${s.state}${s.base ? ` em ${s.base}` : ''}${s.total > 0 ? `, ${s.done}/${s.total} notas` : ''}`)
@@ -93,6 +97,7 @@ function buildOp(command: string, values: Record<string, string | boolean | unde
     if (!isCreatableFormat(f)) throw new UsageError(`Formato inválido: ${f}`)
     return f
   }
+  const option = () => requireString(values.option as string | undefined, '--option')
   switch (command) {
     case 'create':
       return { kind: 'create', key, format: format() }
@@ -102,9 +107,20 @@ function buildOp(command: string, values: Record<string, string | boolean | unde
       return { kind: 'duplicate', key }
     case 'retype':
       return { kind: 'retype', key, format: format() }
+    case 'rename-option':
+      return { kind: 'rename-option', key, option: option(), to: requireString(values.to as string | undefined, '--to') }
+    case 'delete-option':
+      return { kind: 'delete-option', key, option: option() }
     default:
       return { kind: 'delete', key }
   }
+}
+
+// A chave e, numa operação de opção, a opção (e o nome novo dela).
+function opTarget(op: PropertyOp): string {
+  if (op.kind === 'rename-option') return `"${op.key}" "${op.option}" → "${op.to}"`
+  if (op.kind === 'delete-option') return `"${op.key}" "${op.option}"`
+  return `"${op.key}"`
 }
 
 async function waitBuild(out: Out, rebuild: Promise<RebuildResult> | null): Promise<boolean> {
@@ -201,8 +217,8 @@ async function runCommand(command: string, vault: VaultConfig, values: Record<st
 
   const op = buildOp(command, values)
   const preview = await previewOperation(vault, base, op)
-  out(`Prévia: ${command} "${op.key}" em ${base}`)
-  printPreview(out, preview)
+  out(`Prévia: ${command} ${opTarget(op)} em ${base}`)
+  printPreview(out, preview, op)
   if (preview.refusal) return 1
   if (!write) {
     out('Nada foi gravado (use --yes para aplicar).')
@@ -223,6 +239,7 @@ export async function main(argv: string[], out: Out = line => console.log(line))
         vault: { type: 'string' },
         base: { type: 'string' },
         key: { type: 'string' },
+        option: { type: 'string' },
         to: { type: 'string' },
         format: { type: 'string' },
         entry: { type: 'string' },

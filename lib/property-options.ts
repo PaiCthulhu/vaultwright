@@ -1,0 +1,145 @@
+// As opções de uma propriedade de seleção no menu de propriedades: a validação do nome de uma
+// opção (criar, renomear), a lista de uma chave na configuração da base, e a cor trocada que a
+// página mostra na hora, antes de o build trazê-la. Funções puras, sem DOM: o cliente as importa.
+import type { PageProperty } from '@/builder/types'
+import type { BaseConfigState, OptionItem } from '@/lib/property-config'
+import type { ChipColor, ChosenColors } from '@/lib/property-color'
+import { visibleText } from '@/lib/dataview-text'
+import { findKey, nfc } from '@/lib/nfc'
+import { MAX_PROPERTY_TEXT } from '@/lib/property-edit'
+
+// As quebras de linha que a API recusa num texto (as mesmas de um valor de propriedade).
+const LINE_BREAK_RE = /[\r\n\u0085\u2028\u2029]/
+
+/** Por que um nome não serve de opção; `same`: é o nome atual (renomear para ele não faz nada). */
+export type OptionProblem = 'empty' | 'lineBreak' | 'tooLong' | 'exists' | 'same'
+
+/**
+ * O problema do nome de uma opção, aparado como o servidor o grava, ou null. `existing`: os nomes
+ * da lista; `current`: no renomear, o nome atual. Os nomes se comparam em NFC, com caixa.
+ */
+export function optionNameProblem(name: string, existing: readonly string[], current?: string): OptionProblem | null {
+  const trimmed = name.trim()
+  if (trimmed === '') return 'empty'
+  if (LINE_BREAK_RE.test(trimmed)) return 'lineBreak'
+  // O servidor mede o nome já em NFC.
+  const n = nfc(trimmed)
+  if (n.length > MAX_PROPERTY_TEXT) return 'tooLong'
+  if (current !== undefined && nfc(current.trim()) === n) return 'same'
+  if (existing.some(e => nfc(e.trim()) === n)) return 'exists'
+  return null
+}
+
+/** A lista de opções da chave na configuração: a chave exata, depois a mesma dobra; sem ela, `[]`. */
+export function optionsOf(config: BaseConfigState | null, key: string): OptionItem[] {
+  const options = config?.options
+  if (!options) return []
+  if (Object.hasOwn(options, key)) return options[key]
+  const found = findKey(Object.keys(options), key)
+  return found === undefined ? [] : options[found]
+}
+
+/** As cores escolhidas da lista, para `chipColor`. */
+export function optionColors(list: readonly OptionItem[]): ChosenColors {
+  return Object.fromEntries(list.flatMap(o => (o.color ? [[o.name, o.color]] : [])))
+}
+
+/** Os nomes com o de `from` levado para `to`. */
+export function movedNames(names: readonly string[], from: number, to: number): string[] {
+  const next = [...names]
+  const [moved] = next.splice(from, 1)
+  next.splice(to, 0, moved)
+  return next
+}
+
+// Um chip de texto, como o build o escreve (com ou sem `data-color`); chip com link (`<a>`, link
+// morto) tem `<` dentro e fica de fora.
+const CHIP_RE = /<span class="vault-prop-chip"(?: data-color="[a-z]+")?>([^<]*)<\/span>/g
+
+/** Troca a cor dos chips de texto do HTML de uma linha cujo texto (aparado, em NFC) é `name`. */
+export function recolorChips(html: string, name: string, color: ChipColor): string {
+  const n = nfc(name.trim())
+  return html.replace(CHIP_RE, (chip, text: string) =>
+    nfc(visibleText(text).trim()) === n ? `<span class="vault-prop-chip" data-color="${color}">${text}</span>` : chip)
+}
+
+/** A cor escolhida do nome na linha (exata, depois em NFC), ou `''` sem cor escolhida. */
+export function rowColor(row: PageProperty | undefined, name: string): string {
+  const colors = row?.colors
+  if (!colors) return ''
+  if (Object.hasOwn(colors, name)) return colors[name]
+  const n = nfc(name)
+  const found = Object.keys(colors).find(k => nfc(k) === n)
+  return found === undefined ? '' : colors[found]
+}
+
+/**
+ * A cor trocada de uma opção, enquanto o servidor não a traz. `stale`: as cores que o servidor
+ * pode mostrar e que ela supera (a de quando foi trocada, `''` sem cor, e as trocas locais
+ * anteriores ainda sem build); outra cor no servidor é mudança de outra pessoa, e ganha.
+ */
+export interface LocalColor {
+  name: string
+  to: ChipColor
+  stale: string[]
+}
+
+/** Por linha (a chave exata), por nome em NFC. `Map`: `__proto__` é uma chave possível. */
+export type LocalColors = ReadonlyMap<string, ReadonlyMap<string, LocalColor>>
+
+export function setLocalColor(
+  map: LocalColors, row: PageProperty | undefined, key: string, name: string, to: ChipColor,
+): LocalColors {
+  const n = nfc(name)
+  const prev = map.get(key)?.get(n)
+  const stale = [...new Set([rowColor(row, name), ...(prev?.stale ?? []), ...(prev ? [prev.to] : [])])]
+    .filter(c => c !== to)
+  const inner = new Map(map.get(key) ?? [])
+  inner.set(n, { name, to, stale })
+  const next = new Map(map)
+  next.set(key, inner)
+  return next
+}
+
+/** Desfaz a troca `entry` (a PATCH falhou), voltando a `prev`, só se ela ainda é a da linha. */
+export function undoLocalColor(map: LocalColors, key: string, entry: LocalColor, prev: LocalColor | undefined): LocalColors {
+  const n = nfc(entry.name)
+  if (map.get(key)?.get(n) !== entry) return map
+  const inner = new Map(map.get(key))
+  if (prev) inner.set(n, prev)
+  else inner.delete(n)
+  const next = new Map(map)
+  if (inner.size > 0) next.set(key, inner)
+  else next.delete(key)
+  return next
+}
+
+/** Chegou um `properties` novo: fica só a troca que o servidor ainda não mostra (nem outra cor). */
+export function pruneLocalColors(map: LocalColors, rows: readonly PageProperty[]): LocalColors {
+  if (map.size === 0) return map
+  let changed = false
+  const next = new Map<string, ReadonlyMap<string, LocalColor>>()
+  for (const [key, entries] of map) {
+    const row = rows.find(r => r.key === key)
+    const kept = new Map<string, LocalColor>()
+    for (const [n, e] of entries) {
+      if (row && e.stale.includes(rowColor(row, e.name))) kept.set(n, e)
+    }
+    if (kept.size !== entries.size) changed = true
+    if (kept.size > 0) next.set(key, kept)
+  }
+  return changed ? next : map
+}
+
+/** A linha com as cores trocadas: as `colors` (o nome em outra grafia sai) e os chips de texto. */
+export function withLocalColors(row: PageProperty, entries: ReadonlyMap<string, LocalColor> | undefined): PageProperty {
+  if (!entries || entries.size === 0) return row
+  // `Object.fromEntries`, não atribuição: `__proto__` é um nome de opção possível.
+  const colors: Record<string, ChipColor> = Object.fromEntries([
+    ...Object.entries(row.colors ?? {}).filter(([k]) => !entries.has(nfc(k))),
+    ...[...entries.values()].map(e => [e.name, e.to] as const),
+  ])
+  let html = row.html
+  for (const e of entries.values()) html = recolorChips(html, e.name, e.to)
+  return { ...row, colors, html }
+}

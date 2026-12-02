@@ -195,6 +195,46 @@ describe('scripts/properties.ts', () => {
     expect(output()).toContain('Nada a mudar.')
   })
 
+  it('rename-option sem --yes mostra a prévia; com --yes troca o valor, grava a lista e loga o --user', async () => {
+    const logged = () => vi.mocked(console.log).mock.calls.map(c => String(c[0])).filter(l => l.startsWith('[properties] '))
+    v.write('Games/N2.md', note('status: todo\nrating: 2\ngenre:\n  - fps\n'))
+    const before = tree(root)
+    expect(await cli('rename-option', '--vault', 'v', '--base', BASE, '--key', 'genre', '--option', 'rpg', '--to', 'RPG')).toBe(0)
+    expect(output()).toContain('Prévia: rename-option "genre" "rpg" → "RPG" em')
+    expect(output()).toContain('notas consideradas: 4\n  seriam gravadas: 3\n  perderiam valor: 0')
+    expect(tree(root)).toEqual(before)
+    expect(await cli('rename-option', '--vault', 'v', '--base', BASE, '--key', 'genre', '--option', 'rpg', '--to', 'RPG', '--yes', '--user', 'ana')).toBe(0)
+    expect(v.read('Games/N1.md')).toBe(note('status: todo\nrating: 1\ngenre:\n  - "RPG"\n'))
+    expect(v.read('Games/N2.md')).toBe(note('status: todo\nrating: 2\ngenre:\n  - fps\n'))
+    expect(JSON.parse(v.read('.vaultwright/properties.json')).bases[BASE].properties.genre.options.map((o: { name: string }) => o.name))
+      .toEqual(['fps', 'RPG'])
+    expect(logged().at(-1)).toBe(`[properties] op "ana" "v" "${BASE}" rename-option "genre" "rpg" "RPG" 3/4 falhas 0`)
+    expect(runRebuild).toHaveBeenCalledTimes(1)
+  })
+
+  it('rename-option para um nome que já existe sai 1 com o texto da opção', async () => {
+    v.write('Games/N2.md', note('status: todo\nrating: 2\ngenre:\n  - fps\n'))
+    const before = tree(root)
+    expect(await cli('rename-option', '--vault', 'v', '--base', BASE, '--key', 'genre', '--option', 'rpg', '--to', 'fps', '--yes')).toBe(1)
+    expect(output()).toContain('recusa: Já existe uma opção com esse nome nesta propriedade')
+    expect(tree(root)).toEqual(before)
+  })
+
+  it('delete-option confirma a perda da prévia e tira o item', async () => {
+    expect(await cli('delete-option', '--vault', 'v', '--base', BASE, '--key', 'genre', '--option', 'rpg')).toBe(0)
+    expect(output()).toContain('Prévia: delete-option "genre" "rpg" em')
+    expect(output()).toContain('perderiam valor: 4')
+    expect(await cli('delete-option', '--vault', 'v', '--base', BASE, '--key', 'genre', '--option', 'rpg', '--yes')).toBe(0)
+    expect(v.read('Games/N3.md')).toBe(note('status: todo\nrating: 3\ngenre: []\n'))
+    expect(JSON.parse(v.read('.vaultwright/properties.json')).bases[BASE].properties.genre.options).toEqual([])
+  })
+
+  it('a prévia conta as notas que falhariam', async () => {
+    v.write('Games/N4.md', note('status: todo\nrating: 4\nx: 1\nX: 2\n'))
+    expect(await cli('rename', '--vault', 'v', '--base', BASE, '--key', 'x', '--to', 'y')).toBe(0)
+    expect(output()).toContain('  falhariam: 1')
+  })
+
   it('uso errado sai 1', async () => {
     expect(await cli()).toBe(1)
     expect(await cli('nope', '--vault', 'v')).toBe(1)
@@ -202,5 +242,9 @@ describe('scripts/properties.ts', () => {
     expect(await cli('create', '--vault', 'v', '--base', BASE, '--key', 'x')).toBe(1)
     expect(await cli('bases', '--vault', 'nenhum')).toBe(1)
     expect(await cli('bases', '--vault', 'v', '--bogus')).toBe(1)
+    expect(await cli('rename-option', '--vault', 'v', '--base', BASE, '--key', 'genre', '--to', 'x')).toBe(1)
+    expect(await cli('rename-option', '--vault', 'v', '--base', BASE, '--key', 'genre', '--option', 'rpg')).toBe(1)
+    expect(await cli('delete-option', '--vault', 'v', '--base', BASE, '--key', 'genre')).toBe(1)
+    expect(output()).toContain('Falta --option')
   })
 })

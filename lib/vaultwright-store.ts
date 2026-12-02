@@ -14,13 +14,14 @@
 // Quem chama já está dentro do `withVaultLock` do vault (que não é reentrante): a gravação do
 // `.vaultwright` e a das notas andam na mesma fila.
 import { createHash } from 'crypto'
+import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
 import { setTimeout as sleep } from 'timers/promises'
 import type { VaultConfig } from '@/types'
 import { parseVaultwrightProperties, type VaultwrightConfig } from '@/builder/property-types'
-import { isValidOptionName, matchBaseEntry, orphanEntries, type PropertyFormat, type Visibility } from '@/builder/vaultwright'
-import type { ChipColor } from '@/lib/property-color'
+import { isValidOptionName, matchBaseEntry, orphanEntries, type BaseView, type PropertyFormat, type Visibility } from '@/builder/vaultwright'
+import { isChipColor, type ChipColor } from '@/lib/property-color'
 import { findKey, foldKey, nfc } from '@/lib/nfc'
 import { CONFIG_UNREADABLE, PropertyError } from '@/lib/property-messages'
 import { getBases } from '@/lib/vault'
@@ -95,6 +96,35 @@ export interface MutableBase {
    * entra com a sua cor (os que não estão em `names`, no fim). Nunca cria `options: []`.
    */
   ensureOptions(key: string, names: readonly string[]): void
+  /**
+   * Antes de uma mudança explícita nas opções: toca a chave e, quando a base ainda não declara
+   * `options` para ela, grava a lista inteira que a tela mostrava (`optionSeed` com `used`, os
+   * valores usados nas notas da base em ordem pt-BR), para a lista nunca ficar parcial. Uma lista
+   * vazia vira `options: []`. Chave cuja configuração não é objeto, ou `options` que não é lista,
+   * é 503.
+   */
+  fillOptions(key: string, used: readonly string[]): void
+  /**
+   * Renomeia a opção `from` para `to` (aparados, em NFC) no mesmo lugar, com o `color` e o `custom`
+   * dela; sem cor válida, grava `color` (a cor que a opção tinha na tela) e tira um `custom` que não
+   * valia. Outra opção de mesmo nome que `from` sai. Uma opção não declarada entra no fim com `to`
+   * e `color`. Quando `to` já é opção, é 422 e nada muda: duas opções nunca se fundem. Precisa de
+   * `options` (chame `fillOptions`).
+   */
+  renameOption(key: string, from: string, to: string, color: ChipColor): void
+  /** Tira a opção (em NFC) das `options`; a lista pode ficar `[]`. Precisa de `options`. */
+  removeOption(key: string, name: string): void
+  /**
+   * Põe as `options` na ordem de `names` (em NFC), com os objetos que já estavam (cor e `custom`
+   * vão junto); um nome não declarado entra como `{ name }`. As que não vieram ficam no fim, na
+   * ordem em que estavam. Precisa de `options`.
+   */
+  orderOptions(key: string, names: readonly string[]): void
+  /**
+   * Dá a cor à opção (em NFC). Trocar a cor tira o `custom`, que era da cor velha. Uma opção não
+   * declarada entra no fim com a cor. Precisa de `options`.
+   */
+  colorOption(key: string, name: string, color: ChipColor): void
   /**
    * Toca a chave e a põe no fim da `order` quando ela não está lá. `order` ausente, vazia (sem item
    * de texto) ou que não é lista não se toca.
@@ -376,26 +406,108 @@ function lookupIn<T>(map: Map<string, T>, key: string): T | undefined {
 // As `options` que uma chave ganha ao ser tocada numa base: o `select` geral inteiro, cada
 // opção com a cor de `colors` (exata, depois NFC), e as cores de valor fora do `select` como
 // opções no fim. Nomes em NFC, uma vez cada. Sem `select` geral, nada.
-function generalOptions(config: VaultwrightConfig | null, key: string): JValue[] | undefined {
+function generalOptions(config: GeneralConfig, key: string): JValue[] | undefined {
+  return generalSeed(config, key)?.map(optionJ)
+}
+
+type GeneralConfig = Pick<VaultwrightConfig, 'select' | 'colors'> | null
+/** Uma opção como a semente a grava. */
+export type SeedOption = { name: string; color?: ChipColor }
+
+const optionJ = (o: SeedOption): JValue =>
+  jObject([['name', jString(o.name)], ...(o.color ? [['color', jString(o.color)] as [string, JValue]] : [])])
+
+function generalSeed(config: GeneralConfig, key: string): SeedOption[] | undefined {
   const select = config && lookupIn(config.select, key)
   if (!select) return undefined
   const colors = generalColors(config, key)
-  const colorOf = (name: string): ChipColor | undefined => colorIn(colors, name)
   const seen = new Set<string>()
-  const out: JValue[] = []
+  const out: SeedOption[] = []
   const add = (name: string, color: ChipColor | undefined) => {
     const n = nfc(name)
     if (seen.has(n)) return
     seen.add(n)
-    out.push(jObject([['name', jString(n)], ...(color ? [['color', jString(color)] as [string, JValue]] : [])]))
+    out.push(color ? { name: n, color } : { name: n })
   }
-  for (const name of select) add(name, colorOf(name))
+  for (const name of select) add(name, colorIn(colors, name))
   for (const [name, color] of colors) add(name, color)
   return out
 }
 
+/**
+ * As `options` que a primeira mudança explícita nas opções grava numa chave que a base não
+ * declara: com `select` geral, ele inteiro com as cores (a regra do `touch`); sem ele, os valores
+ * de `used` (aparados, em NFC, uma vez cada, na ordem dada) com a cor geral de cada um, e depois os
+ * valores coloridos em `colors` que ninguém usa. É também a lista que a tela mostra antes disso.
+ */
+export function optionSeed(config: GeneralConfig, key: string, used: readonly string[]): SeedOption[] {
+  const general = generalSeed(config, key)
+  if (general) return general
+  const colors = generalColors(config, key)
+  const seen = new Set<string>()
+  const out: SeedOption[] = []
+  const add = (raw: string, color: ChipColor | undefined) => {
+    const n = nfc(raw.trim())
+    if (!isValidOptionName(n) || seen.has(n)) return
+    seen.add(n)
+    out.push(color ? { name: n, color } : { name: n })
+  }
+  for (const name of used) add(name, colorIn(colors, name.trim()))
+  for (const [name, color] of colors) add(name, color)
+  return out
+}
+
+/** A mensagem de renomear uma opção para um nome que já está na lista. */
+export const OPTION_EXISTS = 'Já existe uma opção com esse nome nesta propriedade'
+
+/**
+ * Uma opção da lista de uma chave de seleção, como a tela a mostra: as `options` da base (ou, sem
+ * elas, as que a primeira mudança gravaria) e, depois, os valores usados nas notas da base que não
+ * são opção (`declared: false`), na ordem pt-BR.
+ */
+export interface OptionItem {
+  name: string
+  color?: ChipColor
+  custom?: { hex: string; opacity: number }
+  declared: boolean
+}
+
+/**
+ * A lista de opções da chave: as `options` que a base declara (ou, sem elas, as que a primeira
+ * mudança gravaria: `optionSeed` com os valores usados, os coloridos fora do select geral
+ * inclusos) e, depois, os valores usados que não estão nelas (`declared: false`). É a mesma lista
+ * para a tela (`lib/property-config.ts`) e para o motor (`lib/property-ops.ts`).
+ */
+export function optionList(config: GeneralConfig, view: BaseView, key: string, used: readonly string[]): OptionItem[] {
+  const own = view.declared(key)?.options
+  const declared: OptionItem[] = own
+    ? own.map((o) => ({
+        name: o.name, ...(o.color ? { color: o.color } : {}), ...(o.custom ? { custom: { ...o.custom } } : {}), declared: true,
+      }))
+    : optionSeed(config, key, used).map((o) => ({ ...o, declared: true }))
+  const names = new Set(declared.map((o) => nfc(o.name)))
+  return [...declared, ...used.filter((n) => !names.has(n)).map((name) => ({ name, declared: false }))]
+}
+
+// O nome de uma opção da árvore, aparado e em NFC (undefined quando não tem nome de texto).
+function optionName(o: JValue): string | undefined {
+  const n = isObject(o) ? getField(o, 'name') : undefined
+  return n?.kind === 'string' ? nfc(n.value.trim()) : undefined
+}
+
+// Troca (ou acrescenta) um campo de um objeto da árvore, no mesmo lugar.
+function setField(o: JObject, key: string, value: JValue): void {
+  const at = o.entries.findIndex(([k]) => k === key)
+  if (at < 0) o.entries.push([key, value])
+  else o.entries[at] = [key, value]
+}
+function dropField(o: JObject, key: string): void {
+  const at = o.entries.findIndex(([k]) => k === key)
+  if (at >= 0) o.entries.splice(at, 1)
+}
+
 // As cores gerais (`colors`) da chave, e a de um nome (exata, depois NFC).
-function generalColors(config: VaultwrightConfig | null, key: string): Map<string, ChipColor> {
+function generalColors(config: GeneralConfig, key: string): Map<string, ChipColor> {
   return (config && lookupIn(config.colors, key)) ?? new Map<string, ChipColor>()
 }
 function colorIn(colors: Map<string, ChipColor>, name: string): ChipColor | undefined {
@@ -708,6 +820,101 @@ class Draft implements MutableBase {
     for (const name of [...valid, ...colored]) this.appendOption(key, name, colorIn(colors, name))
   }
 
+  fillOptions(key: string, used: readonly string[]): void {
+    const existing = this.keyConfig(key)
+    if (existing !== undefined && !isObject(existing)) {
+      unreadable(`base ${JSON.stringify(this.path)}: ${JSON.stringify(key)} não é um objeto`)
+    }
+    this.touch(key)
+    this.seedOptions(key)
+    const config = this.keyConfig(key) as JObject
+    const options = getField(config, 'options')
+    if (options !== undefined) {
+      if (options.kind !== 'array') unreadable(`base ${JSON.stringify(this.path)}: ${JSON.stringify(key)}: "options" não é uma lista`)
+      return
+    }
+    this.prepare()
+    config.entries.push(['options', { kind: 'array', items: optionSeed(this.snap.config, key, used).map(optionJ) }])
+    this.changed = true
+  }
+
+  // As `options` declaradas da chave; sem elas (ou não sendo lista) é 503: `fillOptions` vem antes.
+  private optionItems(key: string): JValue[] {
+    const config = this.keyConfig(key)
+    const options = isObject(config) ? getField(config, 'options') : undefined
+    if (options?.kind !== 'array') unreadable(`base ${JSON.stringify(this.path)}: ${JSON.stringify(key)} não tem "options"`)
+    return options.items
+  }
+
+  // Troca o conteúdo da lista quando ele muda.
+  private replaceItems(items: JValue[], next: JValue[]): void {
+    if (next.length === items.length && next.every((v, i) => v === items[i])) return
+    this.prepare()
+    items.splice(0, items.length, ...next)
+    this.changed = true
+  }
+
+  renameOption(key: string, from: string, to: string, color: ChipColor): void {
+    const items = this.optionItems(key)
+    const f = nfc(from.trim())
+    const t = nfc(to.trim())
+    if (!isValidOptionName(t) || f === t) return
+    // Duas opções nunca se fundem: o motor recusa antes (`exists`), e isto é a rede de segurança.
+    if (items.some((o) => optionName(o) === t)) throw new PropertyError(422, OPTION_EXISTS)
+    const first = items.find((o) => optionName(o) === f)
+    if (!first) {
+      this.replaceItems(items, [...items, optionJ({ name: t, color })])
+      return
+    }
+    this.replaceItems(items, items.filter((o) => o === first || optionName(o) !== f))
+    this.prepare()
+    const obj = first as JObject
+    setField(obj, 'name', jString(t))
+    const now = getField(obj, 'color')
+    if (!(now?.kind === 'string' && isChipColor(now.value))) {
+      // Sem cor válida, o `custom` não valia (só conta ao lado de uma cor): não passa a valer agora.
+      setField(obj, 'color', jString(color))
+      dropField(obj, 'custom')
+    }
+    this.changed = true
+  }
+
+  removeOption(key: string, name: string): void {
+    const items = this.optionItems(key)
+    const n = nfc(name.trim())
+    this.replaceItems(items, items.filter((o) => optionName(o) !== n))
+  }
+
+  orderOptions(key: string, names: readonly string[]): void {
+    const items = this.optionItems(key)
+    const wanted = [...new Set(names.map((n) => nfc(n.trim())))].filter(isValidOptionName)
+    const pool = [...items]
+    const next: JValue[] = []
+    for (const n of wanted) {
+      const at = pool.findIndex((o) => optionName(o) === n)
+      next.push(at >= 0 ? pool.splice(at, 1)[0] : optionJ({ name: n }))
+    }
+    this.replaceItems(items, [...next, ...pool])
+  }
+
+  colorOption(key: string, name: string, color: ChipColor): void {
+    const items = this.optionItems(key)
+    const n = nfc(name.trim())
+    if (!isValidOptionName(n)) return
+    const item = items.find((o) => optionName(o) === n)
+    if (!item) {
+      this.replaceItems(items, [...items, optionJ({ name: n, color })])
+      return
+    }
+    const obj = item as JObject
+    const now = getField(obj, 'color')
+    if (now?.kind === 'string' && now.value === color) return
+    this.prepare()
+    setField(obj, 'color', jString(color))
+    dropField(obj, 'custom')
+    this.changed = true
+  }
+
   appendToOrder(key: string): void {
     this.touch(key)
     if (this.orderIndex(key) >= 0) return
@@ -783,6 +990,48 @@ class Draft implements MutableBase {
   }
 }
 
+// A última gravação deste processo no `.vaultwright/properties.json` de cada vault (pela pasta do
+// vault): o momento logo depois dela, o sha1 e o mtime do que se gravou. Fica em `globalThis`,
+// como o estado do build, porque o Turbopack roda páginas e rotas em runtimes separados.
+interface OwnWrite {
+  at: number
+  version: string
+  mtimeMs: number
+}
+
+function ownWrites(): Map<string, OwnWrite> {
+  const g = globalThis as unknown as Record<symbol, Map<string, OwnWrite> | undefined>
+  const key = Symbol.for('vault-viewer.vaultwright-writes')
+  return (g[key] ??= new Map())
+}
+
+function recordWrite(vaultPath: string, abs: string, bytes: Buffer): void {
+  try {
+    const { mtimeMs } = fs.statSync(abs)
+    ownWrites().set(path.resolve(vaultPath), { at: Date.now(), version: sha1(bytes), mtimeMs })
+  } catch {
+    // Sem o mtime não há como saber depois se o arquivo é o que se gravou: fica sem registro.
+  }
+}
+
+/**
+ * O momento da última gravação deste processo no `.vaultwright/properties.json` do vault, quando
+ * o arquivo ainda é o que ela gravou (os mesmos bytes e o mesmo mtime); null quando não houve
+ * gravação neste processo, ou o arquivo mudou ou sumiu depois dela. Um build que começou depois
+ * desse momento leu a configuração atual.
+ */
+export function ownWriteAt(vaultPath: string): number | null {
+  const write = ownWrites().get(path.resolve(vaultPath))
+  if (!write) return null
+  try {
+    const abs = path.join(vaultPath, DIR, FILE)
+    if (fs.statSync(abs).mtimeMs !== write.mtimeMs) return null
+    return sha1(fs.readFileSync(abs)) === write.version ? write.at : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Muda a entrada da base `basePath` no `.vaultwright/properties.json` do vault. `mutate` recebe
  * a entrada (`MutableBase`) e pode ser chamado mais de uma vez: se o arquivo mudar entre a
@@ -830,10 +1079,14 @@ export async function updateVaultwright(
       }
       await checkPlainPaths(vault.path)
       // Outro escritor criou o arquivo no meio: recomeça e passa a ler o dele.
-      if (await writeNewFile(abs, bytes)) return { version: sha1(bytes) }
+      if (await writeNewFile(abs, bytes)) {
+        recordWrite(vault.path, abs, bytes)
+        return { version: sha1(bytes) }
+      }
       continue
     }
     if (await replaceFileIfUnchanged(abs, bytes, snap.bytes, () => vaultwrightHooks.beforeCommit(abs))) {
+      recordWrite(vault.path, abs, bytes)
       return { version: sha1(bytes) }
     }
   }

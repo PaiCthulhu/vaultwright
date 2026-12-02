@@ -5,6 +5,9 @@ import { MAX_KEY_CHARS, manageSession, onlyFields, opsErrorResponse } from '@/li
 import { changeBaseConfig, readBaseConfig, type ConfigChange } from '@/lib/property-config'
 import { yamlString } from '@/lib/frontmatter-edit'
 import { runRebuild } from '@/lib/rebuild'
+import { isValidOptionName } from '@/builder/vaultwright'
+import { isChipColor } from '@/lib/property-color'
+import { nfc } from '@/lib/nfc'
 
 type Ctx = { params: Promise<{ slug: string }> }
 
@@ -12,13 +15,33 @@ const VISIBILITIES = new Set(['always', 'hide-empty', 'hide'])
 /** Quantas chaves uma mudança de ordem pode trazer. */
 const MAX_ORDER_KEYS = 1000
 
-const keyText = (v: unknown): v is string => typeof v === 'string' && v !== '' && v.length <= MAX_KEY_CHARS
+/** Quantas opções uma reordenação pode trazer. */
+const MAX_OPTION_NAMES = 10_000
 
-// A mudança do corpo, conferida campo a campo: a visibilidade de uma chave ou a ordem da base. As
-// opções chegam com a Task delas.
+const keyText = (v: unknown): v is string => typeof v === 'string' && v !== '' && v.length <= MAX_KEY_CHARS
+// Nome de opção: texto que, aparado e em NFC, não é vazio, não tem quebra de linha e tem até
+// 10.000 caracteres.
+const optionText = (v: unknown): v is string => typeof v === 'string' && isValidOptionName(nfc(v.trim()))
+
+// A mudança do corpo, conferida campo a campo: a visibilidade de uma chave, a ordem da base, e
+// criar, reordenar e colorir opções.
 function parseChange(raw: unknown): ConfigChange | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const c = raw as Record<string, unknown>
+  if (c.kind === 'create-option') {
+    if (!onlyFields(c, ['kind', 'key', 'name']) || !keyText(c.key) || !optionText(c.name)) return null
+    return { kind: 'create-option', key: c.key, name: c.name }
+  }
+  if (c.kind === 'color-option') {
+    if (!onlyFields(c, ['kind', 'key', 'name', 'color']) || !keyText(c.key) || !optionText(c.name)) return null
+    if (!isChipColor(c.color)) return null
+    return { kind: 'color-option', key: c.key, name: c.name, color: c.color }
+  }
+  if (c.kind === 'order-options') {
+    if (!onlyFields(c, ['kind', 'key', 'names']) || !keyText(c.key) || !Array.isArray(c.names)) return null
+    if (c.names.length === 0 || c.names.length > MAX_OPTION_NAMES || !c.names.every(optionText)) return null
+    return { kind: 'order-options', key: c.key, names: c.names }
+  }
   if (c.kind === 'order') {
     if (!onlyFields(c, ['kind', 'order']) || !Array.isArray(c.order)) return null
     if (c.order.length === 0 || c.order.length > MAX_ORDER_KEYS || !c.order.every(keyText)) return null
@@ -31,9 +54,20 @@ function parseChange(raw: unknown): ConfigChange | null {
 }
 
 // O que o log diz da mudança: o tipo dela e os textos, cada um escapado.
-const describeChange = (c: ConfigChange): string => c.kind === 'visibility'
-  ? `visibility ${yamlString(c.key)} ${yamlString(c.visibility)}`
-  : `order ${c.order.map(yamlString).join(' ')}`
+function describeChange(c: ConfigChange): string {
+  switch (c.kind) {
+    case 'visibility':
+      return `visibility ${yamlString(c.key)} ${yamlString(c.visibility)}`
+    case 'order':
+      return `order ${c.order.map(yamlString).join(' ')}`
+    case 'create-option':
+      return `create-option ${yamlString(c.key)} ${yamlString(c.name)}`
+    case 'order-options':
+      return `order-options ${yamlString(c.key)} ${c.names.map(yamlString).join(' ')}`
+    case 'color-option':
+      return `color-option ${yamlString(c.key)} ${yamlString(c.name)} ${yamlString(c.color)}`
+  }
+}
 
 // O estado da configuração de uma base (`?base=`), para o menu de propriedades.
 export async function GET(request: NextRequest, { params }: Ctx) {

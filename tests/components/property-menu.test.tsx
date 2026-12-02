@@ -19,10 +19,11 @@ const ROWS: PageProperty[] = [
   { key: 'rating', type: 'number', value: 3, html: '3' },
   { key: 'ID', type: 'text', value: 'a1', html: 'a1', locked: 'readonly' },
 ]
-const CONFIG = { version: 'v1', base: { order: [], properties: {} }, uses: {}, locks: { ID: 'readonly' }, otherBase: {}, orphan: false }
-const PREVIEW = { total: 4, changed: 3, lost: 0, outside: 0, skipped: [], warnings: [] }
-const RUNNING: OpStatus = { state: 'running', base: BASE, op: { kind: 'delete', key: 'rating' }, done: 1, total: 4, failures: [] }
-const STOPPED: OpStatus = { ...RUNNING, state: 'incomplete', done: 3 }
+const CONFIG = { version: 'v1', base: { order: [], properties: {} }, uses: {}, locks: { ID: 'readonly' }, otherBase: {}, orphan: false, options: {} }
+const PREVIEW = { total: 4, changed: 3, lost: 0, outside: 0, failing: 0, skipped: [], warnings: [] }
+const RUNNING: OpStatus = { state: 'running', base: BASE, op: { kind: 'delete', key: 'rating' }, done: 1, written: 1, total: 4, failures: [] }
+// Parada com 3 notas conferidas, 2 delas gravadas (a outra já estava no estado final).
+const STOPPED: OpStatus = { ...RUNNING, state: 'incomplete', done: 3, written: 2 }
 
 const edit = (operation?: OpStatus): PropertiesEditContext => ({
   slug: 'my-vault', pagePath: 'Games/N1', base: BASE, manage: { base: BASE, ...(operation ? { operation } : {}) },
@@ -239,7 +240,7 @@ describe('operações com confirmação', () => {
       body: { base: BASE, op: { kind: 'rename', key: 'rating', to: 'score' }, confirmedLost: 2 },
     })
     expect(popup(container)).toBeNull()
-    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
   })
 
   it('tipo: o atual vem marcado, Relação não se escolhe, e outro pede a prévia de retype', async () => {
@@ -323,6 +324,8 @@ describe('visibilidade', () => {
     expect(container.querySelector('.vault-prop-error[role="alert"]')?.textContent).toBe(
       'A configuração de propriedades do vault não pôde ser lida',
     )
+    // O menu sumiu com a linha: o foco não fica perdido no body, vai para o nome dela.
+    expect(document.activeElement).toBe(keyButton(container, 'rating'))
   })
 
   it('409: volta o que era, avisa, mantém o menu e usa a versão nova', async () => {
@@ -365,7 +368,7 @@ describe('+ Adicionar propriedade', () => {
     await flush()
     expect(calls[1].body).toEqual({ base: BASE, op: { kind: 'create', key: 'mood', format: 'select' }, confirmedLost: 0 })
     expect(container.querySelector('.vault-prop-add.is-open')).toBeNull()
-    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
   })
 
   it('operação que começa com o formulário aberto: o motivo aparece nele e o envio não chama nada', async () => {
@@ -398,14 +401,37 @@ describe('+ Adicionar propriedade', () => {
 describe('faixa da operação', () => {
   it('em andamento: mostra o progresso, acompanha e mostra o fim', async () => {
     const { container } = render(view(edit(RUNNING)))
-    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
-    replies.push({ status: 200, body: { ...RUNNING, state: 'done', done: 4 } })
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
+    replies.push({ status: 200, body: { ...RUNNING, state: 'done', done: 4, written: 3 } })
     await act(async () => { await new Promise(r => setTimeout(r, 1100)) })
     await flush()
     expect(calls[0].url).toBe('/api/vault/my-vault/property-ops')
-    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Notas atualizadas: 4')
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Notas gravadas: 3')
     fireEvent.click(button(container, 'Fechar')!)
     expect(container.querySelector('.vault-prop-op')).toBeNull()
+    // Fechar leva o foco ao nome da propriedade da operação, que ainda é uma linha do bloco.
+    expect(document.activeElement).toBe(keyButton(container, 'rating'))
+  })
+
+  it('Fechar sem a linha da propriedade (excluída) leva o foco ao título do bloco', async () => {
+    const done: OpStatus = { ...RUNNING, state: 'running', op: { kind: 'delete', key: 'gone' } }
+    const { container } = render(view(edit(done)))
+    replies.push({ status: 200, body: { ...done, state: 'done', done: 4, written: 4 } })
+    await act(async () => { await new Promise(r => setTimeout(r, 1100)) })
+    await flush()
+    fireEvent.click(button(container, 'Fechar')!)
+    expect(document.activeElement).toBe(container.querySelector('summary.vault-properties-summary'))
+  })
+
+  it('Fechar depois de renomear leva o foco ao nome novo quando a linha já o tem', async () => {
+    const rows: PageProperty[] = [...ROWS.filter(r => r.key !== 'rating'), { key: 'score', type: 'number', value: 3, html: '3' }]
+    const run: OpStatus = { ...RUNNING, op: { kind: 'rename', key: 'rating', to: 'score' } }
+    const { container } = render(view(edit(run), rows))
+    replies.push({ status: 200, body: { ...run, state: 'done', done: 4, written: 4 } })
+    await act(async () => { await new Promise(r => setTimeout(r, 1100)) })
+    await flush()
+    fireEvent.click(button(container, 'Fechar')!)
+    expect(document.activeElement).toBe(keyButton(container, 'score'))
   })
 
   it('operação de outra base não aparece aqui', () => {
@@ -416,7 +442,7 @@ describe('faixa da operação', () => {
   it('parada: Continuar mostra a prévia do que falta e retoma', async () => {
     const { container } = render(view(edit(STOPPED)))
     const strip = () => container.querySelector<HTMLElement>('.vault-prop-op')!
-    expect(strip().textContent).toContain('A operação parou no meio: 3 de 4 notas atualizadas')
+    expect(strip().textContent).toContain('A operação parou no meio; notas gravadas até aqui: 2')
     replies.push({ status: 200, body: { ...PREVIEW, total: 1, changed: 1, lost: 1 } })
     fireEvent.click(button(container, 'Continuar')!)
     await flush()
@@ -430,7 +456,42 @@ describe('faixa da operação', () => {
     expect(calls[1]).toEqual({
       url: '/api/vault/my-vault/property-ops/resume', method: 'POST', body: { action: 'continue', confirmedLost: 1 },
     })
-    expect(strip().textContent).toContain('Atualizando notas: 1 de 4')
+    expect(strip().textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
+    // A confirmação saiu: o foco vai para a faixa, não fica perdido no body.
+    expect(strip().tabIndex).toBe(-1)
+    expect(document.activeElement).toBe(strip())
+  })
+
+  it('confirmação com notas que vão falhar: mostra quantas ficam para o Continuar', async () => {
+    const { container } = render(view(edit(STOPPED)))
+    const strip = () => container.querySelector<HTMLElement>('.vault-prop-op')!
+    replies.push({ status: 200, body: { ...PREVIEW, total: 2, changed: 1, failing: 1 } })
+    fireEvent.click(button(container, 'Continuar')!)
+    await flush()
+    expect(strip().textContent).toContain('Notas que vão falhar e ficar para o Continuar: 1')
+  })
+
+  it('confirmação sem notas que vão falhar não fala delas', async () => {
+    const { container } = render(view(edit(STOPPED)))
+    replies.push({ status: 200, body: { ...PREVIEW, total: 1, changed: 1 } })
+    fireEvent.click(button(container, 'Continuar')!)
+    await flush()
+    expect(container.querySelector('.vault-prop-op')!.textContent).not.toContain('vão falhar')
+  })
+
+  it('Cancelar na confirmação devolve o foco ao botão que a abriu', async () => {
+    const { container } = render(view(edit(STOPPED)))
+    replies.push({ status: 200, body: { ...PREVIEW, total: 1, changed: 1 } })
+    fireEvent.click(button(container, 'Continuar')!)
+    await flush()
+    expect(document.activeElement).toBe(button(container, 'Cancelar'))
+    fireEvent.click(button(container, 'Cancelar')!)
+    expect(document.activeElement).toBe(button(container, 'Continuar'))
+    replies.push({ status: 200, body: { ...PREVIEW, total: 1, changed: 1, left: 1 } })
+    fireEvent.click(button(container, 'Abandonar')!)
+    await flush()
+    fireEvent.click(button(container, 'Cancelar')!)
+    expect(document.activeElement).toBe(button(container, 'Abandonar'))
   })
 
   it('parada: Continuar com a perda maior na hora mostra a prévia nova, e confirmar de novo manda essa perda', async () => {
@@ -453,24 +514,47 @@ describe('faixa da operação', () => {
     expect(calls[2].body).toEqual({ action: 'continue', confirmedLost: 1 })
   })
 
-  it('parada: Abandonar diz quantas ficam e, com falha, lista sem refazer a operação', async () => {
+  it('parada: Abandonar diz quantas ficam (o `left` da prévia do que falta) e, com falha, lista sem refazer a operação', async () => {
     const { container } = render(view(edit(STOPPED)))
     const strip = () => container.querySelector<HTMLElement>('.vault-prop-op')!
+    // O que fica sem a operação é o `left` do servidor (as que faltam e não estão no estado final),
+    // não `total - done`, que daria 1 aqui.
+    replies.push({ status: 200, body: { ...PREVIEW, total: 1, changed: 1, lost: 1, left: 2 } })
     fireEvent.click(button(container, 'Abandonar')!)
-    expect(strip().textContent).toContain('Notas que ficam sem a operação: 1.')
-    expect(calls).toEqual([])
+    await flush()
+    expect(calls[0]).toEqual({ url: '/api/vault/my-vault/property-ops/preview', method: 'POST', body: { resume: true } })
+    expect(strip().textContent).toContain('Notas que ficam sem a operação: 2.')
+    // As contagens do Continuar não entram no Abandonar.
+    expect(strip().textContent).not.toContain('Notas que mudam')
+    expect(strip().querySelector('.vault-prop-op-lost')).toBeNull()
     replies.push({
       status: 200,
       body: { ...STOPPED, state: 'done', failures: [{ path: BASE, reason: 'O .base não pôde ser atualizado' }] },
     })
     fireEvent.click(button(container, 'Confirmar')!)
     await flush()
-    expect(calls[0].body).toEqual({ action: 'abandon' })
-    expect(strip().textContent).toContain('3 de 4 atualizadas; não concluídas: 1')
+    expect(calls[1].body).toEqual({ action: 'abandon' })
+    expect(strip().textContent).toContain('Notas gravadas: 2; não concluídas: 1')
     expect(strip().querySelector('li')?.textContent).toBe('Notes/My Base.base: O .base não pôde ser atualizado')
     expect(button(container, 'Tentar de novo')).toBeUndefined()
+    expect(document.activeElement).toBe(strip())
     fireEvent.click(button(container, 'Fechar')!)
     expect(container.querySelector('.vault-prop-op')).toBeNull()
+  })
+
+  it('parada: Abandonar com a prévia que falha mostra um texto sem número e ainda deixa confirmar', async () => {
+    const { container } = render(view(edit(STOPPED)))
+    const strip = () => container.querySelector<HTMLElement>('.vault-prop-op')!
+    replies.push({ status: 500, body: { error: 'x' } })
+    fireEvent.click(button(container, 'Abandonar')!)
+    await flush()
+    expect(strip().textContent).toContain('As notas que faltam ficam sem a operação. A configuração da base ainda é atualizada.')
+    expect(strip().querySelector('.vault-prop-op-confirm')!.textContent).not.toMatch(/\d/)
+    expect(strip().querySelector('.vault-prop-error')).toBeNull()
+    replies.push({ status: 200, body: { ...STOPPED, state: 'done', failures: [] } })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    expect(calls[1].body).toEqual({ action: 'abandon' })
   })
 
   it('início que a tela abandonou (Cancelar no meio) ainda mostra a operação', async () => {
@@ -485,7 +569,7 @@ describe('faixa da operação', () => {
     fireEvent.click(button(container, 'Cancelar')!)
     await act(async () => { start.resolve({ status: 202, body: RUNNING }) })
     await flush()
-    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
   })
 
   it('início que falha sem resposta relê o estado da operação', async () => {
@@ -500,14 +584,14 @@ describe('faixa da operação', () => {
     await flush()
     await flush()
     expect(calls.at(-1)?.url).toBe('/api/vault/my-vault/property-ops')
-    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
   })
 
   describe('início sem resposta (tempo esgotado): relê o estado antes de reabrir a confirmação', () => {
     // Uma resposta que nunca chega: o fetch rejeita, como no aborto do tempo limite.
     const noAnswer = () =>
       ({ then: (_: unknown, reject: (e: Error) => void) => reject(new Error('sem resposta')) }) as unknown as Promise<Reply>
-    const DONE: OpStatus = { state: 'done', base: BASE, op: { kind: 'duplicate', key: 'rating' }, done: 4, total: 4, failures: [] }
+    const DONE: OpStatus = { state: 'done', base: BASE, op: { kind: 'duplicate', key: 'rating' }, done: 4, written: 4, total: 4, failures: [] }
 
     async function confirmWithoutAnswer(container: HTMLElement, reread: Reply | Promise<Reply>) {
       await openMenu(container, 'rating')
@@ -525,7 +609,7 @@ describe('faixa da operação', () => {
     it('o primeiro já roda: a faixa mostra, a confirmação fecha e não há como iniciar de novo', async () => {
       const { container } = render(view(edit()))
       await confirmWithoutAnswer(container, { status: 200, body: { ...RUNNING, op: { kind: 'duplicate', key: 'rating' } } })
-      expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+      expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
       expect(button(container, 'Confirmar')).toBeUndefined()
       expect(popup(container)).toBeNull()
     })
@@ -533,13 +617,13 @@ describe('faixa da operação', () => {
     it('o primeiro já terminou (resultado novo): a faixa mostra o resultado e a confirmação fecha', async () => {
       const { container } = render(view(edit()))
       await confirmWithoutAnswer(container, { status: 200, body: DONE })
-      expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Notas atualizadas: 4')
+      expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Notas gravadas: 4')
       expect(button(container, 'Confirmar')).toBeUndefined()
     })
 
     it('nada começou (idle): a confirmação volta, habilitada, com o erro', async () => {
       const { container } = render(view(edit()))
-      await confirmWithoutAnswer(container, { status: 200, body: { state: 'idle', done: 0, total: 0, failures: [] } })
+      await confirmWithoutAnswer(container, { status: 200, body: { state: 'idle', done: 0, written: 0, total: 0, failures: [] } })
       const ok = button(container, 'Confirmar')
       expect(ok?.disabled).toBe(false)
       expect(container.querySelector('.vault-prop-keymenu .vault-prop-error')?.textContent).toBe('Não foi possível falar com o servidor')
@@ -571,7 +655,7 @@ describe('faixa da operação', () => {
   it('parada resolvida em outra aba: abrir o menu relê o estado e desbloqueia', async () => {
     const { container } = render(view(edit(STOPPED)))
     replies.push({ status: 200, body: CONFIG })
-    replies.push({ status: 200, body: { state: 'idle', done: 0, total: 0, failures: [] } })
+    replies.push({ status: 200, body: { state: 'idle', done: 0, written: 0, total: 0, failures: [] } })
     fireEvent.click(keyButton(container, 'rating'))
     await flush()
     expect(calls.map(c => c.url)).toEqual([
@@ -637,7 +721,7 @@ describe('faixa da operação', () => {
     const failed: OpStatus = { ...STOPPED, failures: [{ path: 'Games/N2', reason: 'A nota mudou' }] }
     const { container } = render(view(edit(failed)))
     const strip = container.querySelector<HTMLElement>('.vault-prop-op')!
-    expect(strip.textContent).toContain('3 de 4 atualizadas; falharam: 1')
+    expect(strip.textContent).toContain('Notas gravadas: 2; falharam: 1')
     expect(strip.querySelector('li')?.textContent).toBe('Games/N2: A nota mudou')
     expect(button(container, 'Abandonar')).toBeTruthy()
     replies.push({ status: 200, body: PREVIEW })

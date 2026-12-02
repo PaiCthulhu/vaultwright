@@ -8,6 +8,7 @@ import { parseYamlFrontmatter } from '@/builder/frontmatter'
 import {
   BOM,
   decodeKey,
+  editFrontmatterValue,
   expectedValue,
   formatLines,
   isPlainMap,
@@ -325,4 +326,77 @@ export function duplicateFrontmatterKey(text: string, key: string, copy: string)
     if (verifyStructure(text, out, order, values)) return { ok: true, text: out }
   }
   return refuse('verify-failed')
+}
+
+// ─── Itens de uma lista ───────────────────────────────────────────────────────
+
+const KEY_LINE_REST = /^(?:[ \t]+(?:#.*)?)?$/
+const ITEM_LINE = /^[ \t]*-(?:[ \t].*)?$/
+
+// Uma linha de item lida sozinha: a lista de um item só, ou null quando não é isso.
+function readItemLine(line: string): unknown[] | null {
+  try {
+    const data: unknown = parseYamlFrontmatter(`---\nk:\n${line}\n---\n`).data
+    return isPlainMap(data) && Array.isArray(data.k) && data.k.length === 1 ? data.k : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Troca ou tira itens da lista de `key` (exata), linha por linha: `edits` leva a posição do item
+ * na lista ao texto novo (gravado como `yamlString`) ou a null, que o tira. Os outros itens ficam
+ * como estão escritos (aspas, números, datas, comentários). Só sabe reescrever a lista em bloco
+ * com um item por linha (`  - x`): outra forma (lista em flow, item em várias linhas, linha que
+ * não é item nem comentário) é `unsupported`, e o valor que não é lista também. A lista que fica
+ * vazia vira `key: []`, como na edição de valor.
+ */
+export function editListItems(text: string, key: string, edits: ReadonlyMap<number, string | null>): EditResult {
+  const read = readFrontmatterData(text)
+  if (!read.ok) return refuse(read.reason)
+  if (!Object.hasOwn(read.data, key)) return refuse('missing-key')
+  const list = read.data[key]
+  if (!Array.isArray(list)) return refuse('unsupported')
+  const next: unknown[] = []
+  list.forEach((item, i) => {
+    if (!edits.has(i)) next.push(item)
+    else if (edits.get(i) !== null) next.push(edits.get(i))
+  })
+  if (next.length === 0) return editFrontmatterValue(text, key, { type: 'multitext', value: [] })
+
+  const block = readBlock(text, key)
+  if (!block.ok) return refuse(block.reason)
+  const { model, at, start, end } = block
+  const { data, bom, lines, keyLines } = model
+  const eolOf = (line: string): string => (line.endsWith('\r\n') ? '\r\n' : line.endsWith('\n') ? '\n' : '')
+  const bodyOf = (line: string): string => line.slice(0, line.length - eolOf(line).length)
+  if (!KEY_LINE_REST.test(bodyOf(lines[start]).slice(keyLines[at].prefix.length))) return refuse('unsupported')
+
+  const out: string[] = []
+  let item = 0
+  for (let i = start + 1; i < end; i++) {
+    const body = bodyOf(lines[i])
+    if (body.trim() === '' || /^[ \t]*#/.test(body)) {
+      out.push(lines[i])
+      continue
+    }
+    if (!ITEM_LINE.test(body)) return refuse('unsupported')
+    const alone = readItemLine(body)
+    if (alone === null || item >= list.length || !sameYamlValue(alone[0], list[item])) return refuse('unsupported')
+    if (!edits.has(item)) out.push(lines[i])
+    else {
+      const to = edits.get(item)
+      if (to !== null && to !== undefined) {
+        const indent = /^[ \t]*/.exec(body)![0]
+        out.push(`${indent}- ${yamlString(to)}${eolOf(lines[i]) || model.eol}`)
+      }
+    }
+    item++
+  }
+  if (item !== list.length) return refuse('unsupported')
+
+  const text2 = bom + lines.slice(0, start + 1).join('') + out.join('') + lines.slice(end).join('')
+  const order = keyLines.map((k) => k.key)
+  const values = new Map<string, unknown>(order.map((k) => [k, k === key ? next : data[k]]))
+  return verifyStructure(text, text2, order, values) ? { ok: true, text: text2 } : refuse('verify-failed')
 }

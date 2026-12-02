@@ -888,7 +888,9 @@ details.vault-callout:not([open]) .vault-callout-fold {
 .vault-properties .vault-prop-keybtn:hover,
 .vault-properties .vault-prop-keybtn[aria-expanded="true"] { color: var(--text); }
 .vault-properties .vault-prop-keybtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-/* O menu se ancora na linha inteira, não no nome: assim nunca passa da largura do bloco. */
+/* O menu se ancora na linha inteira, não no nome: assim nunca passa da largura do bloco. Abre para
+   cima (`is-up`) quando não cabe embaixo e há mais espaço em cima; o `max-height` que o script põe
+   limita a altura ao espaço do lado escolhido, e o resto rola dentro dele. */
 .vault-properties .vault-prop:has(.vault-prop-keymenu.is-open) { position: relative; }
 .vault-properties:has(.vault-prop-keymenu.is-open) { overflow: visible; }
 .vault-properties .vault-prop-keymenu {
@@ -899,7 +901,8 @@ details.vault-callout:not([open]) .vault-callout-fold {
   box-sizing: border-box;
   width: min(320px, 100%);
   max-height: 70vh;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: 0.35rem;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -909,7 +912,9 @@ details.vault-callout:not([open]) .vault-callout-fold {
   font-weight: 400;
   overflow-wrap: anywhere;
 }
-.vault-properties .vault-prop-keymenu-name {
+.vault-properties .vault-prop-keymenu.is-up { top: auto; bottom: calc(100% - 2px); }
+.vault-properties .vault-prop-keymenu-name,
+.vault-properties .vault-prop-keymenu-field {
   display: block;
   width: 100%;
   box-sizing: border-box;
@@ -921,8 +926,11 @@ details.vault-callout:not([open]) .vault-callout-fold {
   border: 1px solid var(--border);
   border-radius: 4px;
 }
-.vault-properties .vault-prop-keymenu-name:focus { outline: none; border-color: var(--accent); }
-.vault-properties .vault-prop-keymenu-name[aria-disabled="true"] { color: var(--text-muted); }
+.vault-properties .vault-prop-keymenu-name:focus,
+.vault-properties .vault-prop-keymenu-field:focus { outline: none; border-color: var(--accent); }
+.vault-properties .vault-prop-keymenu-name[aria-disabled="true"],
+.vault-properties .vault-prop-keymenu-field[aria-disabled="true"] { color: var(--text-muted); }
+.vault-properties .vault-prop-keymenu-field[aria-invalid="true"] { border-color: currentColor; }
 .vault-properties .vault-prop-keymenu-item {
   display: block;
   width: 100%;
@@ -950,6 +958,73 @@ details.vault-callout:not([open]) .vault-callout-fold {
   color: var(--text-muted);
 }
 .vault-properties .vault-prop-keymenu-status { margin: 0.3rem 0.45rem; color: var(--text-muted); font-size: 0.82rem; }
+
+/* Opções de uma seleção, no menu: a lista (alça, chip na cor da opção) e o painel de uma opção
+   (nome, as cores, excluir). As cores quebram linha, então nada rola de lado a 360px. */
+.vault-properties .vault-prop-option-list { list-style: none; margin: 0.15rem 0; padding: 0; }
+.vault-properties .vault-prop-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.15rem;
+  margin: 0;
+  border-radius: 4px;
+}
+.vault-properties .vault-prop-option.is-drag-source { opacity: 0.5; }
+.vault-properties .vault-prop-option.is-drop-before { box-shadow: inset 0 2px 0 var(--link); }
+.vault-properties .vault-prop-option.is-drop-after { box-shadow: inset 0 -2px 0 var(--link); }
+.vault-properties .vault-prop-option-handle {
+  flex: none;
+  width: 1.5rem;
+  align-self: stretch;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  margin: 0;
+  padding: 0.45rem 0 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.vault-properties .vault-prop-option-handle:hover { color: var(--text); }
+.vault-properties .vault-prop-option-handle:focus-visible { outline: 2px solid var(--link); outline-offset: 0; }
+.vault-properties .vault-prop-option-handle[aria-disabled="true"] { opacity: 0.35; cursor: not-allowed; }
+.vault-properties .vault-prop-option-open { flex: 1 1 auto; min-width: 0; }
+.vault-properties .vault-prop-option-open .vault-prop-chip { max-width: 100%; }
+.vault-properties .vault-prop-option-label {
+  display: block;
+  margin: 0.35rem 0.45rem 0.2rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.vault-properties .vault-prop-option-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0 0.3rem 0.25rem;
+}
+.vault-properties .vault-prop-option-color {
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.vault-properties .vault-prop-option-color[aria-checked="true"] { outline: 2px solid var(--accent); }
+.vault-properties .vault-prop-option-color:focus-visible { outline: 2px solid var(--link); }
+.vault-properties .vault-prop-option-color[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.vault-properties .vault-prop-option-colors-why { padding: 0 0.45rem; }
+.vault-properties .vault-prop-option-problem,
+.vault-properties .vault-prop-option-error { margin: 0.15rem 0.45rem 0.3rem; }
 
 /* Faixa da operação (andamento, parada, resultado) e as confirmações, no menu e no "+ Adicionar". */
 .vault-properties .vault-prop-op {

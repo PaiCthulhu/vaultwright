@@ -115,6 +115,7 @@ describe('previewOperation: contagens', () => {
       total: 3,
       changed: 2,
       lost: 1,
+      failing: 0,
       outside: 2, // Other/O e a escondida Games/Hidden/H (o types.json é do vault inteiro)
       skipped: [
         { reason: 'conflict', count: 1 },
@@ -374,10 +375,6 @@ describe('previewOperation: um teste por recusa', () => {
     expect((e as OperationRefused).code).toBe('filter')
     expect((e as OperationRefused).preview?.total).toBe(3)
     expect(tree(root)).toEqual(before)
-  })
-
-  it('rename-option e delete-option ainda não existem', async () => {
-    await expect(previewOperation(v.vault, BASE, { kind: 'delete-option', key: 'genre', option: 'rpg' })).rejects.toThrow()
   })
 })
 
