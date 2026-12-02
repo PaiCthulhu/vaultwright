@@ -15,7 +15,10 @@
 //   - uma edição nunca muda o tipo da propriedade: o tipo que o próximo build daria ao valor
 //     gravado tem de ser o da linha;
 //   - só as linhas da chave mudam (`editFrontmatterValue`, que recusa quando não consegue
-//     garantir isso), e o arquivo só é trocado se ainda tem os bytes lidos no começo da
+//     garantir isso); a exceção é a nota de uma base com `order`, com `manageProperties`
+//     ligado, em que as chaves visíveis trocam de lugar entre si na mesma gravação
+//     (`reorderFrontmatterKeys`, que nunca muda um valor; se ela recusa, o valor se grava sem
+//     reordenar); e o arquivo só é trocado se ainda tem os bytes lidos no começo da
 //     tentativa, relidos antes de cada `rename`: se mudou no meio, a tentativa recomeça do
 //     zero (até `MAX_EDIT_ATTEMPTS`); só uma mudança feita entre a última comparação e o
 //     `rename` que dá certo é sobrescrita;
@@ -61,7 +64,7 @@ import {
   yamlString,
   type EditRefusal,
 } from '@/lib/frontmatter-edit'
-import { insertFrontmatterKey, insertionAfter } from '@/lib/frontmatter-structure'
+import { insertFrontmatterKey, insertionAfter, reorderFrontmatterKeys } from '@/lib/frontmatter-structure'
 import { safePagePath, scannedVaultFile } from '@/lib/pending-page'
 import { getBases, pageFilePath } from '@/lib/vault'
 import { MALFORMED_REREAD_MS, updateVaultwright } from '@/lib/vaultwright-store'
@@ -396,9 +399,17 @@ export function editProperty(
       if (resolvePropertyType(key, next.data[key], ctx.config) !== current.type) {
         throw new PropertyError(400, TYPE_CHANGE_ERROR)
       }
+      // Com `manageProperties` ligado, a nota de uma base com `order` sai com as chaves visíveis
+      // nessa ordem, na mesma gravação. Se a reordenação recusar, o valor se grava sem ela.
+      let output = edited.text
+      if (vault.manageProperties === true && view.path !== null && view.order.length > 0) {
+        const family = noteFamilyFields(next.data).noteType !== null
+        const sorted = reorderFrontmatterKeys(edited.text, view.order, k => isHiddenProperty(k, family))
+        if (sorted.ok) output = sorted.text
+      }
 
       const abs = file.abs
-      const replaced = await replaceFileIfUnchanged(abs, Buffer.from(edited.text, 'utf8'), original, () =>
+      const replaced = await replaceFileIfUnchanged(abs, Buffer.from(output, 'utf8'), original, () =>
         propertyHooks.beforeCommit(abs),
       )
       if (!replaced) continue

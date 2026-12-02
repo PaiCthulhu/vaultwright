@@ -95,8 +95,18 @@ export interface MutableBase {
    * entra com a sua cor (os que não estão em `names`, no fim). Nunca cria `options: []`.
    */
   ensureOptions(key: string, names: readonly string[]): void
-  /** Toca a chave e a põe no fim da `order` quando ela não está lá. */
+  /**
+   * Toca a chave e a põe no fim da `order` quando ela não está lá. `order` ausente, vazia (sem item
+   * de texto) ou que não é lista não se toca.
+   */
   appendToOrder(key: string): void
+  /**
+   * Troca a `order` da base por `keys` (na grafia dada; uma repetida em NFC sem caixa fica só a
+   * primeira). Um item da `order` velha que não veio fica logo depois do item anterior a ele que
+   * veio (no começo, quando nenhum veio), na ordem em que estava. Só mexe na `order`: não toca as
+   * chaves nem cria `options`. Sem entrada, ela nasce; `order` que não é lista é 503.
+   */
+  setOrder(keys: readonly string[]): void
   /**
    * Leva uma entrada para o caminho da base, no mesmo lugar. Sem `entry`: a que já casa com a
    * base por caixa ou por nome de arquivo (casada no caminho exato, ou sem entrada, nada muda).
@@ -656,6 +666,11 @@ class Draft implements MutableBase {
   }
 
   setVisibility(key: string, visibility: Visibility): void {
+    const existing = this.keyConfig(key)
+    // Entrada que não é objeto: o build a descarta, e gravar por cima apagaria o que a pessoa escreveu.
+    if (existing !== undefined && !isObject(existing)) {
+      unreadable(`base ${JSON.stringify(this.path)}: ${JSON.stringify(key)} não é um objeto`)
+    }
     if (visibility === 'always' && this.propName(key) === undefined) return
     this.touch(key)
     const config = this.keyConfig(key)
@@ -696,16 +711,47 @@ class Draft implements MutableBase {
   appendToOrder(key: string): void {
     this.touch(key)
     if (this.orderIndex(key) >= 0) return
-    const entry = this.entry
-    if (!isObject(entry)) return
-    if (getField(entry, 'order') === undefined) {
-      this.prepare()
-      entry.entries.push(['order', { kind: 'array', items: [] }])
-    }
     const items = this.orderItems()
-    if (!items) return // `order` que não é lista: não se toca
+    // `order` ausente, vazia (como o build a lê: sem item de texto) ou que não é lista: não se
+    // toca. Numa `order` vazia a chave apareceria primeiro na tela, e não no fim, onde a nota a põe.
+    if (!items || !items.some((v) => v.kind === 'string')) return
     this.prepare()
     items.push(jString(key))
+    this.changed = true
+  }
+
+  setOrder(keys: readonly string[]): void {
+    const wanted: string[] = []
+    for (const k of keys) if (!wanted.some((w) => foldKey(w) === foldKey(k))) wanted.push(k)
+    const field = isObject(this.entry) ? getField(this.entry, 'order') : undefined
+    if (field !== undefined && field.kind !== 'array') {
+      unreadable(`base ${JSON.stringify(this.path)}: "order" não é uma lista`)
+    }
+    const old = field?.kind === 'array' ? field.items : []
+    // Os itens que não vieram, presos ao último item que veio antes deles.
+    const came = (v: JValue) => v.kind === 'string' && wanted.some((w) => foldKey(w) === foldKey(v.value))
+    const head: JValue[] = []
+    const after = new Map<string, JValue[]>()
+    let anchor: string | null = null
+    for (const v of old) {
+      if (came(v)) anchor = foldKey((v as { value: string }).value)
+      else if (anchor === null) head.push(v)
+      else after.set(anchor, [...(after.get(anchor) ?? []), v])
+    }
+    const next: JValue[] = [...head]
+    for (const k of wanted) {
+      // O item velho de mesma grafia fica (com o texto cru dele).
+      next.push(old.find((v) => v.kind === 'string' && v.value === k) ?? jString(k))
+      next.push(...(after.get(foldKey(k)) ?? []))
+    }
+    const same = next.length === old.length && next.every((v, i) => v === old[i])
+    if (same && (field !== undefined || next.length === 0)) return
+    this.prepare()
+    const entry = this.entry as JObject
+    const at = entry.entries.findIndex(([k]) => k === 'order')
+    const value: JValue = { kind: 'array', items: next }
+    if (at < 0) entry.entries.push(['order', value])
+    else entry.entries[at][1] = value
     this.changed = true
   }
 

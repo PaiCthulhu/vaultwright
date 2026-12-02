@@ -7,7 +7,9 @@ import {
   insertionAfter,
   removeFrontmatterKey,
   renameFrontmatterKey,
+  reorderFrontmatterKeys,
 } from '@/lib/frontmatter-structure'
+import { findKey } from '@/lib/nfc'
 import type { PropertyType, PropertyValue } from '@/builder/types'
 
 // ─── Auxiliares ───────────────────────────────────────────────────────────────
@@ -607,5 +609,223 @@ describe('renomear, remover e duplicar: fuzz determinístico', () => {
     expect(counts.duplicate).toBeGreaterThan(200)
     expect(counts.refused).toBeGreaterThan(300)
     expect(counts.duplicates).toBeGreaterThan(30)
+  })
+})
+
+// ─── Reordenar ────────────────────────────────────────────────────────────────
+
+const noneHidden = (): boolean => false
+
+function reorder(text: string, order: string[], isHidden: (k: string) => boolean = noneHidden): string {
+  const r = reorderFrontmatterKeys(text, order, isHidden)
+  if (!r.ok) throw new Error(`recusou: ${r.reason}`)
+  return r.text
+}
+
+describe('reorderFrontmatterKeys', () => {
+  it('as chaves visíveis seguem a order; as de fora dela vêm depois, na ordem do arquivo', () => {
+    const text = '---\nx: 0\na: 1\ny: 2\nb: 3\n---\nCorpo\n'
+    expect(reorder(text, ['b', 'a'])).toBe('---\nb: 3\na: 1\nx: 0\ny: 2\n---\nCorpo\n')
+  })
+
+  it('cada item da order casa com a chave pelo findKey (caixa e forma Unicode)', () => {
+    const text = `---\nnome: N\n${NFD}: A\nstatus: s\n---\n`
+    expect(reorder(text, ['STATUS', 'ação', 'ausente'])).toBe(`---\nstatus: s\n${NFD}: A\nnome: N\n---\n`)
+  })
+
+  it('a chave escondida fica na mesma posição; só as visíveis trocam de lugar entre si', () => {
+    const text = '---\na: 1\ncover: c.png\nb: 2\nnote_type: x\nc: 3\n---\n'
+    const hidden = (k: string) => k === 'cover' || k === 'note_type'
+    expect(reorder(text, ['c', 'b', 'a', 'cover'], hidden)).toBe('---\nc: 3\ncover: c.png\nb: 2\nnote_type: x\na: 1\n---\n')
+  })
+
+  it('já na ordem: devolve o mesmo texto', () => {
+    const text = '---\na: 1\n# fica\nb: 2\n---\nCorpo\n'
+    const r = reorderFrontmatterKeys(text, ['a', 'b'], noneHidden)
+    expect(r).toEqual({ ok: true, text })
+    expect(reorderFrontmatterKeys(text, [], noneHidden)).toEqual({ ok: true, text })
+  })
+
+  it('o bloco inteiro muda de lugar: lista, bloco | e comentário recuado; o cabeçalho fica', () => {
+    const text = [
+      '---',
+      '  # cabeçalho',
+      'a:',
+      '  - x',
+      '  - y',
+      'b: |',
+      '  linha 1',
+      '',
+      '  linha 3',
+      'c: 1 # fim de linha',
+      '  # recuado de c',
+      'd:',
+      '- p',
+      '- q',
+      '---',
+      'Corpo',
+      '',
+    ].join('\n')
+    const out = reorder(text, ['d', 'c', 'b', 'a'])
+    expect(out).toBe(
+      [
+        '---',
+        '  # cabeçalho',
+        'd:',
+        '- p',
+        '- q',
+        'c: 1 # fim de linha',
+        '  # recuado de c',
+        'b: |',
+        '  linha 1',
+        '',
+        '  linha 3',
+        'a:',
+        '  - x',
+        '  - y',
+        '---',
+        'Corpo',
+        '',
+      ].join('\n'),
+    )
+    expect(dataOf(out)).toEqual(dataOf(text))
+  })
+
+  it('as linhas em branco do fim de um bloco vão junto com ele', () => {
+    expect(reorder('---\na: 1\n\nb: 2\n---\n', ['b', 'a'])).toBe('---\nb: 2\na: 1\n\n---\n')
+  })
+
+  it('um |+ guarda as brancas do fim no valor, e elas vão junto', () => {
+    const text = '---\na: 1\nb: |+\n  x\n\nc: 2\n---\n'
+    const out = reorder(text, ['b', 'a', 'c'])
+    expect(out).toBe('---\nb: |+\n  x\n\na: 1\nc: 2\n---\n')
+    expect(dataOf(out)).toEqual(dataOf(text))
+    // No fim do frontmatter as brancas do |+ não contam mais (o gray-matter as tira): o valor
+    // mudaria, e a rede de segurança recusa.
+    expect(reorderFrontmatterKeys(text, ['a', 'c', 'b'], noneHidden)).toEqual({ ok: false, reason: 'verify-failed' })
+  })
+
+  it('CRLF e BOM ficam; o corpo fica byte a byte', () => {
+    const text = `${BOM}---\r\nb: "dois"\r\na: 1\r\n---\r\nCorpo\r\n---\r\nx: 1\r\n`
+    expect(reorder(text, ['a', 'b'])).toBe(`${BOM}---\r\na: 1\r\nb: "dois"\r\n---\r\nCorpo\r\n---\r\nx: 1\r\n`)
+  })
+
+  it('comentário de coluna 0 no frontmatter: recusa (unsupported)', () => {
+    expect(reorderFrontmatterKeys('---\na: 1\n# c\nb: 2\n---\n', ['b', 'a'], noneHidden)).toEqual({ ok: false, reason: 'unsupported' })
+    expect(reorderFrontmatterKeys('---\n# topo\na: 1\nb: 2\n---\n', ['b', 'a'], noneHidden)).toEqual({ ok: false, reason: 'unsupported' })
+  })
+
+  it('âncora ou alias em algum bloco: recusa (anchor)', () => {
+    expect(reorderFrontmatterKeys('---\na: &x 1\nb: *x\n---\n', ['b', 'a'], noneHidden)).toEqual({ ok: false, reason: 'anchor' })
+  })
+
+  it('formas que o modelo de linhas não lê: recusa', () => {
+    const order = ['b', 'a']
+    expect(reorderFrontmatterKeys('Sem frontmatter\n', order, noneHidden)).toEqual({ ok: false, reason: 'no-frontmatter' })
+    expect(reorderFrontmatterKeys('---\na: [\n---\n', order, noneHidden)).toEqual({ ok: false, reason: 'unreadable' })
+    expect(reorderFrontmatterKeys('---\na: 1\n<<: {b: 2}\n---\n', order, noneHidden).ok).toBe(false)
+    expect(reorderFrontmatterKeys('---\na: 1\na: 2\n---\n', order, noneHidden).ok).toBe(false)
+  })
+})
+
+describe('reorderFrontmatterKeys: fuzz determinístico', () => {
+  it('recusa ou reordena sem mudar valor nem corpo, e é idempotente', () => {
+    let seed = 24680
+    const rnd = (n: number): number => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = seed
+      t = Math.imul(t ^ (t >>> 15), t | 1)
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+      return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n)
+    }
+    const FRAGS: ((k: string) => string)[] = [
+      (k) => `${k}: v`, (k) => `${k}: "q: #x"`, (k) => `${k}: 'it''s'`, (k) => `${k}: [a, b]`,
+      (k) => `${k}: {x: 1}`, (k) => `${k}:\n  - a\n  - b`, (k) => `${k}:\n- a\n- b`,
+      (k) => `${k}: |\n  x\n  # y`, (k) => `${k}: >-\n  a\n  b`, (k) => `${k}: 1 # c`, (k) => `${k}:`,
+      (k) => `${k}: 2024-01-02`, (k) => `${k}: &A 1`, (k) => `${k}: *A`, (k) => `${k}: "multi\n  line"`,
+      (k) => `${k}:\n  n: 1\n  m: [1, 2]`, (k) => `${k}: !!str 5`, (k) => `${k}:\n  - a\n# c\n  - b`,
+      (k) => `${k}: |+\n  x\n`, (k) => `${k}: x\n  continua`, (k) => `${k}: [x,\n  y]`,
+      (k) => `${k}: "a\nzz: c"`, (k) => `${k}: "x\n# y"`, (k) => `${k}: 1\r`, (k) => `${k}: 'x\n\n  y'`,
+      (k) => `${k}: |+\n  x\n\n# c`, (k) => `${k}: {"p":"v\n# z"}`, (k) => `${k}: x, &y`, (k) => `${k}: |-\n  a\n\n  b\n`,
+    ]
+    const OTHER = ['# comentário', '', '   ', '  # indentado', '? q', '  x: 1']
+    const NAMES = ['a', '"b c"', "'d''e'", 'gênero', 'f  ', '1', '__proto__', 'g#h', 'Status', 'cover', 'z']
+    const ORDER = ['a', 'b c', "d'e", 'GÊNERO', 'status', 'f', '1', '__proto__', 'cover', 'ausente', 'z']
+    const decoded = new Map(NAMES.map((n) => [Object.keys(dataOf(`---\n${n}: 0\n---\n`))[0], n]))
+
+    const counts = { moved: 0, same: 0, refused: 0 }
+    for (let n = 0; n < 5000; n++) {
+      const parts: string[] = []
+      const written: string[] = []
+      const count = 2 + rnd(6)
+      for (let i = 0; i < count; i++) {
+        if (rnd(4) === 0) parts.push(OTHER[rnd(OTHER.length)])
+        else {
+          const name = NAMES[rnd(NAMES.length)]
+          if (written.includes(name)) continue
+          written.push(name)
+          parts.push(FRAGS[rnd(FRAGS.length)](name))
+        }
+      }
+      const eol = rnd(2) ? '\n' : '\r\n'
+      const tail = ['---', 'Corpo', '---', 'x: 1', ''].join(eol)
+      const text = (rnd(5) === 0 ? BOM : '') + ['---', ...parts, ''].join('\n').replace(/\n/g, eol) + tail
+      const before = readFrontmatterData(text)
+      if (!before.ok) continue
+      const keys = Object.keys(before.data)
+      const fileOrder = written.map((raw) => keys.find((k) => decoded.get(k) === raw)).filter((k): k is string => k !== undefined)
+      if (fileOrder.length !== keys.length) continue // uma chave que não veio de linha de chave do fuzz
+
+      const order = ORDER.filter(() => rnd(3) > 0)
+      for (let i = order.length - 1; i > 0; i--) {
+        const j = rnd(i + 1)
+        ;[order[i], order[j]] = [order[j], order[i]]
+      }
+      const hiddenSet = new Set(fileOrder.filter(() => rnd(4) === 0))
+      const isHidden = (k: string) => hiddenSet.has(k)
+      const r = reorderFrontmatterKeys(text, order, isHidden)
+
+      // A ordem esperada: as visíveis pelo algoritmo do bloco, cada escondida no seu lugar.
+      const rest = fileOrder.filter((k) => !isHidden(k))
+      const sorted: string[] = []
+      for (const name of order) {
+        const k = findKey(rest, name)
+        if (k !== undefined) sorted.push(...rest.splice(rest.indexOf(k), 1))
+      }
+      sorted.push(...rest)
+      const expected = fileOrder.map((k) => (isHidden(k) ? k : sorted.shift()!))
+      const changes = expected.some((k, i) => k !== fileOrder[i])
+      const where = `${JSON.stringify(order)} em ${JSON.stringify(text)}`
+
+      if (!r.ok) {
+        counts.refused++
+        continue
+      }
+      expect(r.text.endsWith(tail), where).toBe(true)
+      if (!changes) {
+        expect(r.text, where).toBe(text)
+        counts.same++
+        continue
+      }
+      counts.moved++
+      // Comentário de coluna 0 no frontmatter nunca deixa reordenar.
+      const head = text.slice(0, text.length - tail.length)
+      expect(/(^|\n)#/.test(head), where).toBe(false)
+      const reread = dataOf(r.text)
+      expect(Object.keys(reread), where).toEqual(jsOrder(expected))
+      for (const k of keys) expect(reread[k], where).toEqual(before.data[k])
+      // As mesmas linhas, em outra ordem.
+      expect([...r.text.split('\n')].sort(), where).toEqual([...text.split('\n')].sort())
+      // Idempotente.
+      expect(reorderFrontmatterKeys(r.text, order, isHidden), where).toEqual({ ok: true, text: r.text })
+    }
+    for (let n = 0; n < 20; n++) {
+      // Coluna 0 com mudança de ordem: sempre recusa.
+      const r = reorderFrontmatterKeys(`---\nb: 1\n# c${n}\na: 2\n---\n`, ['a'], noneHidden)
+      expect(r).toEqual({ ok: false, reason: 'unsupported' })
+    }
+    expect(counts.moved).toBeGreaterThan(300)
+    expect(counts.same).toBeGreaterThan(100)
+    expect(counts.refused).toBeGreaterThan(100)
   })
 })

@@ -150,10 +150,11 @@ export function isUserBusy(doc: Document, lastInteractionAt: number, now: number
   // então vale mesmo sem interação recente.
   if (doc.querySelector('.vault-properties .vault-prop.is-editing')) return true
   // Menu de uma propriedade, formulário de propriedade nova ou confirmação de operação abertos:
-  // o refresh fecharia o que está aberto e perderia a prévia ou o nome digitado.
+  // o refresh fecharia o que está aberto e perderia a prévia ou o nome digitado. Uma linha sendo
+  // arrastada pela alça também: o refresh poderia trocar as linhas debaixo do arrasto.
   if (doc.querySelector(
     '.vault-properties .vault-prop-keymenu.is-open, .vault-properties .vault-prop-add.is-open, ' +
-    '.vault-properties .vault-prop-op.is-confirming',
+    '.vault-properties .vault-prop-op.is-confirming, .vault-properties .is-reordering',
   )) return true
   const el = doc.activeElement
   if (!el || now - lastInteractionAt >= BUSY_QUIET_MS) return false

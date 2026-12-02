@@ -4,7 +4,7 @@
 // de base suportada): nome e tipo, depois a prévia e a confirmação, e a criação vale para todas as
 // notas da base. Relação aparece na lista mas não se escolhe: ela se configura no vault.
 
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import type { CreatableFormat } from '@/lib/property-ops'
 import { previewOp, startOp } from '@/lib/property-ops-client'
@@ -20,6 +20,7 @@ export function AddProperty({ ops }: { ops: BaseOps }) {
   const btnRef = useRef<HTMLButtonElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
+  const whyId = useId()
 
   // A operação começou: a confirmação já saiu (`useOpFlow`), o formulário fecha e o foco volta ao botão.
   const { flow, ask, confirm, cancel } = useOpFlow(ops, () => {
@@ -103,8 +104,13 @@ export function AddProperty({ ops }: { ops: BaseOps }) {
             ))}
             <option value="relation" disabled>{t('properties.type.relation')}</option>
           </select>
+          {/* Uma operação que começou com o formulário aberto: sem isto, Adicionar não faria nada. */}
+          {reason ? <p id={whyId} className="vault-prop-error" role="alert">{reason}</p> : null}
           <span className="vault-prop-op-actions">
-            <button type="submit" className="vault-prop-btn is-primary" disabled={name.trim() === ''}>
+            <button
+              type="submit" className="vault-prop-btn is-primary" disabled={name.trim() === ''}
+              aria-disabled={reason ? 'true' : undefined} aria-describedby={reason ? whyId : undefined}
+            >
               {t('propertyOps.add.submit')}
             </button>
             <button type="button" className="vault-prop-btn" onClick={close}>

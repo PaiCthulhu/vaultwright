@@ -9,17 +9,31 @@ import { runRebuild } from '@/lib/rebuild'
 type Ctx = { params: Promise<{ slug: string }> }
 
 const VISIBILITIES = new Set(['always', 'hide-empty', 'hide'])
+/** Quantas chaves uma mudança de ordem pode trazer. */
+const MAX_ORDER_KEYS = 1000
 
-// A mudança do corpo, conferida campo a campo. Só a visibilidade existe por enquanto; a ordem e as
-// opções chegam com as Tasks delas.
+const keyText = (v: unknown): v is string => typeof v === 'string' && v !== '' && v.length <= MAX_KEY_CHARS
+
+// A mudança do corpo, conferida campo a campo: a visibilidade de uma chave ou a ordem da base. As
+// opções chegam com a Task delas.
 function parseChange(raw: unknown): ConfigChange | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const c = raw as Record<string, unknown>
+  if (c.kind === 'order') {
+    if (!onlyFields(c, ['kind', 'order']) || !Array.isArray(c.order)) return null
+    if (c.order.length === 0 || c.order.length > MAX_ORDER_KEYS || !c.order.every(keyText)) return null
+    return { kind: 'order', order: c.order }
+  }
   if (c.kind !== 'visibility' || !onlyFields(c, ['kind', 'key', 'visibility'])) return null
-  if (typeof c.key !== 'string' || c.key === '' || c.key.length > MAX_KEY_CHARS) return null
+  if (!keyText(c.key)) return null
   if (typeof c.visibility !== 'string' || !VISIBILITIES.has(c.visibility)) return null
-  return { kind: 'visibility', key: c.key, visibility: c.visibility as ConfigChange['visibility'] }
+  return { kind: 'visibility', key: c.key, visibility: c.visibility as 'always' | 'hide-empty' | 'hide' }
 }
+
+// O que o log diz da mudança: o tipo dela e os textos, cada um escapado.
+const describeChange = (c: ConfigChange): string => c.kind === 'visibility'
+  ? `visibility ${yamlString(c.key)} ${yamlString(c.visibility)}`
+  : `order ${c.order.map(yamlString).join(' ')}`
 
 // O estado da configuração de uma base (`?base=`), para o menu de propriedades.
 export async function GET(request: NextRequest, { params }: Ctx) {
@@ -54,7 +68,7 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
     if (done.wrote) {
       console.log(
         `[properties] config ${yamlString(session.username)} ${yamlString(slug)} ${yamlString(done.basePath)} ` +
-        `visibility ${yamlString(done.key)} ${yamlString(change.visibility)}`,
+        describeChange(done.applied),
       )
       void runRebuild(slug, { first: [] })
     }

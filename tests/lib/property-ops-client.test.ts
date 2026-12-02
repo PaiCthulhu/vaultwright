@@ -9,7 +9,7 @@ import { ptBR } from '../../lib/i18n/pt-BR'
 const STATUS = { state: 'running', base: 'Notes/My Base.base', op: { kind: 'delete', key: 'x' }, done: 1, total: 4, failures: [] }
 const PREVIEW = { total: 4, changed: 4, lost: 2, outside: 0, skipped: [], warnings: [] }
 const CONFIG = {
-  version: 'abc', base: { order: [], properties: {} }, uses: {}, locks: {}, otherBase: {},
+  version: 'abc', base: { order: [], properties: {} }, uses: {}, locks: {}, otherBase: {}, orphan: false,
 }
 
 function mockFetch(...answers: [number, unknown][]) {
@@ -43,7 +43,7 @@ describe('chamadas', () => {
     expect(await previewOp('v', 'Notes/My Base.base', op)).toEqual({ ok: true, data: PREVIEW })
     expect(await startOp('v', 'Notes/My Base.base', op, 2)).toEqual({ ok: true, data: STATUS })
     expect(await previewResume('v')).toEqual({ ok: true, data: PREVIEW })
-    expect((await resumeOp('v', 'continue')).ok).toBe(true)
+    expect((await resumeOp('v', 'continue', 3)).ok).toBe(true)
     expect((await resumeOp('v', 'abandon')).ok).toBe(true)
     expect(callOf(fn, 0)[0]).toBe('/api/vault/v/property-ops/preview')
     expect(JSON.parse(callOf(fn, 0)[1].body as string)).toEqual({ base: 'Notes/My Base.base', op })
@@ -51,6 +51,7 @@ describe('chamadas', () => {
     expect(JSON.parse(callOf(fn, 1)[1].body as string)).toEqual({ base: 'Notes/My Base.base', op, confirmedLost: 2 })
     expect(JSON.parse(callOf(fn, 2)[1].body as string)).toEqual({ resume: true })
     expect(callOf(fn, 3)[0]).toBe('/api/vault/v/property-ops/resume')
+    expect(JSON.parse(callOf(fn, 3)[1].body as string)).toEqual({ action: 'continue', confirmedLost: 3 })
     expect(JSON.parse(callOf(fn, 4)[1].body as string)).toEqual({ action: 'abandon' })
     for (let i = 0; i < 5; i++) {
       expect(callOf(fn, i)[1].method).toBe('POST')
@@ -97,6 +98,14 @@ describe('chamadas', () => {
   it('prévia e configuração sem forma: erro genérico', async () => {
     mockFetch([200, { total: '4' }], [200, { version: 1 }])
     expect(await previewOp('v', 'b.base', { kind: 'delete', key: 'x' })).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
+  })
+
+  it('configuração sem orphan booleano: erro genérico', async () => {
+    const without: Record<string, unknown> = { ...CONFIG }
+    delete without.orphan
+    mockFetch([200, without], [200, { ...CONFIG, orphan: 'sim' }])
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
     expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
   })
 

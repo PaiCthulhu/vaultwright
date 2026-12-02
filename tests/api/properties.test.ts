@@ -1311,6 +1311,94 @@ describe('chave gerida pela base que a nota não tem (missing)', () => {
   })
 })
 
+describe('ordem da base na gravação de um valor', () => {
+  const BASE = 'Jogos/Jogos.base'
+  const config = (order?: string[]) => JSON.stringify({
+    version: 2,
+    properties: {},
+    bases: { [BASE]: { ...(order ? { order } : {}), properties: { status: {}, prazo: {}, nota: {} } } },
+  }, null, 2)
+  const A = 'Jogos/A'
+  // `cover` é escondida: fica onde está.
+  const A_TEXT = '---\ntitulo: x\ncover: c.png\nnota: 5\nstatus: todo\n---\nCorpo A.\n'
+  const set = (p: string, key: string, value: unknown, expected: unknown) => patch({ path: p, key, value, expected })
+
+  beforeEach(async () => {
+    write(BASE, 'filters:\n  and:\n    - file.inFolder("Jogos")\n')
+    write(`${A}.md`, A_TEXT)
+    write('Fora/F.md', A_TEXT)
+    write('.vaultwright/properties.json', config(['status', 'prazo', 'nota']))
+    setTypes({ rating: 'number', prazo: 'date' })
+    vault.manageProperties = true
+    await build()
+    vi.mocked(console.log).mockClear()
+  })
+
+  it('manageProperties ligado: as visíveis seguem a order na mesma gravação, e a linha é a do próximo build', async () => {
+    const res = await set(A, 'nota', 6, 5)
+    expect(res.status).toBe(200)
+    expect(read(A)).toBe('---\nstatus: todo\ncover: c.png\nnota: 6\ntitulo: x\n---\nCorpo A.\n')
+    expect(runRebuild).toHaveBeenCalledWith('v', { first: [A] })
+    await build()
+    expect(res.json.property).toStrictEqual(builtRow(A, 'nota'))
+  })
+
+  it('manageProperties desligado: só o bloco da chave muda, mesmo com order na base', async () => {
+    vault.manageProperties = false
+    expect((await set(A, 'nota', 6, 5)).status).toBe(200)
+    expect(read(A)).toBe('---\ntitulo: x\ncover: c.png\nnota: 6\nstatus: todo\n---\nCorpo A.\n')
+  })
+
+  it('preencher uma chave ausente também reordena', async () => {
+    expect((await set(A, 'prazo', '2024-02-03', null)).status).toBe(200)
+    expect(read(A)).toBe('---\nstatus: todo\ncover: c.png\nprazo: 2024-02-03\nnota: 5\ntitulo: x\n---\nCorpo A.\n')
+  })
+
+  it('aba órfã na base: parent e note_type, escondidas nela, ficam no lugar', async () => {
+    write(`${A}.md`, '---\ntitulo: x\nparent: "[[Nada]]"\nnota: 5\nnote_type: tab\nstatus: todo\n---\nCorpo A.\n')
+    await build()
+    expect((await set(A, 'nota', 6, 5)).status).toBe(200)
+    expect(read(A)).toBe('---\nstatus: todo\nparent: "[[Nada]]"\nnota: 6\nnote_type: tab\ntitulo: x\n---\nCorpo A.\n')
+  })
+
+  it.each([
+    ['comentário de coluna 0', '---\ntitulo: x\n# c\nnota: 5\nstatus: todo\n---\nCorpo A.\n', '---\ntitulo: x\n# c\nnota: 6\nstatus: todo\n---\nCorpo A.\n'],
+    ['âncora em outra chave', '---\ntitulo: &t x\nnota: 5\nstatus: todo\n---\nCorpo A.\n', '---\ntitulo: &t x\nnota: 6\nstatus: todo\n---\nCorpo A.\n'],
+  ])('%s: a reordenação recusa e o valor se grava assim mesmo', async (_, before, after) => {
+    write(`${A}.md`, before)
+    await build()
+    expect((await set(A, 'nota', 6, 5)).status).toBe(200)
+    expect(read(A)).toBe(after)
+  })
+
+  it('nota fora da base não reordena', async () => {
+    expect((await set('Fora/F', 'nota', 6, 5)).status).toBe(200)
+    expect(read('Fora/F')).toBe('---\ntitulo: x\ncover: c.png\nnota: 6\nstatus: todo\n---\nCorpo A.\n')
+  })
+
+  it('base sem order não reordena', async () => {
+    write('.vaultwright/properties.json', config())
+    expect((await set(A, 'nota', 6, 5)).status).toBe(200)
+    expect(read(A)).toBe('---\ntitulo: x\ncover: c.png\nnota: 6\nstatus: todo\n---\nCorpo A.\n')
+  })
+
+  it('o mesmo valor não grava nem reordena', async () => {
+    const before = snapshot()
+    const res = await set(A, 'nota', 5, 5)
+    expect(res.status).toBe(200)
+    expect(snapshot()).toEqual(before)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('expected diferente do disco: o mesmo 409, sem gravar nem reordenar', async () => {
+    const before = snapshot()
+    const res = await set(A, 'nota', 6, 4)
+    expect(res.status).toBe(409)
+    expect(res.json.property).toMatchObject({ key: 'nota', value: 5 })
+    expect(snapshot()).toEqual(before)
+  })
+})
+
 describe('comparação em NFC', () => {
   const nfc = 'Ação'
   const nfd = 'Ac\u0327a\u0303o'

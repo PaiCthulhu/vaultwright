@@ -65,7 +65,7 @@ const isBaseJson = (v: unknown): v is BaseConfigJson =>
 
 export function isBaseConfigState(v: unknown): v is BaseConfigState {
   return isObject(v) && typeof v.version === 'string' && isBaseJson(v.base) && isObject(v.uses) &&
-    isObject(v.locks) && isObject(v.otherBase)
+    isObject(v.locks) && isObject(v.otherBase) && typeof v.orphan === 'boolean'
 }
 
 function errorKey(status: number, code: string | undefined): string {
@@ -144,8 +144,13 @@ export const startOp = (
 ): Promise<OpsResult<OpStatus>> =>
   call(root(slug) + '/property-ops', post({ base, op, confirmedLost }), ANALYSIS_TIMEOUT_MS, [202], isOpStatus)
 
-export const resumeOp = (slug: string, action: 'continue' | 'abandon'): Promise<OpsResult<OpStatus>> =>
-  call(root(slug) + '/property-ops/resume', post({ action }), ANALYSIS_TIMEOUT_MS, [200, 202], isOpStatus)
+/** Continuar leva a perda confirmada na prévia do que falta; Abandonar, só a ação. */
+export function resumeOp(slug: string, action: 'continue', confirmedLost: number): Promise<OpsResult<OpStatus>>
+export function resumeOp(slug: string, action: 'abandon'): Promise<OpsResult<OpStatus>>
+export function resumeOp(slug: string, action: 'continue' | 'abandon', confirmedLost?: number): Promise<OpsResult<OpStatus>> {
+  const body = action === 'continue' ? { action, confirmedLost } : { action }
+  return call(root(slug) + '/property-ops/resume', post(body), ANALYSIS_TIMEOUT_MS, [200, 202], isOpStatus)
+}
 
 export const fetchBaseConfig = (slug: string, base: string): Promise<OpsResult<BaseConfigState>> =>
   call(root(slug) + '/property-config?base=' + encodeURIComponent(base), {}, CONFIG_TIMEOUT_MS, [200], isBaseConfigState)

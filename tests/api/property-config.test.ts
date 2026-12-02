@@ -171,6 +171,18 @@ describe('leitura', () => {
     expect(r.json.otherBase).toEqual({ rating: OTHER })
   })
 
+  it('orphan: só quando a base não tem entrada e o arquivo tem entrada órfã (mudar criaria outra)', async () => {
+    expect((await get()).json.orphan).toBe(false)
+    v.write(CONFIG_FILE, JSON.stringify({ version: 2, properties: {}, bases: { 'Notes/Gone.base': { order: [], properties: {} } } }))
+    const r = await get()
+    expect(r.json.orphan).toBe(true)
+    expect(JSON.stringify(r.json)).not.toContain('Gone')
+    v.write(CONFIG_FILE, JSON.stringify({ version: 2, properties: {}, bases: { [BASE]: {}, 'Notes/Gone.base': {} } }))
+    expect((await get()).json.orphan).toBe(false)
+    v.write(CONFIG_FILE, JSON.stringify({ version: 2, properties: {} }))
+    expect((await get()).json.orphan).toBe(false)
+  })
+
   it('sem base: 400; base que não existe: 404', async () => {
     expect((await get(null)).status).toBe(400)
     expect((await get('Notes/Nope.base')).status).toBe(404)
@@ -252,11 +264,22 @@ describe('visibilidade', () => {
     expect(configText()).toBe(before)
   })
 
+  it('entrada da chave que não é objeto: 503 e nada gravado', async () => {
+    v.write(CONFIG_FILE, JSON.stringify({ version: 2, properties: {}, bases: { [BASE]: { order: [], properties: { rating: null } } } }))
+    const before = configText()
+    const r = await visibility('rating', 'hide')
+    expect(r.status).toBe(503)
+    expect(r.json.error).toBe('A configuração de propriedades do vault não pôde ser lida')
+    expect(configText()).toBe(before)
+    expect(logs()).toEqual([])
+  })
+
   it('base com entrada órfã e sem entrada própria: 422 orphan', async () => {
     v.write(CONFIG_FILE, JSON.stringify({ version: 2, properties: {}, bases: { 'Notes/Gone.base': { order: [], properties: {} } } }))
     const r = await visibility('rating', 'hide')
     expect(r.status).toBe(422)
     expect(r.json.code).toBe('orphan')
+    expect(JSON.stringify(r.json)).not.toContain('Gone')
   })
 
   it.each([
@@ -264,7 +287,7 @@ describe('visibilidade', () => {
     ['sem versão', { base: BASE, change: { kind: 'visibility', key: 'rating', visibility: 'hide' } }],
     ['versão não texto', { base: BASE, version: 1, change: { kind: 'visibility', key: 'rating', visibility: 'hide' } }],
     ['sem mudança', { base: BASE, version: '' }],
-    ['kind de outra Task', { base: BASE, version: '', change: { kind: 'order', order: ['rating'] } }],
+    ['visibilidade com campo da ordem', { base: BASE, version: '', change: { kind: 'visibility', key: 'rating', visibility: 'hide', order: ['rating'] } }],
     ['kind desconhecido', { base: BASE, version: '', change: { kind: 'x', key: 'rating' } }],
     ['visibilidade desconhecida', { base: BASE, version: '', change: { kind: 'visibility', key: 'rating', visibility: 'never' } }],
     ['chave vazia', { base: BASE, version: '', change: { kind: 'visibility', key: '', visibility: 'hide' } }],
@@ -280,6 +303,150 @@ describe('visibilidade', () => {
     expect((await patch(undefined, { headers: { 'content-type': 'text/plain' }, raw: '{}' })).status).toBe(415)
     expect((await patch(undefined, { raw: JSON.stringify({ x: 'a'.repeat(200_000) }) })).status).toBe(413)
     expect((await patch(undefined, { raw: '{' })).status).toBe(400)
+  })
+})
+
+describe('ordem', () => {
+  const order = async (keys: unknown, ver?: string) =>
+    patch({ base: BASE, version: ver ?? (await version()), change: { kind: 'order', order: keys } })
+  function gate() {
+    let release!: () => void
+    const p = new Promise<void>(res => { release = res })
+    opHooks.beforeNote = () => p
+    return release
+  }
+
+  it('grava a order, devolve o estado, loga e pede build', async () => {
+    const r = await order(['status', 'rating', 'ID'])
+    expect(r.status).toBe(200)
+    expect(r.headers.get('cache-control')).toBe('no-store')
+    expect(config().bases[BASE].order).toEqual(['status', 'rating', 'ID'])
+    expect(r.json.base.order).toEqual(['status', 'rating', 'ID'])
+    expect(r.json.version).toBe(await version())
+    expect(logs()).toEqual([`[properties] config "ana" "v" "${BASE}" order "status" "rating" "ID"`])
+    expect(runRebuild).toHaveBeenCalledWith('v', { first: [] })
+  })
+
+  it('não cria entrada de chave nem options, mesmo com select geral', async () => {
+    await order(['status', 'rating'])
+    expect(config().bases[BASE].properties).toEqual({ cover: {} })
+  })
+
+  it('item da order velha que não veio fica depois do vizinho anterior que veio', async () => {
+    v.write(CONFIG_FILE, JSON.stringify({ ...CONFIG, bases: { ...CONFIG.bases, [BASE]: { order: ['rating', 'sumida', 'ID'], properties: {} } } }))
+    await order(['ID', 'rating', 'status'])
+    expect(config().bases[BASE].order).toEqual(['ID', 'rating', 'sumida', 'status'])
+  })
+
+  it('a chave pode vir em outra caixa: vale a grafia da base ou das notas', async () => {
+    expect((await order(['X"Y', 'Rating'])).status).toBe(200)
+    expect(config().bases[BASE].order).toEqual(['x"y', 'rating'])
+    expect(logs()).toEqual([`[properties] config "ana" "v" "${BASE}" order "x\\"y" "rating"`])
+  })
+
+  it('chave visível que só casa sem caixa com parent/order das notas: vale a grafia pedida, não é reserved', async () => {
+    // `parent` numa nota comum é visível e entra nas chaves do grupo antes de `Parent`.
+    v.write('Games/N1.md', note('status: todo\nrating: 1\nparent: x\n'))
+    v.write('Games/N2.md', note('status: todo\nrating: 2\nParent: y\n'))
+    await buildVault(v.vault, { dataRoot: path.join(root, 'data') })
+    const r = await order(['Parent', 'rating'])
+    expect(r.status).toBe(200)
+    expect(config().bases[BASE].order).toEqual(['Parent', 'rating'])
+    // `parent` como escrito continua reservado (a alça nunca o manda).
+    expect((await order(['parent', 'rating'])).json.code).toBe('reserved')
+  })
+
+  it('a mesma order não grava: sem log, sem build', async () => {
+    const before = configText()
+    expect((await order(['rating'])).status).toBe(200)
+    expect(configText()).toBe(before)
+    expect(logs()).toEqual([])
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('chave que a base não tem: 422 name; escondida: 422 reserved; repetida: 400', async () => {
+    const before = configText()
+    const none = await order(['rating', 'nope'])
+    expect(none.status).toBe(422)
+    expect(none.json.code).toBe('name')
+    const hidden = await order(['rating', 'cover'])
+    expect(hidden.status).toBe(422)
+    expect(hidden.json.code).toBe('reserved')
+    expect((await order(['rating', 'Rating'])).status).toBe(400)
+    expect(configText()).toBe(before)
+    expect(logs()).toEqual([])
+  })
+
+  it('versão velha: 409 com a versão e a base atuais, sem gravar', async () => {
+    const old = await version()
+    await order(['status', 'rating'])
+    const before = configText()
+    const r = await order(['ID', 'rating'], old)
+    expect(r.status).toBe(409)
+    expect(r.json.base.order).toEqual(['status', 'rating'])
+    expect(r.json.version).toBe(await version())
+    expect(configText()).toBe(before)
+  })
+
+  it('order que não é lista no arquivo: 503 e nada gravado', async () => {
+    v.write(CONFIG_FILE, JSON.stringify({ version: 2, properties: {}, bases: { [BASE]: { order: 'rating', properties: {} } } }))
+    const before = configText()
+    expect((await order(['status'])).status).toBe(503)
+    expect(configText()).toBe(before)
+  })
+
+  it('base com entrada órfã e sem entrada própria: 422 orphan', async () => {
+    v.write(CONFIG_FILE, JSON.stringify({ version: 2, properties: {}, bases: { 'Notes/Gone.base': { order: [], properties: {} } } }))
+    const r = await order(['status'])
+    expect(r.status).toBe(422)
+    expect(r.json.code).toBe('orphan')
+  })
+
+  it('manageProperties desligado: 403, sem gravar', async () => {
+    v.vault.manageProperties = undefined
+    const before = configText()
+    expect((await order(['status'], '')).status).toBe(403)
+    expect(configText()).toBe(before)
+  })
+
+  it('leitora: 403', async () => {
+    mockToken = 'bia'
+    expect((await order(['status'], '')).status).toBe(403)
+  })
+
+  it('operação em andamento nesta base: 409 operation; noutra: 409 running', async () => {
+    const ver = await version()
+    const release = gate()
+    await startOperation(v.vault, BASE, { kind: 'create', key: 'mood', format: 'text' }, { confirmedLost: 0, username: 'ana' })
+    const before = configText()
+    const here = await order(['status'], ver)
+    expect(here.status).toBe(409)
+    expect(here.json).toMatchObject({ error: CONFIG_BUSY, code: 'operation' })
+    expect(configText()).toBe(before)
+    release()
+    await operationDone('v')
+    const release2 = gate()
+    await startOperation(v.vault, OTHER, { kind: 'create', key: 'mood2', format: 'text' }, { confirmedLost: 0, username: 'ana' })
+    const there = await order(['status'], await version())
+    expect(there.status).toBe(409)
+    expect(there.json.code).toBe('running')
+    release2()
+    await operationDone('v')
+  })
+
+  it.each([
+    ['order ausente', { kind: 'order' }],
+    ['order não lista', { kind: 'order', order: 'status' }],
+    ['order vazia', { kind: 'order', order: [] }],
+    ['item não texto', { kind: 'order', order: ['status', 1] }],
+    ['item vazio', { kind: 'order', order: [''] }],
+    ['item longo demais', { kind: 'order', order: ['a'.repeat(1001)] }],
+    ['itens demais', { kind: 'order', order: Array.from({ length: 1001 }, (_, i) => `k${i}`) }],
+    ['campo a mais', { kind: 'order', order: ['status'], key: 'status' }],
+  ])('%s: 400', async (_, change) => {
+    const before = configText()
+    expect((await patch({ base: BASE, version: '', change })).status).toBe(400)
+    expect(configText()).toBe(before)
   })
 })
 

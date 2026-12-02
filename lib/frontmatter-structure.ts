@@ -1,8 +1,9 @@
 // Mudança de estrutura no frontmatter de uma nota: criar uma chave que ela não tem, renomear,
-// remover e duplicar uma que ela tem. Como na
+// remover e duplicar uma que ela tem, e reordenar as chaves. Como na
 // edição de valor (`frontmatter-edit.ts`), só entram as linhas novas: o resto do arquivo (as
 // outras chaves, comentários YAML, ordem, aspas, CRLF, BOM e corpo) fica byte a byte, e o que
-// o modelo de linhas não garante é recusado. Puro: não toca em disco.
+// o modelo de linhas não garante é recusado. Reordenar só muda a ordem dos blocos das chaves,
+// cada um inteiro. Puro: não toca em disco.
 import { parseYamlFrontmatter } from '@/builder/frontmatter'
 import {
   BOM,
@@ -251,6 +252,51 @@ export function removeFrontmatterKey(text: string, key: string): EditResult {
     if (verifyStructure(text, out, order, values)) return { ok: true, text: out }
   }
   return refuse('verify-failed')
+}
+
+// ─── Reordenar ────────────────────────────────────────────────────────────────
+
+// As chaves de `keys` na ordem de `order` (cada item casa com uma chave pelo `findKey`), e as de
+// fora dela depois, na ordem em que vieram: o algoritmo das linhas do bloco Propriedades.
+function orderKeys(keys: readonly string[], order: readonly string[]): string[] {
+  const rest = [...keys]
+  const first: string[] = []
+  for (const name of order) {
+    const key = findKey(rest, name)
+    if (key !== undefined) first.push(...rest.splice(rest.indexOf(key), 1))
+  }
+  return [...first, ...rest]
+}
+
+/**
+ * Põe as chaves visíveis do frontmatter na ordem de `order` (cada item casa com uma chave pelo
+ * `findKey`; as de fora dela vêm depois, na ordem do arquivo), trocando de lugar só entre si: cada
+ * chave escondida (`isHidden`) fica na posição em que estava. Cada chave leva o bloco inteiro dela
+ * (a linha da chave até a próxima chave, com os comentários recuados e as brancas do fim); o que
+ * vem antes da primeira chave fica. Já na ordem, devolve o mesmo texto. Recusa `unsupported`
+ * quando o frontmatter tem comentário de coluna 0 (ele não pertence a nenhuma chave), `anchor`
+ * quando algum bloco tem âncora ou alias, e as recusas da edição quando o frontmatter não é seguro.
+ */
+export function reorderFrontmatterKeys(text: string, order: readonly string[], isHidden: (key: string) => boolean): EditResult {
+  const model = readFrontmatterModel(text)
+  if (!model.ok) return refuse(model.reason)
+  const { data, bom, lines, close, keyLines } = model.model
+  const names = keyLines.map((k) => k.key)
+  const sorted = orderKeys(names.filter((k) => !isHidden(k)), order)
+  const target = names.map((k) => (isHidden(k) ? k : (sorted.shift() as string)))
+  if (target.every((k, i) => k === names[i])) return { ok: true, text }
+
+  for (let i = 1; i < close; i++) if (lines[i].startsWith('#')) return refuse('unsupported')
+  const blocks = new Map<string, string>()
+  for (let at = 0; at < keyLines.length; at++) {
+    const { start, blockEnd } = keyBlock(model.model, at)
+    const scan = scanKeyBlock(model.model, at, blockEnd)
+    if (scan !== 'ok') return refuse(scan === 'anchor' ? 'anchor' : 'unsupported')
+    blocks.set(names[at], lines.slice(start, blockEnd).join(''))
+  }
+  const first = keyLines.length > 0 ? keyLines[0].index : close
+  const out = bom + lines.slice(0, first).join('') + target.map((k) => blocks.get(k)).join('') + lines.slice(close).join('')
+  return verifyStructure(text, out, target, new Map(names.map((k) => [k, data[k]]))) ? { ok: true, text: out } : refuse('verify-failed')
 }
 
 /**

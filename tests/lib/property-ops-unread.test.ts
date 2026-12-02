@@ -25,8 +25,13 @@ import {
 import { forgetOpsState, makeRoot, makeVault, note, type TestVault } from './property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
+/** Continuar que aceita qualquer perda (os testes que não tratam da perda). */
+const ALL_LOST = { confirmedLost: 1_000_000 }
 const FOLDER_BASE = 'filters:\n  and:\n    - file.inFolder("Games")\n'
 const RENAME: PropertyOp = { kind: 'rename', key: 'status', to: 'estado' }
+// Com nota do grupo não lida, criar e renomear recusam (`exists`); duplicar e excluir começam.
+const DUP: PropertyOp = { kind: 'duplicate', key: 'status' }
+const DELETE: PropertyOp = { kind: 'delete', key: 'status' }
 
 let root: string
 let v: TestVault
@@ -72,7 +77,7 @@ async function run(op: PropertyOp): Promise<OpStatus> {
 }
 
 async function resume(): Promise<OpStatus> {
-  await continueOperation(v.vault)
+  await continueOperation(v.vault, ALL_LOST)
   return operationDone('v')
 }
 
@@ -88,9 +93,31 @@ async function refusal(op: PropertyOp): Promise<OperationRefused> {
 describe('nota do grupo que não se lê', () => {
   it.each(['EIO', 'EACCES', 'ELOOP'])('%s: aparece na prévia, entre as deixadas de fora, com o motivo', async code => {
     block('Games/B.md', code)
-    const p = await previewOperation(v.vault, BASE, RENAME)
+    const p = await previewOperation(v.vault, BASE, DUP)
     expect(p).toMatchObject({ total: 2, changed: 2, skipped: [{ reason: 'unreadable', count: 1 }] })
     expect(p.refusal).toBeUndefined()
+  })
+
+  it.each<[string, PropertyOp]>([
+    ['criar', { kind: 'create', key: 'mood', format: 'text' }],
+    ['renomear', RENAME],
+  ])('%s: ela pode ter o nome novo, então conta em exists, com o detalhe, e nada é gravado', async (_, op) => {
+    block('Games/B.md')
+    const before = ['Games/A.md', 'Games/C.md', '.obsidian/types.json'].map(f => v.read(f))
+    const detail = 'pode existir em 1 nota que não pôde ser lida'
+    expect((await previewOperation(v.vault, BASE, op)).refusal).toEqual({ code: 'exists', detail })
+    const e = await refusal(op)
+    expect([e.code, e.detail]).toEqual(['exists', detail])
+    expect(['Games/A.md', 'Games/C.md', '.obsidian/types.json'].map(f => v.read(f))).toEqual(before)
+    expect(hasPending()).toBe(false)
+  })
+
+  it('duas não lidas: o detalhe diz quantas; renomear só a caixa não é nome novo', async () => {
+    block('Games/B.md')
+    block('Games/C.md')
+    expect((await previewOperation(v.vault, BASE, { kind: 'create', key: 'mood', format: 'text' })).refusal)
+      .toEqual({ code: 'exists', detail: 'pode existir em 2 notas que não puderam ser lidas' })
+    expect((await previewOperation(v.vault, BASE, { kind: 'rename', key: 'status', to: 'Status' })).refusal).toBeUndefined()
   })
 
   it('a que sumiu depois da varredura (ENOENT) sai sem aviso', async () => {
@@ -101,36 +128,36 @@ describe('nota do grupo que não se lê', () => {
 
   it('na execução vira falha e fica para o Continuar, e o types.json mantém a declaração velha', async () => {
     block('Games/B.md')
-    const s = await run(RENAME)
+    const s = await run(DELETE)
     expect(s).toMatchObject({ state: 'incomplete', total: 3, done: 2 })
     expect(s.failures).toEqual([{ path: 'Games/B', reason: 'A nota não pôde ser lida (EIO)' }])
     expect(pending()).toMatchObject({ notes: ['Games/A', 'Games/B', 'Games/C'], remaining: ['Games/B'] })
-    expect(types()).toEqual({ status: 'text', estado: 'text' })
+    expect(types()).toEqual({ status: 'text' })
     release()
     expect(v.read('Games/B.md')).toContain('status: todo')
-    expect(await previewContinue(v.vault)).toMatchObject({ total: 1, changed: 1, skipped: [] })
+    expect(await previewContinue(v.vault)).toMatchObject({ total: 1, changed: 1, lost: 1, skipped: [] })
     expect(await resume()).toMatchObject({ state: 'done', failures: [] })
-    expect(v.read('Games/B.md')).toContain('estado: todo')
-    expect(types()).toEqual({ estado: 'text' })
+    expect(v.read('Games/B.md')).not.toContain('status')
+    expect(types()).toEqual({})
     expect(hasPending()).toBe(false)
   })
 
   it('ainda presa no Continuar: continua falha, e a prévia do Continuar diz', async () => {
     block('Games/B.md')
-    await run(RENAME)
+    await run(DUP)
     expect(await previewContinue(v.vault)).toMatchObject({ total: 1, changed: 0, skipped: [{ reason: 'unreadable', count: 1 }] })
     const s = await resume()
     expect(s).toMatchObject({ state: 'incomplete', failures: [{ path: 'Games/B', reason: 'A nota não pôde ser lida (EIO)' }] })
     release()
     expect((await resume()).state).toBe('done')
-    expect(v.read('Games/B.md')).toContain('estado: todo')
+    expect(v.read('Games/B.md')).toContain('status (cópia): todo')
   })
 
   it('solta entre a análise e a vez dela: a primeira rodada não a toca, o Continuar confere antes', async () => {
     v.write('Games/B.md', note('note_type: tab\nparent: "[[Games/A]]"\nstatus: aba\n'))
     const before = v.read('Games/B.md')
     block('Games/B.md')
-    await startOperation(v.vault, BASE, RENAME, { confirmedLost: 0, username: 'ana' })
+    await startOperation(v.vault, BASE, DUP, { confirmedLost: 0, username: 'ana' })
     release()
     expect((await operationDone('v')).failures).toHaveLength(1)
     expect(v.read('Games/B.md')).toBe(before)
@@ -141,7 +168,7 @@ describe('nota do grupo que não se lê', () => {
 
   it('a que sumiu antes do Continuar sai sem falha', async () => {
     block('Games/B.md')
-    await run(RENAME)
+    await run(DUP)
     release()
     fs.rmSync(abs('Games/B.md'))
     expect(await resume()).toMatchObject({ state: 'done', failures: [] })
@@ -149,7 +176,7 @@ describe('nota do grupo que não se lê', () => {
 
   it('num Continuar com a base que deixou de ser suportada: falha com o motivo, sem tocar na nota', async () => {
     block('Games/B.md')
-    await run(RENAME)
+    await run(DUP)
     release()
     v.write(BASE, 'filters:\n  and:\n    - file.hasTag("x")\n')
     const s = await resume()
@@ -162,7 +189,7 @@ describe('nota do grupo que não se lê', () => {
     v.write('Games/D.md', note('note_type: tab\nparent: "[[Games/A]]"\nstatus: aba\n'))
     block('Games/B.md')
     block('Games/D.md')
-    await run(RENAME)
+    await run(DUP)
     blocked.delete(abs('Games/D.md'))
     const s = await abandonOperation(v.vault)
     expect(s.state).toBe('done')
@@ -175,8 +202,8 @@ describe('nota do grupo que não se lê', () => {
     v.write('Games/T.md', note('note_type: tab\nparent: "[[Games/B]]"\nstatus: aba\n'))
     const before = v.read('Games/T.md')
     block('Games/B.md')
-    expect(await previewOperation(v.vault, BASE, RENAME)).toMatchObject({ total: 2 })
-    await run(RENAME)
+    expect(await previewOperation(v.vault, BASE, DUP)).toMatchObject({ total: 2 })
+    await run(DUP)
     expect(v.read('Games/T.md')).toBe(before)
   })
 

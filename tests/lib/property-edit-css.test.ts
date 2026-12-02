@@ -31,8 +31,11 @@ describe('valor editável no toque', () => {
   // Sem hover nada diria que o valor abre um editor. O lápis à direita é só do
   // `.vault-prop-editable`, que só existe para quem edita: o leitor não vê nada.
   it('em (hover: none), lápis à direita só no .vault-prop-editable, na cor apagada do tema, sem tracejado', () => {
-    const bodies = mediaBodies('(hover: none)')
+    // Outros blocos de toque existem (a alça de reordenar), mas nenhum deles mexe no valor editável.
+    const all = mediaBodies('(hover: none)')
+    const bodies = all.filter(b => b.includes('.vault-prop-editable'))
     expect(bodies).toHaveLength(1)
+    for (const other of all.filter(b => b !== bodies[0])) expect(other).not.toMatch(/editable|mask/)
     const found = new Map(rules(bodies[0]))
     expect([...found.keys()].sort()).toEqual([
       '.vault-properties .vault-prop-editable',

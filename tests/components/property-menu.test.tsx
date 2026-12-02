@@ -19,7 +19,7 @@ const ROWS: PageProperty[] = [
   { key: 'rating', type: 'number', value: 3, html: '3' },
   { key: 'ID', type: 'text', value: 'a1', html: 'a1', locked: 'readonly' },
 ]
-const CONFIG = { version: 'v1', base: { order: [], properties: {} }, uses: {}, locks: { ID: 'readonly' }, otherBase: {} }
+const CONFIG = { version: 'v1', base: { order: [], properties: {} }, uses: {}, locks: { ID: 'readonly' }, otherBase: {}, orphan: false }
 const PREVIEW = { total: 4, changed: 3, lost: 0, outside: 0, skipped: [], warnings: [] }
 const RUNNING: OpStatus = { state: 'running', base: BASE, op: { kind: 'delete', key: 'rating' }, done: 1, total: 4, failures: [] }
 const STOPPED: OpStatus = { ...RUNNING, state: 'incomplete', done: 3 }
@@ -285,6 +285,22 @@ describe('visibilidade', () => {
     expect(keysShown(container)).toEqual(['status', 'ID'])
   })
 
+  it('503 (entrada que não se lê): a linha volta e o erro aparece nela', async () => {
+    const { container } = render(view(edit()))
+    const before = keysShown(container)
+    await openMenu(container, 'rating')
+    fireEvent.click(item(container, 'Visibilidade'))
+    replies.push({ status: 503, body: { error: 'A configuração de propriedades do vault não pôde ser lida' } })
+    fireEvent.click(item(container, 'Ocultar'))
+    await flush()
+    expect(keysShown(container)).toEqual(before)
+    expect(before).toContain('rating')
+    // A linha foi para trás do "mais" e voltou: o menu desmontou, e o erro fica na própria linha.
+    expect(container.querySelector('.vault-prop-error[role="alert"]')?.textContent).toBe(
+      'A configuração de propriedades do vault não pôde ser lida',
+    )
+  })
+
   it('409: volta o que era, avisa, mantém o menu e usa a versão nova', async () => {
     const { container } = render(view(edit()))
     await openMenu(container, 'status')
@@ -326,6 +342,23 @@ describe('+ Adicionar propriedade', () => {
     expect(calls[1].body).toEqual({ base: BASE, op: { kind: 'create', key: 'mood', format: 'select' }, confirmedLost: 0 })
     expect(container.querySelector('.vault-prop-add.is-open')).toBeNull()
     expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+  })
+
+  it('operação que começa com o formulário aberto: o motivo aparece nele e o envio não chama nada', async () => {
+    const { container, rerender } = render(view(edit()))
+    fireEvent.click(container.querySelector<HTMLButtonElement>('.vault-prop-add-btn')!)
+    fireEvent.change(container.querySelector<HTMLInputElement>('.vault-prop-add input')!, { target: { value: 'mood' } })
+    expect(container.querySelector('.vault-prop-add .vault-prop-error')).toBeNull()
+    rerender(view(edit(RUNNING)))
+    const why = container.querySelector<HTMLElement>('.vault-prop-add-form .vault-prop-error[role="alert"]')
+    expect(why?.textContent).toBe('Há uma operação em andamento neste vault')
+    const submit = button(container, 'Adicionar')!
+    expect(submit.getAttribute('aria-disabled')).toBe('true')
+    expect(submit.getAttribute('aria-describedby')).toBe(why!.id)
+    fireEvent.click(submit)
+    await flush()
+    expect(calls.filter(c => c.url.includes('/preview'))).toEqual([])
+    expect(container.querySelector<HTMLInputElement>('.vault-prop-add input')!.value).toBe('mood')
   })
 
   it('Esc fecha e o foco volta ao botão', () => {
@@ -370,8 +403,30 @@ describe('faixa da operação', () => {
     replies.push({ status: 202, body: RUNNING })
     fireEvent.click(button(container, 'Confirmar')!)
     await flush()
-    expect(calls[1]).toEqual({ url: '/api/vault/my-vault/property-ops/resume', method: 'POST', body: { action: 'continue' } })
+    expect(calls[1]).toEqual({
+      url: '/api/vault/my-vault/property-ops/resume', method: 'POST', body: { action: 'continue', confirmedLost: 1 },
+    })
     expect(strip().textContent).toContain('Atualizando notas: 1 de 4')
+  })
+
+  it('parada: Continuar com a perda maior na hora mostra a prévia nova, e confirmar de novo manda essa perda', async () => {
+    const { container } = render(view(edit(STOPPED)))
+    const strip = () => container.querySelector<HTMLElement>('.vault-prop-op')!
+    replies.push({ status: 200, body: { ...PREVIEW, total: 1, changed: 1, lost: 0 } })
+    fireEvent.click(button(container, 'Continuar')!)
+    await flush()
+    replies.push({
+      status: 409,
+      body: { error: 'A perda mudou', code: 'lost', preview: { ...PREVIEW, total: 1, changed: 1, lost: 1 } },
+    })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    expect(calls[1].body).toEqual({ action: 'continue', confirmedLost: 0 })
+    expect(strip().querySelector('.vault-prop-op-lost')?.textContent).toBe('Notas que perdem valor: 1')
+    replies.push({ status: 202, body: RUNNING })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    expect(calls[2].body).toEqual({ action: 'continue', confirmedLost: 1 })
   })
 
   it('parada: Abandonar diz quantas ficam e, com falha, lista sem refazer a operação', async () => {
@@ -424,6 +479,71 @@ describe('faixa da operação', () => {
     expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
   })
 
+  describe('início sem resposta (tempo esgotado): relê o estado antes de reabrir a confirmação', () => {
+    // Uma resposta que nunca chega: o fetch rejeita, como no aborto do tempo limite.
+    const noAnswer = () =>
+      ({ then: (_: unknown, reject: (e: Error) => void) => reject(new Error('sem resposta')) }) as unknown as Promise<Reply>
+    const DONE: OpStatus = { state: 'done', base: BASE, op: { kind: 'duplicate', key: 'rating' }, done: 4, total: 4, failures: [] }
+
+    async function confirmWithoutAnswer(container: HTMLElement, reread: Reply | Promise<Reply>) {
+      await openMenu(container, 'rating')
+      replies.push({ status: 200, body: PREVIEW })
+      fireEvent.click(item(container, 'Duplicar'))
+      await flush()
+      replies.push(noAnswer(), reread)
+      fireEvent.click(button(container, 'Confirmar')!)
+      await flush()
+      expect(calls.slice(-2).map(c => [c.method, c.url])).toEqual([
+        ['POST', '/api/vault/my-vault/property-ops'], ['GET', '/api/vault/my-vault/property-ops'],
+      ])
+    }
+
+    it('o primeiro já roda: a faixa mostra, a confirmação fecha e não há como iniciar de novo', async () => {
+      const { container } = render(view(edit()))
+      await confirmWithoutAnswer(container, { status: 200, body: { ...RUNNING, op: { kind: 'duplicate', key: 'rating' } } })
+      expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+      expect(button(container, 'Confirmar')).toBeUndefined()
+      expect(popup(container)).toBeNull()
+    })
+
+    it('o primeiro já terminou (resultado novo): a faixa mostra o resultado e a confirmação fecha', async () => {
+      const { container } = render(view(edit()))
+      await confirmWithoutAnswer(container, { status: 200, body: DONE })
+      expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Notas atualizadas: 4')
+      expect(button(container, 'Confirmar')).toBeUndefined()
+    })
+
+    it('nada começou (idle): a confirmação volta, habilitada, com o erro', async () => {
+      const { container } = render(view(edit()))
+      await confirmWithoutAnswer(container, { status: 200, body: { state: 'idle', done: 0, total: 0, failures: [] } })
+      const ok = button(container, 'Confirmar')
+      expect(ok?.disabled).toBe(false)
+      expect(container.querySelector('.vault-prop-keymenu .vault-prop-error')?.textContent).toBe('Não foi possível falar com o servidor')
+    })
+
+    // O `OpStatus` não identifica a rodada: dois Duplicar seguidos da mesma chave terminam com o
+    // mesmo resultado, e reabrir o Confirmar criaria uma terceira cópia.
+    it('o mesmo resultado de antes (mesma operação, mesma base): não dá para saber se começou, sem o Confirmar', async () => {
+      const { container } = render(view(edit(DONE)))
+      await confirmWithoutAnswer(container, { status: 200, body: DONE })
+      expect(button(container, 'Confirmar')).toBeUndefined()
+      expect(container.querySelector('.vault-prop-keymenu .vault-prop-error')?.textContent).toBe(
+        'Sem resposta do servidor; não dá para saber se a operação começou. Recarregue a página antes de tentar de novo',
+      )
+      expect(button(container, 'Cancelar')).toBeTruthy()
+    })
+
+    it('a releitura também falha: a confirmação fica sem o Confirmar, com o motivo', async () => {
+      const { container } = render(view(edit()))
+      await confirmWithoutAnswer(container, noAnswer())
+      expect(button(container, 'Confirmar')).toBeUndefined()
+      expect(container.querySelector('.vault-prop-keymenu .vault-prop-error')?.textContent).toBe(
+        'Sem resposta do servidor; não dá para saber se a operação começou. Recarregue a página antes de tentar de novo',
+      )
+      expect(button(container, 'Cancelar')).toBeTruthy()
+    })
+  })
+
   it('parada resolvida em outra aba: abrir o menu relê o estado e desbloqueia', async () => {
     const { container } = render(view(edit(STOPPED)))
     replies.push({ status: 200, body: CONFIG })
@@ -437,13 +557,39 @@ describe('faixa da operação', () => {
     expect(item(container, 'Duplicar').getAttribute('aria-disabled')).toBeNull()
   })
 
-  it('chave reservada (parent numa nota comum): Visibilidade desabilitada com o motivo', async () => {
+  it('chave reservada (parent numa nota comum): Visibilidade e Duplicar desabilitados com o motivo', async () => {
     const rows: PageProperty[] = [...ROWS, { key: 'parent', type: 'text', value: 'x', html: 'x' }]
     const { container } = render(view(edit(), rows))
     await openMenu(container, 'parent', { ...CONFIG, locks: { parent: 'reserved' } })
+    for (const label of ['Visibilidade', 'Duplicar']) {
+      const el = item(container, label)
+      expect(el.getAttribute('aria-disabled')).toBe('true')
+      expect(el.querySelector('.vault-prop-keymenu-why')?.textContent).toBe('Reservada pelo app')
+    }
+    fireEvent.click(item(container, 'Duplicar'))
+    await flush()
+    expect(calls).toHaveLength(1)
+  })
+
+  it('tags (reservada só para renomear, trocar o tipo e excluir): Duplicar e Visibilidade seguem habilitados', async () => {
+    const rows: PageProperty[] = [...ROWS, { key: 'tags', type: 'tags', value: ['a'], html: 'a' }]
+    const { container } = render(view(edit(), rows))
+    await openMenu(container, 'tags', { ...CONFIG, locks: { tags: 'reserved' } })
+    expect(item(container, 'Duplicar').getAttribute('aria-disabled')).toBeNull()
+    expect(item(container, 'Visibilidade').getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it('base com entrada órfã (orphan): Visibilidade desabilitada com o motivo, e nada é enviado', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating', { ...CONFIG, orphan: true })
     const vis = item(container, 'Visibilidade')
     expect(vis.getAttribute('aria-disabled')).toBe('true')
-    expect(vis.querySelector('.vault-prop-keymenu-why')?.textContent).toBe('Reservada pelo app')
+    expect(vis.querySelector('.vault-prop-keymenu-why')?.textContent).toBe(
+      'A configuração tem uma entrada de base órfã; religue-a antes',
+    )
+    fireEvent.click(vis)
+    expect(item(container, 'Ocultar')).toBeUndefined()
+    expect(calls).toHaveLength(1)
   })
 
   it('o foco que sai do menu para outro controle fecha o menu', async () => {

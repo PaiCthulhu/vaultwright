@@ -598,6 +598,14 @@ describe('operações de estrutura na entrada da base', () => {
     })
   })
 
+  it.each(['hide', 'always'] as const)('setVisibility %s com a entrada da chave que não é objeto: 503 e nada gravado', async (vis) => {
+    v2({ [BASE]: { order: [], properties: { status: null, nota: 5 } } })
+    const before = readText()
+    expect((await refused(updateVaultwright(vault, BASE, (b) => b.setVisibility('status', vis)))).status).toBe(503)
+    expect((await refused(updateVaultwright(vault, BASE, (b) => b.setVisibility('Nota', vis)))).status).toBe(503)
+    expect(readText()).toBe(before)
+  })
+
   it('setVisibility `always` numa chave sem entrada ou sem o campo não muda nada (nem cria o arquivo)', async () => {
     await updateVaultwright(vault, BASE, (b) => b.setVisibility('status', 'always'))
     expect(fs.existsSync(file())).toBe(false)
@@ -618,6 +626,22 @@ describe('operações de estrutura na entrada da base', () => {
     expect(entry()).toEqual({ order: ['a', 'status'], properties: { a: {}, status: { format: 'select', options: [{ name: 'b' }, { name: 'a' }] }, vazia: {} } })
     await updateVaultwright(vault, BASE, (b) => b.ensureOptions('status', ['c', 'a']))
     expect(entry().properties.status.options).toEqual([{ name: 'b' }, { name: 'a' }, { name: 'c' }])
+  })
+
+  it.each([
+    ['ausente', { properties: {} }],
+    ['vazia', { order: [], properties: {} }],
+    ['sem item de texto', { order: [7], properties: {} }],
+  ])('appendToOrder com a order %s: toca a chave e não mexe na order', async (_, base) => {
+    v2({ [BASE]: base })
+    await updateVaultwright(vault, BASE, (b) => b.appendToOrder('status'))
+    expect(entry()).toEqual({ ...base, properties: { status: {} } })
+  })
+
+  it('appendToOrder sem entrada da base: a entrada nasce com a order vazia', async () => {
+    v2({})
+    await updateVaultwright(vault, BASE, (b) => b.appendToOrder('status'))
+    expect(entry()).toEqual({ order: [], properties: { status: {} } })
   })
 
   it('nenhuma operação cria options vazia', async () => {
@@ -672,5 +696,64 @@ describe('relink', () => {
     expect(
       (await refused(updateVaultwright(vault, BASE, (b) => b.relink('Notes/Second.base'), undefined, [BASE, 'Notes/Second.base']))).status,
     ).toBe(409)
+  })
+})
+
+describe('setOrder', () => {
+  const v2 = (bases: Record<string, unknown>, properties: Record<string, unknown> = {}) =>
+    writeFile(JSON.stringify({ version: 2, properties, bases }, null, 2) + '\n')
+  const entry = () => readJson().bases[BASE]
+
+  it('troca a order e só ela: nenhuma entrada de chave nem options nasce', async () => {
+    v2({ [BASE]: { order: ['a', 'b'], properties: { a: {} } } }, { status: { select: ['todo', 'done'] } })
+    await updateVaultwright(vault, BASE, (b) => b.setOrder(['status', 'b', 'a']))
+    expect(entry()).toEqual({ order: ['status', 'b', 'a'], properties: { a: {} } })
+    expect(readJson().properties).toEqual({ status: { select: ['todo', 'done'] } })
+  })
+
+  it('itens da order velha que não vieram ficam depois do vizinho anterior que veio', async () => {
+    v2({ [BASE]: { order: ['x', 'a', 'y', 'z', 'b', 'w'], properties: {} } })
+    await updateVaultwright(vault, BASE, (b) => b.setOrder(['b', 'a', 'c']))
+    // x não tem vizinho anterior que veio: fica no começo; y e z seguem a; w segue b.
+    expect(entry().order).toEqual(['x', 'b', 'w', 'a', 'y', 'z', 'c'])
+  })
+
+  it('item que não é texto também fica ancorado, como estava', async () => {
+    writeFile('{"version":2,"properties":{},"bases":{"Notes/My Base.base":{"order":["a",7,"b"],"properties":{}}}}')
+    await updateVaultwright(vault, BASE, (b) => b.setOrder(['b', 'a']))
+    expect(entry().order).toEqual(['b', 'a', 7])
+  })
+
+  it('a grafia nova manda; repetida na dobra fica a primeira', async () => {
+    v2({ [BASE]: { order: ['Status', 'b'], properties: {} } })
+    await updateVaultwright(vault, BASE, (b) => b.setOrder(['b', 'status', 'STATUS']))
+    expect(entry().order).toEqual(['b', 'status'])
+  })
+
+  it('a mesma order não grava; arquivo ausente ou base sem entrada: a entrada nasce só com a order', async () => {
+    await updateVaultwright(vault, BASE, (b) => b.setOrder(['a']))
+    expect(readJson()).toEqual({ version: 2, properties: {}, bases: { [BASE]: { order: ['a'], properties: {} } } })
+    const before = readText()
+    await updateVaultwright(vault, BASE, (b) => b.setOrder(['a']))
+    expect(readText()).toBe(before)
+  })
+
+  it('entrada sem o campo order: ele nasce no fim', async () => {
+    v2({ [BASE]: { properties: { a: {} } } })
+    await updateVaultwright(vault, BASE, (b) => b.setOrder(['a']))
+    expect(entry()).toEqual({ properties: { a: {} }, order: ['a'] })
+  })
+
+  it('order que não é lista: 503 e nada gravado', async () => {
+    v2({ [BASE]: { order: 'a', properties: {} } })
+    const before = readText()
+    expect((await refused(updateVaultwright(vault, BASE, (b) => b.setOrder(['a'])))).status).toBe(503)
+    expect(readText()).toBe(before)
+  })
+
+  it('arquivo v1 vira v2 com a order', async () => {
+    writeFile(JSON.stringify({ version: 1, properties: { status: { readonly: true } } }))
+    await updateVaultwright(vault, BASE, (b) => b.setOrder(['status']))
+    expect(readJson()).toEqual({ version: 2, properties: { status: { readonly: true } }, bases: { [BASE]: { order: ['status'], properties: {} } } })
   })
 })

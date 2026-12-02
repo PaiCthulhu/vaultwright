@@ -20,8 +20,13 @@ import { getBases } from '@/lib/vault'
 import { readVaultwright, updateVaultwright } from '@/lib/vaultwright-store'
 import { withVaultLock } from '@/lib/vault-write'
 
-/** Mudança só de configuração. As outras formas chegam com as Tasks de ordem e de opções. */
-export type ConfigChange = { kind: 'visibility'; key: string; visibility: Visibility }
+/**
+ * Mudança só de configuração: a visibilidade de uma chave ou a `order` da base (as chaves na ordem
+ * nova). As de opções chegam com a Task delas.
+ */
+export type ConfigChange =
+  | { kind: 'visibility'; key: string; visibility: Visibility }
+  | { kind: 'order'; order: string[] }
 
 /** A entrada da base como o build a lê (`BaseConfig`), em JSON. */
 export interface BaseConfigJson {
@@ -39,6 +44,11 @@ export interface BaseConfigState {
   locks: Record<string, RefusalCode>
   /** Chave protegida em outra base: o formato não se troca (o valor é essa base). */
   otherBase: Record<string, string>
+  /**
+   * A base não tem entrada e o arquivo tem entrada órfã: mudar a configuração criaria uma entrada
+   * nova e a órfã não se religaria mais a ela, então a mudança é recusada (`orphan`).
+   */
+  orphan: boolean
 }
 
 export const CONFIG_BUSY = 'A base tem uma operação em andamento ou parada; conclua-a antes de mudar a configuração'
@@ -88,7 +98,8 @@ async function stateOf(vault: VaultConfig, at: Located): Promise<BaseConfigState
   const config: PropertyConfig = { ...EMPTY_PROPERTY_CONFIG, ...(read.config ?? {}) }
   const { basePath, bases } = at
   const view = baseView(config, basePath, bases.all)
-  const entryName = config.bases ? matchBaseEntry(config.bases.keys(), basePath, bases.all) : undefined
+  const entries = config.bases ? [...config.bases.keys()] : []
+  const entryName = matchBaseEntry(entries, basePath, bases.all)
   const entry = entryName === undefined ? undefined : config.bases!.get(entryName)
 
   // As chaves da base: as que ela gere (na grafia dela) e as das notas do grupo.
@@ -114,6 +125,7 @@ async function stateOf(vault: VaultConfig, at: Located): Promise<BaseConfigState
       const other = others.find(b => baseView(config, b, bases.all).isProtected(k))
       return other === undefined ? [] : [[k, other]]
     })),
+    orphan: entryName === undefined && orphanEntries(entries, bases.all).length > 0,
   }
 }
 
@@ -126,11 +138,12 @@ export async function readBaseConfig(vault: VaultConfig, base: string): Promise<
  * Aplica a mudança na entrada da base, se a versão do arquivo ainda for `version`. Recusa com 409
  * (`code: 'operation'`) quando há operação em andamento ou parada nesta base, com 409
  * (`code: 'running'`) quando uma roda noutra base deste vault, e com 409 e o estado atual
- * (`version`, `base`) quando o arquivo mudou. `wrote` diz se algo foi gravado.
+ * (`version`, `base`) quando o arquivo mudou. `wrote` diz se algo foi gravado; `applied` é a
+ * mudança com as chaves na grafia da base (ou das notas), como foi gravada.
  */
 export async function changeBaseConfig(
   vault: VaultConfig, base: string, version: string, change: ConfigChange,
-): Promise<{ wrote: boolean; basePath: string; key: string; state: BaseConfigState }> {
+): Promise<{ wrote: boolean; basePath: string; applied: ConfigChange; state: BaseConfigState }> {
   // Antes da fila: uma operação em andamento a segura, e a mudança esperaria por ela inteira.
   const token = operationToken(vault.slug)
   const outside = await operationBlocksConfig(vault.slug, base)
@@ -146,20 +159,38 @@ export async function changeBaseConfig(
     const config: PropertyConfig = { ...EMPTY_PROPERTY_CONFIG, ...(before.config ?? {}) }
     const entries = config.bases ? [...config.bases.keys()] : []
     if (matchBaseEntry(entries, at.basePath, at.bases.all) === undefined) {
-      // A entrada nova nasceria no caminho da base e a órfã não se religaria mais a ela.
-      const orphans = orphanEntries(entries, at.bases.all)
-      if (orphans.length > 0) throw refused('orphan', orphans.join(', '))
+      // A entrada nova nasceria no caminho da base e a órfã não se religaria mais a ela. Sem o nome
+      // da entrada: ela pode ser de uma base que o `.viewerignore` esconde.
+      if (orphanEntries(entries, at.bases.all).length > 0) throw refused('orphan')
     }
     const view = baseView(config, at.basePath, at.bases.all)
-    // A grafia da base, quando ela gere a chave; senão, a das notas.
-    const key = findKey([...view.managedKeys(), ...at.keys], change.key)
-    if (key === undefined) throw refused('name', 'A propriedade não existe nesta base')
-    if (isHiddenProperty(key, true)) throw refused('reserved')
+    // A grafia pedida, quando a base ou as notas a têm exatamente; senão, a da base e depois a das
+    // notas (primeiro em NFC, depois sem caixa: `findKey` sobre as duas listas, a da base antes).
+    // Uma chave visível que só casa sem caixa com uma escondida (`Parent` com `parent` nas chaves do
+    // grupo) fica como foi pedida.
+    const resolve = (asked: string): string => {
+      if (isHiddenProperty(asked, true)) throw refused('reserved')
+      const key = findKey([...view.managedKeys(), ...at.keys], asked)
+      if (key === undefined) throw refused('name', 'A propriedade não existe nesta base')
+      return isHiddenProperty(key, true) ? asked : key
+    }
+    let applied: ConfigChange
+    if (change.kind === 'visibility') {
+      applied = { ...change, key: resolve(change.key) }
+    } else {
+      const order = change.order.map(resolve)
+      if (new Set(order.map(foldKey)).size !== order.length) {
+        throw new PropertyError(400, 'A ordem repete uma propriedade')
+      }
+      applied = { kind: 'order', order }
+    }
     try {
       const after = await updateVaultwright(
-        vault, at.basePath, b => b.setVisibility(key, change.visibility), version, at.bases.all,
+        vault, at.basePath,
+        b => applied.kind === 'visibility' ? b.setVisibility(applied.key, applied.visibility) : b.setOrder(applied.order),
+        version, at.bases.all,
       )
-      return { wrote: after.version !== before.version, basePath: at.basePath, key, state: await stateOf(vault, at) }
+      return { wrote: after.version !== before.version, basePath: at.basePath, applied, state: await stateOf(vault, at) }
     } catch (e) {
       if (e instanceof PropertyError && e.status === 409) {
         const now = await stateOf(vault, at)

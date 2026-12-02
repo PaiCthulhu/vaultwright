@@ -323,7 +323,19 @@ describe('previewOperation: um teste por recusa', () => {
       '.vaultwright/properties.json',
       JSON.stringify({ version: 2, properties: {}, bases: { 'Old/Gone.base': { order: [], properties: {} } } }),
     )
-    expect(await refusal({ kind: 'create', key: 'x', format: 'text' })).toEqual({ code: 'orphan', detail: 'Old/Gone.base' })
+    expect(await refusal({ kind: 'create', key: 'x', format: 'text' })).toEqual({ code: 'orphan' })
+  })
+
+  it('orphan: a entrada de uma base que o .viewerignore esconde não aparece na recusa', async () => {
+    v.write('.viewerignore', 'Secret/\n')
+    v.write('Secret/Hidden.base', 'filters:\n  and:\n    - file.inFolder("Games")\n')
+    v.write(
+      '.vaultwright/properties.json',
+      JSON.stringify({ version: 2, properties: {}, bases: { 'Secret/Hidden.base': { order: [], properties: {} } } }),
+    )
+    const p = await previewOperation(v.vault, BASE, { kind: 'create', key: 'x', format: 'text' })
+    expect(p.refusal).toEqual({ code: 'orphan' })
+    expect(JSON.stringify(p)).not.toContain('Secret')
   })
 
   it('pending: pendência parada de outro dono', async () => {

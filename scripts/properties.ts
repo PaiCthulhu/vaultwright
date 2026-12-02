@@ -143,19 +143,20 @@ async function runCommand(command: string, vault: VaultConfig, values: Record<st
   }
 
   if (command === 'continue') {
-    if (!write) {
-      printStatus(out, getOperation(vault.slug))
-      const p = await previewContinue(vault)
-      if (!p) {
-        out('Não há operação pendente legível.')
-        return 0
-      }
+    printStatus(out, getOperation(vault.slug))
+    const p = await previewContinue(vault)
+    if (p) {
       out('Prévia do que falta:')
       printPreview(out, p)
-      out('Nada foi gravado (use --yes para continuar).')
+    } else {
+      out('Não há operação pendente legível.')
+    }
+    if (!write) {
+      if (p) out('Nada foi gravado (use --yes para continuar).')
       return 0
     }
-    await continueOperation(vault)
+    // Confirma a perda que esta mesma rodada mostrou; reconferida maior, recusa com a prévia nova.
+    await continueOperation(vault, { confirmedLost: p?.lost ?? 0 })
     return finish(out, vault.slug, await operationDone(vault.slug))
   }
 

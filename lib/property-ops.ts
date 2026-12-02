@@ -33,7 +33,7 @@ import type { PropertyType, PropertyValue } from '@/builder/types'
 import type { BaseNote } from '@/builder/base-filter'
 import { baseTester, resolveBases, type BaseGroup } from '@/builder/bases'
 import { extractFrontmatter } from '@/builder/frontmatter'
-import { isInCommentsFolder, resolveFamilies } from '@/builder/note-family'
+import { isInCommentsFolder, noteFamilyFields, resolveFamilies } from '@/builder/note-family'
 import { compareText, imageTarget, isHiddenProperty } from '@/builder/plugins/properties'
 import {
   LIST_PROPERTY_TYPES,
@@ -62,6 +62,7 @@ import {
   insertFrontmatterKey,
   removeFrontmatterKey,
   renameFrontmatterKey,
+  reorderFrontmatterKeys,
 } from '@/lib/frontmatter-structure'
 import { findKey, foldKey, nfc } from '@/lib/nfc'
 import { updateObsidianTypes, type MutableTypes } from '@/lib/obsidian-types'
@@ -498,6 +499,12 @@ interface OpPlan {
   dropType?: boolean
   /** Ao virar seleção: os valores convertidos do grupo, em ordem pt-BR. */
   options?: string[]
+  /**
+   * A `order` da base depois da operação, como o passo do `.vaultwright` a deixa; só quando não
+   * é vazia. Cada nota gravada tem as chaves visíveis reordenadas por ela. Uma pendência gravada
+   * antes deste campo não o tem, e as notas dela não se reordenam.
+   */
+  order?: string[]
 }
 
 type Decision = { ok: true; plan: OpPlan } | { ok: false; code: RefusalCode; detail?: string }
@@ -579,12 +586,59 @@ function groupType(a: Analysis, key: string): PropertyType | undefined {
   return mostUsed(count)
 }
 
+// O índice do item da `order` que é a chave (exato, depois sem caixa), ou -1: a regra do
+// `MutableBase.orderIndex`.
+function orderIndex(items: readonly string[], key: string): number {
+  const at = items.indexOf(key)
+  return at >= 0 ? at : items.findIndex(v => foldKey(v) === foldKey(key))
+}
+
+// A `order` da base depois da operação, com as regras de `appendToOrder`, `renameKey`,
+// `duplicateKey` e `removeKey` do store. Trocar o formato não a muda.
+function orderAfter(order: readonly string[], plan: OpPlan): string[] {
+  const items = [...order]
+  switch (plan.kind) {
+    case 'create':
+      if (orderIndex(items, plan.key) < 0) items.push(plan.key)
+      return items
+    case 'rename': {
+      const to = plan.to!
+      const at = orderIndex(items, plan.key)
+      if (at < 0 || items[at] === to) return items
+      items[at] = to
+      for (let i = items.length - 1; i >= 0; i--) if (i !== at && foldKey(items[i]) === foldKey(to)) items.splice(i, 1)
+      return items
+    }
+    case 'duplicate': {
+      const at = orderIndex(items, plan.key)
+      if (at >= 0 && orderIndex(items, plan.copy!) < 0) items.splice(at + 1, 0, plan.copy!)
+      return items
+    }
+    case 'delete':
+      return items.filter(v => foldKey(v) !== foldKey(plan.key))
+    case 'retype':
+      return items
+  }
+}
+
+// Numa base sem `order` (ou com uma vazia ou que não é lista, lida como vazia) as notas não se
+// reordenam, e o passo do `.vaultwright` também não põe item na `order` (`appendToOrder` e
+// `duplicateKey` não tocam uma `order` vazia): a chave nova fica onde a nota a põe, no fim ao criar
+// e logo depois da origem ao duplicar.
 function decide(a: Analysis, op: PropertyOp): Decision {
+  const d = decideOp(a, op)
+  if (!d.ok) return d
+  const before = baseView(a.config, a.base, a.bases.all).order
+  const order = before.length > 0 ? orderAfter(before, d.plan) : []
+  return order.length > 0 ? { ok: true, plan: { ...d.plan, order } } : d
+}
+
+function decideOp(a: Analysis, op: PropertyOp): Decision {
   if (!a.group.supported) return refuse('unsupported-base', a.group.reason)
   const entries = a.config.bases ? [...a.config.bases.keys()] : []
   if (matchBaseEntry(entries, a.base, a.bases.all) === undefined) {
-    const orphans = orphanEntries(entries, a.bases.all)
-    if (orphans.length > 0) return refuse('orphan', orphans.join(', '))
+    // Sem o nome da entrada: ela pode ser de uma base que o `.viewerignore` esconde.
+    if (orphanEntries(entries, a.bases.all).length > 0) return refuse('orphan')
   }
   const view = baseView(a.config, a.base, a.bases.all)
   const inGroup = (name: string) => groupKeys(a, name).length > 0 || view.declared(name) !== undefined
@@ -595,6 +649,13 @@ function decide(a: Analysis, op: PropertyOp): Decision {
     if (reservedName(name, a.vault)) return refuse('reserved')
     const sameAsSelf = self !== null && foldKey(self) === foldKey(name)
     if (!sameAsSelf && inGroup(name)) return refuse('exists')
+    // A nota do grupo que não se leu pode ter o nome novo: a operação falharia nela, e o tipo que o
+    // `types.json` ganharia podia não bater com o valor dela. Recusar aqui cobre também o
+    // `other-type`, que vem depois.
+    const unread = a.unread.size
+    if (!sameAsSelf && unread > 0) {
+      return refuse('exists', `pode existir em ${unread} ${unread === 1 ? 'nota que não pôde ser lida' : 'notas que não puderam ser lidas'}`)
+    }
     // O filtro global lê o nome novo: notas sairiam ou entrariam no grupo sem aparecer na prévia.
     if (!sameAsSelf && readsFilter(name)) return refuse('filter')
     return null
@@ -747,8 +808,21 @@ const SINGLE_TEXT_FORMATS: ReadonlySet<PropertyFormat> = new Set<PropertyFormat>
  * O que a operação faz no texto de uma nota. Puro: a prévia e a execução usam o mesmo. `done`, só ao
  * Continuar ou Abandonar, é o que uma rodada interrompida registrou logo antes de escrever a nota.
  * Exportado para os testes.
+ *
+ * Só a nota que a operação grava se reordena (`plan.order`): as chaves visíveis trocam de lugar
+ * entre si, e as escondidas ficam onde estão. Se a reordenação recusar (comentário de coluna 0,
+ * âncora, forma que não se reconhece), a nota se grava sem ela.
  */
 export function planNote(text: string, plan: OpPlan, done?: Done): NotePlan {
+  const r = planEdit(text, plan, done)
+  if (r.kind !== 'write' || !plan.order || plan.order.length === 0) return r
+  const read = readFrontmatterData(r.text)
+  const family = read.ok && noteFamilyFields(read.data).noteType !== null
+  const sorted = reorderFrontmatterKeys(r.text, plan.order, k => isHiddenProperty(k, family))
+  return sorted.ok ? { ...r, text: sorted.text } : r
+}
+
+function planEdit(text: string, plan: OpPlan, done?: Done): NotePlan {
   const read = readFrontmatterData(text)
   let data: Record<string, unknown>
   if (read.ok) data = read.data
@@ -1701,6 +1775,10 @@ function parsePlan(x: Record<string, unknown>): OpPlan {
     if (x.dropType !== true) throw bad()
     plan.dropType = true
   }
+  if (x.order !== undefined) {
+    if (!Array.isArray(x.order) || !x.order.every(str)) throw bad()
+    plan.order = x.order as string[]
+  }
   const needs =
     (plan.kind === 'rename' && plan.to === undefined) ||
     (plan.kind === 'duplicate' && plan.copy === undefined) ||
@@ -1714,8 +1792,13 @@ const UNREADABLE_PLAN = 'O plano da operação não pôde ser lido: nenhuma nota
 const NO_PENDING = (): PropertyError => new PropertyError(404, 'Não há operação pendente neste vault')
 
 // Assume a pendência parada: reivindica, lê, confere que ninguém vivo a segura e passa a ser o
-// dono. Devolve a pendência (já gravada com o dono novo) ou `null` quando ela não se lê.
-async function takeOver(slug: string, onMalformed: 'throw' | 'null'): Promise<PendingOperation | null> {
+// dono. Devolve a pendência (já gravada com o dono novo) ou `null` quando ela não se lê. `check`
+// roda com a reivindicação, antes de mudar o dono: o que ele lança deixa a pendência como estava.
+async function takeOver(
+  slug: string,
+  onMalformed: 'throw' | 'null',
+  check?: (p: PendingOperation) => Promise<void>,
+): Promise<PendingOperation | null> {
   const release = await claimPending(slug, state().id)
   if (!release) throw new OperationRefused('running')
   try {
@@ -1727,6 +1810,7 @@ async function takeOver(slug: string, onMalformed: 'throw' | 'null'): Promise<Pe
     }
     const p = read.pending
     if (p.owner !== state().id && !isStale(p)) throw new OperationRefused('running')
+    await check?.(p)
     p.owner = state().id
     p.stamp = Date.now()
     await writePending(slug, p)
@@ -1740,7 +1824,13 @@ async function takeOver(slug: string, onMalformed: 'throw' | 'null'): Promise<Pe
 export async function previewContinue(vault: VaultConfig): Promise<OpPreview | null> {
   const read = await readPending(vault.slug)
   if (read.kind !== 'ok') return null
-  const p = read.pending
+  const preview = await remainingPreview(vault, read.pending)
+  const busy = await busyRefusal(vault.slug)
+  return busy?.code === 'running' ? { ...preview, refusal: { code: 'running' } } : preview
+}
+
+// A conta das notas que faltam: as que mudariam e as que perderiam valor. Sem refusal.
+async function remainingPreview(vault: VaultConfig, p: PendingOperation): Promise<OpPreview> {
   // Interrompida ainda no início: nenhuma nota foi decidida (`remaining` está vazia).
   const plan = p.preparing ? null : parsePlan(p.plan)
   const done = doneNotes(p)
@@ -1762,7 +1852,6 @@ export async function previewContinue(vault: VaultConfig): Promise<OpPreview | n
       // Conta como nota que não muda.
     }
   }
-  const busy = await busyRefusal(vault.slug)
   return {
     total: p.remaining.length - out.size,
     changed,
@@ -1770,17 +1859,21 @@ export async function previewContinue(vault: VaultConfig): Promise<OpPreview | n
     outside: 0,
     skipped: failed.size > 0 ? [{ reason: 'unreadable', count: failed.size }] : [],
     warnings: [],
-    ...(busy?.code === 'running' ? { refusal: { code: 'running' as const } } : {}),
   }
 }
 
 /**
  * Retoma a pendência parada: refaz só as notas que faltam e grava a configuração, se ainda não
- * estava gravada.
+ * estava gravada. `confirmedLost` é a perda que a pessoa confirmou na prévia do Continuar:
+ * reconferida maior, recusa com a prévia nova (`OperationLostChanged`) e a pendência fica como estava.
  */
-export function continueOperation(vault: VaultConfig, opts: { username?: string } = {}): Promise<OpStatus> {
+export function continueOperation(vault: VaultConfig, opts: { username?: string; confirmedLost: number }): Promise<OpStatus> {
   return launch(vault, async (slot, started) => {
-    const pending = (await takeOver(vault.slug, 'throw'))!
+    const pending = (await takeOver(vault.slug, 'throw', async p => {
+      if (p.preparing) return
+      const preview = await remainingPreview(vault, p)
+      if (preview.lost > opts.confirmedLost) throw new OperationLostChanged(preview)
+    }))!
     if (pending.preparing) {
       // Interrompida ainda no início: não há plano para retomar nem nada gravado no vault.
       await removePending(vault.slug)

@@ -143,7 +143,10 @@ export function PropertyMenu({ row, ops, onVisibility, onFailure }: {
   const visibilityReason = ops.status?.state === 'running' ? t('propertyOps.refusal.running')
     : ops.status?.state === 'incomplete' && sameBase(ops.status.base, ops.base) ? t('propertyOps.error.operation')
       : reservedRow ? lockReason
-        : null
+        : config?.orphan ? t('propertyOps.refusal.orphan')
+          : null
+  // O motor não duplica chave escondida (`parent`/`order` aparecem como linha só numa nota comum).
+  const duplicateReason = opReason ?? (reservedRow ? lockReason : null)
   const current = rowFormat(row)
   const visibility: Visibility = row.visibility ?? 'always'
 
@@ -267,7 +270,7 @@ export function PropertyMenu({ row, ops, onVisibility, onFailure }: {
           <MenuItem label={t('propertyOps.menu.type')} reason={retypeReason} onSelect={() => setPanel('type')} className="has-sub" />
           <MenuItem label={t('propertyOps.menu.visibility')} reason={visibilityReason} onSelect={() => setPanel('visibility')} className="has-sub" />
           <MenuItem
-            label={t('propertyOps.menu.duplicate')} reason={opReason}
+            label={t('propertyOps.menu.duplicate')} reason={duplicateReason}
             onSelect={() => run({ kind: 'duplicate', key: row.key }, t('propertyOps.kind.duplicate', { key: row.key }))}
           />
           <MenuItem

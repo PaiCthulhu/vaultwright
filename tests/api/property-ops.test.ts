@@ -138,7 +138,7 @@ describe('quem pode', () => {
       await call(getState, 'GET'),
       await call(preview, 'POST', { base: BASE, op: CREATE }),
       await call(start, 'POST', { base: BASE, op: CREATE, confirmedLost: 0 }),
-      await call(resume, 'POST', { action: 'continue' }),
+      await call(resume, 'POST', { action: 'continue', confirmedLost: 0 }),
     ]) {
       expect(r.status).toBe(403)
       expect(r.json.error).toBe('A gestão de propriedades está desligada neste vault')
@@ -200,7 +200,20 @@ describe('corpo', () => {
   it('retomada só com action continue ou abandon', async () => {
     expect((await call(resume, 'POST', {})).status).toBe(400)
     expect((await call(resume, 'POST', { action: 'cancel' })).status).toBe(400)
-    expect((await call(resume, 'POST', { action: 'continue', extra: 1 })).status).toBe(400)
+    expect((await call(resume, 'POST', { action: 'continue', confirmedLost: 0, extra: 1 })).status).toBe(400)
+  })
+
+  it('Continuar pede a perda confirmada, inteiro >= 0; Abandonar não a leva', async () => {
+    for (const body of [
+      { action: 'continue' },
+      { action: 'continue', confirmedLost: -1 },
+      { action: 'continue', confirmedLost: 1.5 },
+      { action: 'continue', confirmedLost: '0' },
+      { action: 'continue', confirmedLost: null },
+      { action: 'abandon', confirmedLost: 0 },
+    ]) {
+      expect((await call(resume, 'POST', body)).status).toBe(400)
+    }
   })
 })
 
@@ -287,18 +300,18 @@ describe('prévia e início', () => {
 
 describe('retomada', () => {
   it('sem operação pendente: Continuar, Abandonar e a prévia do que falta são 404', async () => {
-    expect((await call(resume, 'POST', { action: 'continue' })).status).toBe(404)
+    expect((await call(resume, 'POST', { action: 'continue', confirmedLost: 0 })).status).toBe(404)
     expect((await call(resume, 'POST', { action: 'abandon' })).status).toBe(404)
     expect((await call(preview, 'POST', { resume: true })).status).toBe(404)
     expect(logs()).toEqual([])
   })
 
-  async function interrupted() {
+  async function interrupted(op: Record<string, unknown> = CREATE, confirmedLost = 0) {
     let n = 0
     opHooks.beforeNote = () => {
       if (++n === 3) throw new Error('queda simulada')
     }
-    await call(start, 'POST', { base: BASE, op: CREATE, confirmedLost: 0 })
+    await call(start, 'POST', { base: BASE, op, confirmedLost })
     await expect(operationDone('v')).rejects.toThrow('queda simulada')
     opHooks.beforeNote = () => {}
     forgetOpsState()
@@ -317,12 +330,26 @@ describe('retomada', () => {
     expect(pv.status).toBe(200)
     expect(pv.json.changed).toBeGreaterThan(0)
     mockToken = 'eve'
-    const r = await call(resume, 'POST', { action: 'continue' })
+    const r = await call(resume, 'POST', { action: 'continue', confirmedLost: pv.json.lost })
     expect(r.status).toBe(202)
     expect(r.json.state).toBe('running')
     expect((await operationDone('v')).state).toBe('done')
     for (let i = 1; i <= 4; i++) expect(v.read(`Games/N${i}.md`)).toContain('mood:')
     expect(logs()).toEqual([expect.stringMatching(/^\[properties\] continue "eve\\"\\n\[properties\] falso" "v" /)])
+  })
+
+  it('parada: Continuar com perda maior que a confirmada é 409 lost com a prévia nova, sem gravar', async () => {
+    await interrupted({ kind: 'delete', key: 'status' }, 4)
+    const pending = fs.readFileSync(path.join(root, 'data', 'v', 'pending-operation.json'))
+    const before = vaultFiles()
+    const r = await call(resume, 'POST', { action: 'continue', confirmedLost: 1 })
+    expect(r.status).toBe(409)
+    expect(r.json.code).toBe('lost')
+    expect(r.json.preview).toMatchObject({ total: 2, changed: 2, lost: 2 })
+    expect(vaultFiles()).toEqual(before)
+    expect(fs.readFileSync(path.join(root, 'data', 'v', 'pending-operation.json'))).toEqual(pending)
+    expect((await call(getState, 'GET')).json.state).toBe('incomplete')
+    expect(logs()).toEqual([])
   })
 
   it('parada: Abandonar 200 com o resultado', async () => {

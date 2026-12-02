@@ -1,20 +1,22 @@
 'use client'
 
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import type { PageProperty, PropertyType, PropertyValue } from '@/builder/types'
 import { ConfirmReplace, ListEditor, ScalarEditor, SelectEditor } from '@/components/viewer/PropertyEditors'
 import { PropertyIcon } from '@/components/viewer/PropertyIcon'
 import { PropertyMenu, type Visibility } from '@/components/viewer/PropertyMenu'
-import { PropertyOperation, useBaseOps } from '@/components/viewer/PropertyOperation'
+import { PropertyOperation, failureText, sameBase, useBaseOps } from '@/components/viewer/PropertyOperation'
+import { useDragReorder } from '@/components/viewer/useDragReorder'
 import { AddProperty } from '@/components/viewer/AddProperty'
 import type { OpStatus } from '@/lib/property-ops'
+import type { OpsFailure } from '@/lib/property-ops-client'
 import { patchProperty } from '@/lib/property-client'
 import {
   MAX_PROPERTY_TEXT, initialChecked, initialItems, initialText, isEditable, isListType, listDraftValue,
   provisionalRow, sameValue, textDraftValue, visibleText, type ScalarEditorType,
 } from '@/lib/property-edit'
-import { nfc } from '@/lib/nfc'
+import { foldKey, nfc } from '@/lib/nfc'
 import {
   NO_LOCAL_PROPERTIES, localWins, mergeProperties, pruneLocalProperties, staleValues, withLocal,
   type LocalProperties, type LocalProperty,
@@ -114,6 +116,54 @@ function pruneVisibility(
   return next.size === local.size ? local : next
 }
 
+// Linha que entra na ordem da base. `parent` e `order` só aparecem como linha numa nota comum, e
+// a API os recusa na ordem (são chaves escondidas de uma nota filha); as outras chaves escondidas
+// nunca viram linha. O `isHiddenProperty` do builder não serve aqui: o módulo puxa `node:fs`.
+const isOrderable = (p: PageProperty) => p.key !== 'parent' && p.key !== 'order'
+
+// As chaves que a ordem leva, na ordem da tela: as ordenáveis, escondidas pela base incluídas, e
+// de duas grafias da mesma chave (NFC, sem caixa) só a primeira, já que a API recusa a repetida.
+function orderKeysOf(rows: PageProperty[]): string[] {
+  const seen = new Set<string>()
+  const keys: string[] = []
+  for (const p of rows) {
+    if (!isOrderable(p) || seen.has(foldKey(p.key))) continue
+    seen.add(foldKey(p.key))
+    keys.push(p.key)
+  }
+  return keys
+}
+
+// A ordem com `ids[from]` levado para o lugar de `ids[to]`: logo depois dele quando desceu, logo
+// antes quando subiu. `ids` são as linhas com alça (as visíveis); as escondidas pela base ficam
+// onde estavam em relação às outras.
+function movedOrder(keys: string[], ids: string[], from: number, to: number): string[] {
+  const moved = ids[from]
+  const rest = keys.filter(k => k !== moved)
+  const at = rest.indexOf(ids[to])
+  rest.splice(to > from ? at + 1 : at, 0, moved)
+  return rest
+}
+
+// Ordem mudada pela alça e ainda não refletida pelo build: vale enquanto o servidor mostra as
+// linhas numa ordem que ela supera (`stale`: a de quando ela foi feita e, depois de outro arrasto
+// ainda sem build, a que o build daquele arrasto traz); quando chega outra (o build dela, ou uma
+// mudança de outra pessoa), sai.
+interface LocalOrder {
+  keys: string[]
+  stale: string[]
+}
+
+const keyOrder = (properties: PageProperty[]) => JSON.stringify(properties.map(p => p.key))
+
+// As linhas na ordem de `keys`, e as de fora dela depois, na ordem em que estavam: como o build
+// aplica a `order` da base.
+function applyOrder(rows: PageProperty[], keys: string[]): PageProperty[] {
+  const at = new Map(keys.map((k, i) => [k, i]))
+  const inside = rows.filter(p => at.has(p.key)).sort((a, b) => at.get(a.key)! - at.get(b.key)!)
+  return [...inside, ...rows.filter(p => !at.has(p.key))]
+}
+
 // O que está aberto. Um por vez: abrir outro troca este, e uma confirmação pendente some
 // sem gravar. `base` é a linha mostrada quando o editor abriu: o `expected` da gravação.
 type Active =
@@ -167,6 +217,13 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   const [notice, setNotice] = useState<Notice | null>(null)
   const [visLocal, setVisLocal] = useState<ReadonlyMap<string, LocalVisibility>>(() => new Map())
   const ops = useBaseOps(edit?.slug ?? '', edit?.manage)
+  const [orderLocal, setOrderLocal] = useState<LocalOrder | null>(null)
+  const [orderSaving, setOrderSaving] = useState(false)
+  const [orderFail, setOrderFail] = useState<OpsFailure | null>(null)
+  // O que a região viva diz do arrasto. `moved`: a última frase é a do movimento feito, que o fim
+  // do arrasto não troca pela de cancelado.
+  const [live, setLive] = useState({ text: '', moved: false })
+  const hintId = useId()
 
   // Chegou um `properties` novo (refresh depois do build): esquece o local que ele já traz.
   const [seen, setSeen] = useState(properties)
@@ -174,6 +231,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     setSeen(properties)
     setLocal(l => pruneLocalProperties(properties, l))
     setVisLocal(v => pruneVisibility(properties, v))
+    setOrderLocal(o => (o && !o.stale.includes(keyOrder(properties)) ? null : o))
   }
 
   // O `properties` mais recente, para o que roda depois de um `await` (a resposta da API
@@ -185,15 +243,41 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
 
   const rows = useMemo(() => {
     const merged = mergeProperties(properties, local)
-    if (visLocal.size === 0) return merged
-    return merged.map(p => {
+    const shown = visLocal.size === 0 ? merged : merged.map(p => {
       const v = visLocal.get(p.key)
       return v ? withVisibility(p, v.to) : p
     })
-  }, [properties, local, visLocal])
+    return orderLocal ? applyOrder(shown, orderLocal.keys) : shown
+  }, [properties, local, visLocal, orderLocal])
   // As escondidas pela base vão para o fim, atrás do "Mais N propriedades".
   const visibleRows = rows.filter(p => !isHidden(p))
   const hiddenRows = rows.filter(isHidden)
+
+  // Reordenar pela alça: só com `ops` (o menu de propriedades), e só as linhas visíveis que entram
+  // na ordem. Bloqueado como a visibilidade: uma operação rodando no vault, ou parada nesta base.
+  const orderKeys = orderKeysOf(rows)
+  const reorderIds = ops ? visibleRows.filter(p => orderKeys.includes(p.key)).map(p => p.key) : []
+  const orderBlock = ops?.status?.state === 'running' ? 'propertyOps.refusal.running'
+    : ops?.status?.state === 'incomplete' && sameBase(ops.status.base, ops.base) ? 'propertyOps.error.operation'
+      : null
+  const handleOff = orderSaving || orderBlock !== null
+  const reorder = useDragReorder(reorderIds, onReorder)
+
+  // O que o arrasto anuncia: pegou, mudou de posição, cancelou (o movimento feito é dito pelo
+  // `onReorder`). Calculado no render, comparando com o arrasto de antes.
+  const [prevDrag, setPrevDrag] = useState<{ id: string | null; over: number | null }>({ id: null, over: null })
+  if (prevDrag.id !== reorder.dragging || prevDrag.over !== reorder.over) {
+    setPrevDrag({ id: reorder.dragging, over: reorder.over })
+    const total = reorderIds.length
+    if (reorder.dragging !== null && reorder.over !== null) {
+      const phrase = prevDrag.id === reorder.dragging ? 'properties.reorder.position' : 'properties.reorder.grabbed'
+      setLive({ text: t(phrase, { key: reorder.dragging, n: reorder.over + 1, total }), moved: false })
+      if (prevDrag.id === null) setOrderFail(null)
+    } else if (prevDrag.id !== null && !live.moved) {
+      const n = reorderIds.indexOf(prevDrag.id) + 1
+      if (n > 0) setLive({ text: t('properties.reorder.cancelled', { key: prevDrag.id, n }), moved: false })
+    }
+  }
 
   // A linha cujo editor ou confirmação fechou com o foco dentro (Enter, Esc, um botão pelo
   // teclado). O input ou o botão some da tela, e o foco cairia no body. Quando fechou pelo
@@ -225,6 +309,57 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   }
 
   const isSaving = (key: string) => local.get(key)?.saving === true
+
+  // Soltou a linha noutro lugar: a ordem nova vale na tela já e é gravada uma vez, com a versão do
+  // `.vaultwright` lida agora (uma visibilidade ou uma opção nova gravadas antes a mudam). Uma falha
+  // põe a ordem de antes de volta e diz por quê.
+  function onReorder(from: number, to: number) {
+    if (!ops || handleOff) return
+    const moved = reorderIds[from]
+    const keys = movedOrder(orderKeys, reorderIds, from, to)
+    setLive({ text: t('properties.reorder.moved', { key: moved, n: to + 1, total: reorderIds.length }), moved: true })
+    const prev = orderLocal
+    // A ordem que o build deste arrasto traz não é superada por ele (o arrasto que desfaz o
+    // anterior volta à de partida).
+    const target = keyOrder(applyOrder(properties, keys))
+    const stale = [keyOrder(properties), ...(prev ? [...prev.stale, keyOrder(applyOrder(properties, prev.keys))] : [])]
+    const mine: LocalOrder = { keys, stale: stale.filter(s => s !== target) }
+    setOrderLocal(mine)
+    setOrderFail(null)
+    setOrderSaving(true)
+    void (async () => {
+      const fail = (await ops.loadConfig()) ?? (await ops.changeConfig({ kind: 'order', order: keys }))
+      setOrderSaving(false)
+      if (!fail) return
+      setOrderLocal(o => (o === mine ? prev : o))
+      setOrderFail(fail)
+    })()
+  }
+
+  // A alça e as marcas do arrasto de uma linha que entra na reordenação.
+  function reorderParts(p: PageProperty): { handle: ReactNode; attrs: { 'data-reorder-id'?: string }; className: string } {
+    if (!reorderIds.includes(p.key)) return { handle: null, attrs: {}, className: '' }
+    const label = t('properties.reorder.handle', { key: p.key })
+    const handle = (
+      <button
+        type="button" className="vault-prop-handle" aria-label={label} aria-describedby={hintId}
+        aria-disabled={handleOff || undefined} title={orderBlock ? t(orderBlock) : label}
+        {...(handleOff ? {} : reorder.handleProps(p.key))}
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor">
+          <circle cx="9" cy="6" r="1.6" /><circle cx="15" cy="6" r="1.6" />
+          <circle cx="9" cy="12" r="1.6" /><circle cx="15" cy="12" r="1.6" />
+          <circle cx="9" cy="18" r="1.6" /><circle cx="15" cy="18" r="1.6" />
+        </svg>
+      </button>
+    )
+    let className = ''
+    if (reorder.dragging === p.key) className = ' is-drag-source'
+    else if (reorder.dragging !== null && reorder.over !== null && reorderIds[reorder.over] === p.key) {
+      className = reorder.over > reorderIds.indexOf(reorder.dragging) ? ' is-drop-after' : ' is-drop-before'
+    }
+    return { handle, attrs: { 'data-reorder-id': p.key }, className }
+  }
 
   // Visibilidade escolhida no menu: vale na tela já. Se a linha vai para trás do "Mais N" com o
   // foco dentro dela, o foco segue para o botão (o efeito de `focusRow`).
@@ -371,8 +506,10 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   }
 
   function renderRow(p: PageProperty) {
+    const drag = reorderParts(p)
     const keyCell = (
       <span className="vault-prop-key">
+        {drag.handle}
         <PropertyIcon row={p} />
         {ops ? (
           <PropertyMenu
@@ -394,7 +531,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
         ? <span className="vault-prop-val vault-prop-empty">{t('properties.empty')}</span>
         : <PropValue html={p.html} className="vault-prop-val" />
       return (
-        <div key={'p:' + p.key} className="vault-prop">
+        <div key={'p:' + p.key} className={'vault-prop' + drag.className} {...drag.attrs}>
           {keyCell}
           {message ? <div className="vault-prop-val-wrap">{value}{message}</div> : value}
         </div>
@@ -490,8 +627,9 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     return (
       <div
         key={'p:' + p.key}
-        className={'vault-prop' + (mine ? ' is-editing' : '') + (saving ? ' is-saving' : '')}
+        className={'vault-prop' + (mine ? ' is-editing' : '') + (saving ? ' is-saving' : '') + drag.className}
         aria-busy={saving ? 'true' : undefined}
+        {...drag.attrs}
       >
         {keyCell}
         <div className="vault-prop-val-wrap">
@@ -519,11 +657,19 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
         <span className="vault-properties-chevron">▸</span>
         <span>{t('properties.title')}</span>
       </summary>
-      <div ref={bodyRef} className="vault-properties-body">
+      <div
+        ref={bodyRef} className={'vault-properties-body' + (reorder.dragging !== null ? ' is-reordering' : '')}
+        data-reorder-list={ops ? '' : undefined}
+      >
         {edit && baseConflict && baseConflict.length > 0 ? (
           <p className="vault-prop-conflict">{t('properties.baseConflict', { bases: baseConflict.join(', ') })}</p>
         ) : null}
         {ops ? <PropertyOperation ops={ops} /> : null}
+        {orderFail ? (
+          <p className="vault-prop-error vault-prop-order-error" role="alert">
+            {t('properties.reorder.failed', { reason: failureText(t, orderFail) })}
+          </p>
+        ) : null}
         {/* Um array só, com chaves que não colidem (`p:` nas linhas): uma linha que passa de
             escondida a visível (ganhou valor) é movida, não remontada, e o foco volta a ela. */}
         {[
@@ -544,6 +690,12 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
           ...(showHidden ? hiddenRows.map(renderRow) : []),
         ]}
         {ops ? <AddProperty ops={ops} /> : null}
+        {ops ? (
+          <>
+            <span id={hintId} className="vault-prop-sr">{t('properties.reorder.hint')}</span>
+            <div className="vault-prop-sr vault-prop-reorder-live" aria-live="assertive" aria-atomic="true">{live.text}</div>
+          </>
+        ) : null}
       </div>
     </details>
   )

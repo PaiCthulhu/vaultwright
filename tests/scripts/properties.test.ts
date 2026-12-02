@@ -131,7 +131,10 @@ describe('scripts/properties.ts', () => {
     expect(await cli('continue', '--vault', 'v')).toBe(0)
     expect(output()).toContain('Estado: incomplete')
     v.write('Games/N3.md', note('status: todo\nrating: 3\ngenre:\n  - rpg\n'))
+    lines = []
+    // Com --yes, mostra a prévia do que falta e confirma a perda dela.
     expect(await cli('continue', '--vault', 'v', '--yes')).toBe(0)
+    expect(output()).toContain('Prévia do que falta:\n  notas consideradas: 1\n  seriam gravadas: 1\n  perderiam valor: 1')
     expect(v.read('Games/N3.md')).toBe(note('status: todo\nrating: 3\n'))
     expect(fs.existsSync(path.join(root, 'data', 'v', 'pending-operation.json'))).toBe(false)
 

@@ -173,11 +173,14 @@ export interface Flow {
   phase: 'analyzing' | 'confirm' | 'starting'
   preview: OpPreview | null
   error: string | null
+  /** Não se sabe se o início valeu (sem resposta nem releitura): sem Confirmar. */
+  noConfirm?: boolean
 }
 
 // `after` só roda quando a confirmação ainda está à mostra; o início que o servidor aceitou entra
 // em `ops` mesmo que a tela tenha desistido de esperar (Cancelar, Esc), senão a operação rodaria
-// sem faixa. Um início sem resposta, ou recusado por estado, relê o estado da operação.
+// sem faixa. Um início recusado por estado relê o estado da operação; um sem resposta o relê antes
+// de reabrir a confirmação, porque o primeiro pode já ter começado ou até terminado.
 export function useOpFlow(ops: BaseOps, after?: () => void) {
   const { t } = useI18n()
   const [flow, setFlowState] = useState<Flow | null>(null)
@@ -204,16 +207,35 @@ export function useOpFlow(ops: BaseOps, after?: () => void) {
   async function confirm() {
     const f = ref.current
     if (!f || f.phase !== 'confirm' || f.preview?.refusal) return
+    const before = ops.status
     setFlow({ ...f, phase: 'starting', error: null })
     const r = await f.spec.start(f.preview?.lost ?? 0)
-    if (r.ok) {
-      ops.started(r.data)
+    const begun = (s: OpStatus) => {
+      ops.started(s)
       if (ref.current?.spec !== f.spec) return
       setFlow(null)
       after?.()
-      return
     }
-    if (r.status === 0 || r.status === 404 || (r.status === 409 && !r.preview)) ops.refresh()
+    if (r.ok) return begun(r.data)
+    if (r.status === 0) {
+      const unknown = () => {
+        if (ref.current?.spec === f.spec) {
+          setFlow({ ...f, phase: 'confirm', error: t('propertyOps.error.unknownStart'), noConfirm: true })
+        }
+      }
+      const s = await fetchOperation(ops.slug)
+      if (!s.ok) return unknown()
+      // Em andamento ou parada, ou um resultado que não é o de antes: o primeiro início valeu.
+      const now = s.data
+      if (now.state === 'running' || now.state === 'incomplete' ||
+        (now.state === 'done' && JSON.stringify(now) !== JSON.stringify(before))) return begun(now)
+      // O mesmo resultado de antes, da mesma operação na mesma base: o `OpStatus` não identifica a
+      // rodada, então pode ser uma nova igual à anterior (dois Duplicar seguidos da mesma chave), e
+      // confirmar de novo a repetiria.
+      if (now.state === 'done' && before?.state === 'done' && now.base === before.base &&
+        JSON.stringify(now.op) === JSON.stringify(before.op)) return unknown()
+    }
+    if (r.status === 404 || (r.status === 409 && !r.preview)) ops.refresh()
     if (ref.current?.spec !== f.spec) return
     // Perda maior que a confirmada: a prévia nova entra no lugar, e confirmar de novo vale por ela.
     setFlow({ ...f, phase: 'confirm', preview: r.preview ?? f.preview, error: failureText(t, r) })
@@ -226,7 +248,7 @@ export function useOpFlow(ops: BaseOps, after?: () => void) {
 export function OpConfirm({ flow, onConfirm, onCancel }: { flow: Flow; onConfirm: () => void; onCancel: () => void }) {
   const { t } = useI18n()
   const p = flow.preview
-  const canConfirm = flow.phase !== 'analyzing' && !p?.refusal && (p !== null || !flow.spec.preview)
+  const canConfirm = flow.phase !== 'analyzing' && !p?.refusal && (p !== null || !flow.spec.preview) && !flow.noConfirm
   return (
     <div className="vault-prop-op-confirm" aria-busy={flow.phase === 'confirm' ? undefined : 'true'}>
       <p className="vault-prop-op-title">{flow.spec.title}</p>
@@ -279,7 +301,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
   const resume = () => void ask({
     title: t('propertyOps.confirm.continue'),
     preview: () => previewResume(ops.slug),
-    start: () => resumeOp(ops.slug, 'continue'),
+    start: lost => resumeOp(ops.slug, 'continue', lost),
   })
   const abandon = () => void ask({
     title: t('propertyOps.confirm.abandon'),

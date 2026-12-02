@@ -34,6 +34,8 @@ import { editProperty } from '@/lib/property-store'
 import { agePending, forgetOpsState, makeRoot, makeVault, note, tree, type TestVault } from './property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
+/** Continuar que aceita qualquer perda (os testes que não tratam da perda). */
+const ALL_LOST = { confirmedLost: 1_000_000 }
 const BOM = String.fromCharCode(0xfeff)
 
 const MY_BASE = [
@@ -126,11 +128,12 @@ describe('as cinco operações', () => {
     const baseBefore = v.read(BASE)
     const s = await run(v, { kind: 'create', key: ' prioridade ', format: 'select' })
     expect(s).toMatchObject({ state: 'done', done: 30, total: 30, failures: [] })
-    expect(v.read('Games/N01.md')).toBe(note('status: todo\nrating: 1\ngenre:\n  - rpg\nprioridade:\n'))
+    // A nota gravada segue a `order` da base depois da operação (`rating`, `genre`, `prioridade`).
+    expect(v.read('Games/N01.md')).toBe(note('rating: 1\ngenre:\n  - rpg\nprioridade:\nstatus: todo\n'))
     expect(v.read('Games/N05.md')).toBe('---\nprioridade:\n---\nSem frontmatter.\n')
     expect(v.read('Games/N06.md')).toBe('---\nprioridade:\n---\nVazio.\n')
     expect(v.read('Games/N07.md')).toBe(
-      `${BOM}---\r\nstatus: todo\r\nrating: 7\r\ngenre:\r\n  - rpg\r\nprioridade:\r\n---\r\nCorpo.\r\n`,
+      `${BOM}---\r\nrating: 7\r\ngenre:\r\n  - rpg\r\nprioridade:\r\nstatus: todo\r\n---\r\nCorpo.\r\n`,
     )
     expect(v.read('Other/O.md')).toBe(note('status: todo\n'))
     expect(v.read(BASE)).toBe(baseBefore)
@@ -147,10 +150,11 @@ describe('as cinco operações', () => {
   it('renomear: chave em outra caixa, .base fora dos filtros, types.json e .vaultwright', async () => {
     const s = await run(v, { kind: 'rename', key: 'rating', to: 'nota' })
     expect(s).toMatchObject({ state: 'done', failures: [] })
-    expect(v.read('Games/N01.md')).toBe(note('status: todo\nnota: 1\ngenre:\n  - rpg\n'))
-    expect(v.read('Games/N03.md')).toBe(note('status: todo\nnota: 3\ngenre:\n  - fps\n'))
+    expect(v.read('Games/N01.md')).toBe(note('nota: 1\ngenre:\n  - rpg\nstatus: todo\n'))
+    expect(v.read('Games/N03.md')).toBe(note('nota: 3\ngenre:\n  - fps\nstatus: todo\n'))
+    // Sem a chave, a nota não se grava, e por isso não se reordena.
     expect(v.read('Games/N04.md')).toBe(note('status: todo\ngenre:\n  - rpg\n'))
-    expect(v.read('Games/N07.md')).toBe(`${BOM}---\r\nstatus: todo\r\nnota: 7\r\ngenre:\r\n  - rpg\r\n---\r\nCorpo.\r\n`)
+    expect(v.read('Games/N07.md')).toBe(`${BOM}---\r\nnota: 7\r\ngenre:\r\n  - rpg\r\nstatus: todo\r\n---\r\nCorpo.\r\n`)
     expect(v.read(BASE)).toBe(MY_BASE.replace('note.rating', 'note.nota'))
     expect(types(v)).toEqual({ nota: 'number' })
     expect(entry(v).order).toEqual(['nota', 'genre'])
@@ -160,7 +164,7 @@ describe('as cinco operações', () => {
   it('trocar o tipo: lista vira seleção, perda confirmada, opções e tipo', async () => {
     const s = await run(v, { kind: 'retype', key: 'genre', format: 'select' }, 1)
     expect(s).toMatchObject({ state: 'done', failures: [] })
-    expect(v.read('Games/N01.md')).toBe(note('status: todo\nrating: 1\ngenre: "rpg"\n'))
+    expect(v.read('Games/N01.md')).toBe(note('rating: 1\ngenre: "rpg"\nstatus: todo\n'))
     expect(fm(v, 'Games/N11.md').genre).toBe('rpg')
     expect(v.read('Games/N05.md')).toBe('Sem frontmatter.\n')
     expect(types(v)).toEqual({ rating: 'number', genre: 'text' })
@@ -172,7 +176,7 @@ describe('as cinco operações', () => {
   it('duplicar: cópia logo depois da original, configuração copiada', async () => {
     const s = await run(v, { kind: 'duplicate', key: 'genre' })
     expect(s).toMatchObject({ state: 'done', failures: [] })
-    expect(v.read('Games/N01.md')).toBe(note('status: todo\nrating: 1\ngenre:\n  - rpg\ngenre (cópia):\n  - rpg\n'))
+    expect(v.read('Games/N01.md')).toBe(note('rating: 1\ngenre:\n  - rpg\ngenre (cópia):\n  - rpg\nstatus: todo\n'))
     expect(fm(v, 'Games/N11.md')['genre (cópia)']).toEqual(['rpg', 'fps'])
     expect(v.read('Games/N05.md')).toBe('Sem frontmatter.\n')
     expect(entry(v).properties['genre (cópia)']).toEqual(entry(v).properties.genre)
@@ -180,14 +184,14 @@ describe('as cinco operações', () => {
     // A segunda cópia ganha outro nome.
     runRebuild.mockClear()
     await run(v, { kind: 'duplicate', key: 'genre' })
-    expect(Object.keys(fm(v, 'Games/N01.md'))).toEqual(['status', 'rating', 'genre', 'genre (cópia 2)', 'genre (cópia)'])
+    expect(Object.keys(fm(v, 'Games/N01.md'))).toEqual(['rating', 'genre', 'genre (cópia 2)', 'genre (cópia)', 'status'])
   })
 
   it('excluir: notas, coluna do .base, types.json e .vaultwright', async () => {
     const s = await run(v, { kind: 'delete', key: 'rating' }, 27)
     expect(s).toMatchObject({ state: 'done', failures: [] })
-    expect(v.read('Games/N01.md')).toBe(note('status: todo\ngenre:\n  - rpg\n'))
-    expect(v.read('Games/N03.md')).toBe(note('status: todo\ngenre:\n  - fps\n'))
+    expect(v.read('Games/N01.md')).toBe(note('genre:\n  - rpg\nstatus: todo\n'))
+    expect(v.read('Games/N03.md')).toBe(note('genre:\n  - fps\nstatus: todo\n'))
     expect(v.read(BASE)).not.toContain('note.rating')
     expect(v.read(BASE)).toContain('        - rating')
     expect(types(v)).toEqual({})
@@ -205,7 +209,7 @@ describe('as cinco operações', () => {
   it('duplicar com a chave em outra caixa: a cópia usa a grafia do disco e pula nome usado fora do grupo', async () => {
     v.write('Other/O.md', note('status: todo\ngenre (cópia): x\n'))
     await run(v, { kind: 'duplicate', key: 'GENRE' })
-    expect(Object.keys(fm(v, 'Games/N01.md'))).toEqual(['status', 'rating', 'genre', 'genre (cópia 2)'])
+    expect(Object.keys(fm(v, 'Games/N01.md'))).toEqual(['rating', 'genre', 'genre (cópia 2)', 'status'])
     expect(v.read('Other/O.md')).toBe(note('status: todo\ngenre (cópia): x\n'))
   })
 
@@ -229,7 +233,7 @@ describe('falhas e recusas na execução', () => {
     expect(s.failures[1].reason).toMatch(/mais de uma grafia/)
     expect(v.read('Games/N08.md')).toBe(anchored)
     expect(v.read('Games/N09.md')).toBe(twice)
-    expect(v.read('Games/N10.md')).toBe(note('status: todo\nrating: 10\n'))
+    expect(v.read('Games/N10.md')).toBe(note('rating: 10\nstatus: todo\n'))
     // A configuração foi gravada mesmo assim; a pendência guarda as que faltam.
     expect(entry(v).properties.genre).toBeUndefined()
     const p = JSON.parse(fs.readFileSync(pendingPath(), 'utf8'))
@@ -272,7 +276,7 @@ describe('falhas e recusas na execução', () => {
     await expect(
       startOperation(off.vault, BASE, { kind: 'create', key: 'x', format: 'text' }, { confirmedLost: 0, username: 'ana' }),
     ).rejects.toMatchObject({ code: 'disabled' })
-    await expect(continueOperation(off.vault)).rejects.toMatchObject({ code: 'disabled' })
+    await expect(continueOperation(off.vault, ALL_LOST)).rejects.toMatchObject({ code: 'disabled' })
     await expect(abandonOperation(off.vault)).rejects.toMatchObject({ code: 'disabled' })
     expect(tree(off.dir)).toEqual(before)
   })
@@ -292,8 +296,8 @@ describe('concorrência e retomada', () => {
     }
     const s = await run(v, { kind: 'rename', key: 'rating', to: 'nota' })
     expect(s).toMatchObject({ state: 'done', failures: [] })
-    expect(v.read('Games/N12.md')).toBe(note('status: done\nnota: 12\ngenre:\n  - rpg\n'))
-    expect(v.read('Games/N13.md')).toBe(note('status: done\nnota: 13\ngenre:\n  - rpg\n'))
+    expect(v.read('Games/N12.md')).toBe(note('nota: 12\ngenre:\n  - rpg\nstatus: done\n'))
+    expect(v.read('Games/N13.md')).toBe(note('nota: 13\ngenre:\n  - rpg\nstatus: done\n'))
   })
 
   it('nota que nunca para de mudar vira falha', async () => {
@@ -321,7 +325,7 @@ describe('concorrência e retomada', () => {
     // Outro processo: estado novo. Com o carimbo recente, a operação ainda conta como viva.
     forgetOpsState()
     expect(getOperation('v').state).toBe('running')
-    await expect(continueOperation(v.vault)).rejects.toMatchObject({ code: 'running' })
+    await expect(continueOperation(v.vault, ALL_LOST)).rejects.toMatchObject({ code: 'running' })
     agePending(root, 'v')
     expect(getOperation('v')).toMatchObject({ state: 'incomplete', done: 9, total: 30 })
 
@@ -330,7 +334,7 @@ describe('concorrência e retomada', () => {
       touched.push(p)
     }
     runRebuild.mockClear()
-    await continueOperation(v.vault)
+    await continueOperation(v.vault, ALL_LOST)
     expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
     // A N10 já tinha o nome novo: não foi gravada de novo.
     expect(touched).not.toContain('Games/N10')
@@ -376,9 +380,31 @@ describe('concorrência e retomada', () => {
     expect(JSON.parse(fs.readFileSync(pendingPath(), 'utf8')).remaining).toContain('Games/N08')
 
     v.write('Games/N08.md', note('status: todo\nrating: 8\ngenre:\n  - rpg\n'))
-    await continueOperation(v.vault)
+    await continueOperation(v.vault, ALL_LOST)
     expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
-    expect(v.read('Games/N08.md')).toBe(note('status: todo\nrating: 8\n'))
+    expect(v.read('Games/N08.md')).toBe(note('rating: 8\nstatus: todo\n'))
+  })
+
+  it('Continuar com perda maior que a confirmada recusa com a prévia nova, sem gravar nem mexer na pendência', async () => {
+    v.write('Games/N08.md', note('status: todo\nrating: 8\ngenre: &g\n  - rpg\n'))
+    const s = await run(v, { kind: 'delete', key: 'genre' })
+    expect(s.state).toBe('incomplete')
+    // A N08 se conserta e passa a perder valor ao Continuar.
+    v.write('Games/N08.md', note('status: todo\nrating: 8\ngenre:\n  - rpg\n'))
+    const pending = fs.readFileSync(pendingPath())
+    const before = tree(v.dir)
+    expect((await previewContinue(v.vault))?.lost).toBe(1)
+
+    const e = await continueOperation(v.vault, { confirmedLost: 0 }).catch((x: unknown) => x)
+    expect(e).toBeInstanceOf(OperationLostChanged)
+    expect((e as OperationLostChanged).preview).toMatchObject({ total: 1, changed: 1, lost: 1 })
+    expect(fs.readFileSync(pendingPath())).toEqual(pending)
+    expect(tree(v.dir)).toEqual(before)
+    expect(getOperation('v').state).toBe('incomplete')
+
+    await continueOperation(v.vault, { confirmedLost: 1 })
+    expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
+    expect(v.read('Games/N08.md')).toBe(note('rating: 8\nstatus: todo\n'))
   })
 
   it('trocar o tipo retomado depois do types.json gravado parte do tipo do início', async () => {
@@ -390,9 +416,9 @@ describe('concorrência e retomada', () => {
     expect(fm(v, 'Games/N01.md').rating).toBe(true)
 
     v.write('Games/N08.md', note('status: todo\nrating: 1\ngenre:\n  - rpg\n'))
-    await continueOperation(v.vault)
+    await continueOperation(v.vault, ALL_LOST)
     expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
-    expect(v.read('Games/N08.md')).toBe(note('status: todo\nrating: true\ngenre:\n  - rpg\n'))
+    expect(v.read('Games/N08.md')).toBe(note('rating: true\ngenre:\n  - rpg\nstatus: todo\n'))
   })
 
   it('outro processo que assume a pendência para a rodada antiga sem gravar por cima', async () => {
@@ -431,7 +457,7 @@ describe('concorrência e retomada', () => {
 
     const r = await editProperty(v.vault, { path: 'Games/N20', key: 'status', value: 'done', expected: 'todo', confirm: false })
     expect(r.wrote).toBe(true)
-    expect(v.read('Games/N20.md')).toBe(note('status: "done"\nrating: 20\n'))
+    expect(v.read('Games/N20.md')).toBe(note('rating: 20\nstatus: "done"\n'))
     expect(getOperation('v').state).toBe('incomplete')
   })
 })
@@ -538,7 +564,7 @@ describe('rodada de correção: estado, pendência e configuração', () => {
     const config = vaultwrightText()
     forgetOpsState()
     agePending(root, 'v')
-    await continueOperation(v.vault)
+    await continueOperation(v.vault, ALL_LOST)
     expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
     expect(vaultwrightText()).toBe(config)
     expect(fm(v, 'Games/N14.md').nota).toBe(14)
@@ -661,7 +687,7 @@ describe('segunda rodada de correção', () => {
       expect(p.writing).toEqual([{ path: 'Games/B', value: '2024-01-05' }])
       t.write('Games/B.md', note("due: '2024-01-05'\n"))
       expect((await previewContinue(t.vault))!.changed).toBe(1)
-      await continueOperation(t.vault)
+      await continueOperation(t.vault, ALL_LOST)
       expect(await operationDone('queda')).toMatchObject({ state: 'done', failures: [] })
       expect(t.read('Games/B.md')).toBe(note("due: '2024-01-05'\n"))
       expect(t.read('Games/C.md')).toBe(note('due: "2024-01-05"\n'))
@@ -776,7 +802,7 @@ describe('segunda rodada de correção', () => {
       // Citação num escalar em bloco: o remendo recusa.
       v.write(BASE, MY_BASE.replace('views:\n', 'views:\n  - type: cards\n    name: Cards\n    image: |-\n      rating\n'))
       expect((await run(v, rename)).state).toBe('incomplete')
-      await continueOperation(v.vault)
+      await continueOperation(v.vault, ALL_LOST)
       expect((await operationDone('v')).state).toBe('incomplete')
       const s = await abandonOperation(v.vault)
       expect(s).toMatchObject({ state: 'done', failures: [{ path: BASE }] })
@@ -1025,7 +1051,7 @@ describe('segunda rodada de correção', () => {
       v.write('Games/N08.md', note('status: todo\nrating: 8\n'))
       const config = vaultwrightText()
       const base = v.read(BASE)
-      await continueOperation(v.vault)
+      await continueOperation(v.vault, ALL_LOST)
       expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
       expect(types(v)).toEqual(expected)
       expect(vaultwrightText()).toBe(config)
@@ -1040,7 +1066,7 @@ describe('segunda rodada de correção', () => {
       // Alguém redeclarou o nome novo: Continuar não o desfaz.
       const changed = { ...expected, ...('nota' in expected ? { nota: 'text' } : {}), rating: 'number' }
       v.write('.obsidian/types.json', JSON.stringify({ types: changed }))
-      await continueOperation(v.vault)
+      await continueOperation(v.vault, ALL_LOST)
       expect((await operationDone('v')).state).toBe('done')
       expect(types(v)).toEqual(changed)
     })
@@ -1120,7 +1146,7 @@ describe('segunda rodada de correção', () => {
       expect(fs.existsSync(pendingPath())).toBe(false)
       leave()
       forgetOpsState()
-      await expect(continueOperation(v.vault)).rejects.toMatchObject({ status: 409 })
+      await expect(continueOperation(v.vault, ALL_LOST)).rejects.toMatchObject({ status: 409 })
       expect(fs.existsSync(pendingPath())).toBe(false)
       expect(tree(v.dir)).toEqual(before)
       expect(runRebuild).not.toHaveBeenCalled()
@@ -1145,7 +1171,7 @@ describe('quem pede Continuar ou Abandonar', () => {
   it('a linha de log leva quem pediu, escapado; sem nome, a de quem começou', async () => {
     await stop()
     vi.mocked(console.log).mockClear()
-    await continueOperation(v.vault, { username: 'bia\n[properties] falso' })
+    await continueOperation(v.vault, { ...ALL_LOST, username: 'bia\n[properties] falso' })
     await operationDone('v')
     expect(lines()).toEqual([expect.stringMatching(/^\[properties\] continue "bia\\n\[properties\] falso" "v" /)])
 
@@ -1169,5 +1195,121 @@ describe('quem pede Continuar ou Abandonar', () => {
     vi.mocked(console.log).mockClear()
     await abandonOperation(v.vault, { username: 'carla' })
     expect(lines()).toEqual([expect.stringMatching(/^\[properties\] abandon "carla" "v" /)])
+  })
+})
+
+describe('ordem da base nas notas que a operação grava', () => {
+  it('renomear: só a nota gravada fica na order da base (as escondidas no lugar); uma recusa da reordenação não impede a gravação', async () => {
+    v.write('Games/N08.md', note('status: todo\n# comentário\nrating: 8\ngenre:\n  - rpg\n'))
+    v.write('Games/N09.md', note('genre:\n  - rpg\nrating: 9\n'))
+    v.write('Games/N10.md', note('status: todo\ncover: c.png\ngenre:\n  - rpg\nrating: 10\n'))
+    const s = await run(v, { kind: 'rename', key: 'status', to: 'estado' })
+    expect(s).toMatchObject({ state: 'done', failures: [] })
+    expect(v.read('Games/N01.md')).toBe(note('rating: 1\ngenre:\n  - rpg\nestado: todo\n'))
+    expect(v.read('Games/N07.md')).toBe(`${BOM}---\r\nrating: 7\r\ngenre:\r\n  - rpg\r\nestado: todo\r\n---\r\nCorpo.\r\n`)
+    expect(v.read('Games/N10.md')).toBe(note('rating: 10\ncover: c.png\ngenre:\n  - rpg\nestado: todo\n'))
+    // Comentário de coluna 0: grava o nome novo e não reordena.
+    expect(v.read('Games/N08.md')).toBe(note('estado: todo\n# comentário\nrating: 8\ngenre:\n  - rpg\n'))
+    // Sem a chave, a nota não é gravada, e fica fora da ordem como estava.
+    expect(v.read('Games/N09.md')).toBe(note('genre:\n  - rpg\nrating: 9\n'))
+    expect(v.read('Other/O.md')).toBe(note('status: todo\n'))
+  })
+
+  it('criar: a chave nova entra no fim da order, e a nota segue a order de depois da operação', async () => {
+    const s = await run(v, { kind: 'create', key: 'prioridade', format: 'text' })
+    expect(s).toMatchObject({ state: 'done', failures: [] })
+    expect(entry(v).order).toEqual(['rating', 'genre', 'prioridade'])
+    expect(v.read('Games/N01.md')).toBe(note('rating: 1\ngenre:\n  - rpg\nprioridade:\nstatus: todo\n'))
+  })
+
+  it('renomear a chave que está na order: o nome novo toma o lugar dela', async () => {
+    v.write('Games/N02.md', note('genre:\n  - rpg\nstatus: todo\nrating: 2\n'))
+    await run(v, { kind: 'rename', key: 'rating', to: 'nota' })
+    expect(entry(v).order).toEqual(['nota', 'genre'])
+    expect(v.read('Games/N02.md')).toBe(note('nota: 2\ngenre:\n  - rpg\nstatus: todo\n'))
+  })
+
+  it('pendência de antes da ordem no plano (sem order): Continuar grava sem reordenar', async () => {
+    opHooks.afterNote = p => {
+      if (p === 'Games/N10') throw new Error('queda simulada')
+    }
+    await startOperation(v.vault, BASE, { kind: 'rename', key: 'status', to: 'estado' }, { confirmedLost: 0, username: 'ana' })
+    await expect(operationDone('v')).rejects.toThrow()
+    opHooks.afterNote = () => {}
+    forgetOpsState()
+    agePending(root, 'v')
+    const p = JSON.parse(fs.readFileSync(pendingPath(), 'utf8'))
+    expect(p.plan.order).toEqual(['rating', 'genre'])
+    delete p.plan.order
+    fs.writeFileSync(pendingPath(), JSON.stringify(p, null, 2))
+    await continueOperation(v.vault, ALL_LOST)
+    await operationDone('v')
+    expect(v.read('Games/N01.md')).toBe(note('rating: 1\ngenre:\n  - rpg\nestado: todo\n'))
+    expect(v.read('Games/N30.md')).toBe(note('estado: todo\nrating: 30\ngenre:\n  - fps\n'))
+  })
+
+  it('base sem order: renomear não reordena; criar grava a chave no fim do frontmatter (spec), sem reordenar', async () => {
+    const noOrder = { ...CONFIG, bases: { [BASE]: { properties: CONFIG.bases[BASE].properties } } }
+    v.write('.vaultwright/properties.json', `${JSON.stringify(noOrder, null, 2)}\n`)
+    await run(v, { kind: 'rename', key: 'status', to: 'estado' })
+    expect(v.read('Games/N01.md')).toBe(note('estado: todo\nrating: 1\ngenre:\n  - rpg\n'))
+    expect(entry(v).order).toBeUndefined()
+    runRebuild.mockClear()
+    await run(v, { kind: 'create', key: 'prioridade', format: 'text' })
+    expect(entry(v).order).toBeUndefined()
+    expect(v.read('Games/N01.md')).toBe(note('estado: todo\nrating: 1\ngenre:\n  - rpg\nprioridade:\n'))
+  })
+
+  it.each([
+    ['sem order', undefined],
+    ['com order: []', []],
+  ] as const)('base %s: criar e duplicar não põem item na order; a chave fica onde a nota a põe, e a edição de valor seguinte não a move', async (_, order) => {
+    const props = CONFIG.bases[BASE].properties
+    const cfg = { ...CONFIG, bases: { [BASE]: order === undefined ? { properties: props } : { order, properties: props } } }
+    v.write('.vaultwright/properties.json', `${JSON.stringify(cfg, null, 2)}\n`)
+    // O plano (o mesmo da prévia) não leva `order`: o passo do `.vaultwright` a deixa como estava.
+    const plans: unknown[] = []
+    opHooks.afterNote = p => {
+      if (p === 'Games/N01') plans.push(JSON.parse(fs.readFileSync(pendingPath(), 'utf8')).plan.order)
+    }
+    await run(v, { kind: 'create', key: 'prioridade', format: 'text' })
+    expect(entry(v).order).toEqual(order)
+    expect(v.read('Games/N01.md')).toBe(note('status: todo\nrating: 1\ngenre:\n  - rpg\nprioridade:\n'))
+
+    await run(v, { kind: 'duplicate', key: 'status' })
+    expect(plans).toEqual([undefined, undefined])
+    expect(entry(v).order).toEqual(order)
+    expect(v.read('Games/N01.md')).toBe(note('status: todo\nstatus (cópia): todo\nrating: 1\ngenre:\n  - rpg\nprioridade:\n'))
+
+    // Com a flag ligada, a edição de valor seguinte não leva as chaves novas para o topo.
+    await buildVault(v.vault)
+    const r = await editProperty(v.vault, { path: 'Games/N01', key: 'prioridade', value: 'alta', expected: null, confirm: false })
+    expect(r.wrote).toBe(true)
+    expect(v.read('Games/N01.md')).toBe(note('status: todo\nstatus (cópia): todo\nrating: 1\ngenre:\n  - rpg\nprioridade: "alta"\n'))
+  })
+
+  it('base com order que não é lista: criar não reordena as notas (a order lida é vazia)', async () => {
+    const bad = { ...CONFIG, bases: { [BASE]: { order: 'rating', properties: CONFIG.bases[BASE].properties } } }
+    v.write('.vaultwright/properties.json', `${JSON.stringify(bad, null, 2)}\n`)
+    v.write('Games/N01.md', note('status: todo\nrating: 1\ngenre:\n  - rpg\n'))
+    const s = await run(v, { kind: 'create', key: 'prioridade', format: 'text' })
+    expect(s.state).toBe('done')
+    expect(v.read('Games/N01.md')).toBe(note('status: todo\nrating: 1\ngenre:\n  - rpg\nprioridade:\n'))
+  })
+
+  it('pendência com order que não é lista de textos: o plano não se lê', async () => {
+    opHooks.afterNote = p => {
+      if (p === 'Games/N10') throw new Error('queda simulada')
+    }
+    await startOperation(v.vault, BASE, { kind: 'rename', key: 'status', to: 'estado' }, { confirmedLost: 0, username: 'ana' })
+    await expect(operationDone('v')).rejects.toThrow()
+    opHooks.afterNote = () => {}
+    forgetOpsState()
+    agePending(root, 'v')
+    const p = JSON.parse(fs.readFileSync(pendingPath(), 'utf8'))
+    p.plan.order = ['rating', 7]
+    fs.writeFileSync(pendingPath(), JSON.stringify(p, null, 2))
+    const s = await abandonOperation(v.vault)
+    expect(s.failures[0]).toEqual({ path: BASE, reason: expect.stringMatching(/plano da operação não pôde ser lido/) })
   })
 })
