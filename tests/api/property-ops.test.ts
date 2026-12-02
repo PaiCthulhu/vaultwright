@@ -1,0 +1,343 @@
+// As rotas das operações de estrutura (`app/api/vault/[slug]/property-ops/**`): sessão, corpo,
+// flag `manageProperties`, mapa das recusas do motor para status HTTP e a linha de log.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import fs from 'fs'
+import path from 'path'
+import { NextRequest } from 'next/server'
+import type { RebuildResult } from '@/lib/rebuild'
+import { forgetOpsState, makeRoot, makeVault, note, tree, type TestVault } from '../lib/property-ops-fixture'
+
+let mockToken: string | undefined
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: (name: string) => (mockToken !== undefined ? { name, value: mockToken } : undefined),
+  }),
+}))
+vi.mock('@/lib/auth', () => ({
+  COOKIE_NAME: 'vault_session',
+  verifyToken: async (t: string) => {
+    if (t === 'admin') return { userId: 1, username: 'root', isAdmin: true }
+    if (t === 'ana') return { userId: 2, username: 'ana', isAdmin: false }
+    if (t === 'bia') return { userId: 3, username: 'bia', isAdmin: false }
+    if (t === 'sem-acesso') return { userId: 4, username: 'caio', isAdmin: false }
+    if (t === 'eve') return { userId: 5, username: 'eve', isAdmin: false }
+    if (t === 'apagado') return { userId: 99, username: 'ana', isAdmin: true }
+    return null
+  },
+}))
+const HOSTILE = 'eve"\n[properties] falso'
+const USERS: Record<number, { id: number; username: string; is_admin: number }> = {
+  1: { id: 1, username: 'root', is_admin: 1 },
+  2: { id: 2, username: 'ana', is_admin: 0 },
+  3: { id: 3, username: 'bia', is_admin: 0 },
+  4: { id: 4, username: 'caio', is_admin: 0 },
+  5: { id: 5, username: HOSTILE, is_admin: 0 },
+}
+vi.mock('@/lib/db', () => ({
+  dbGetUserById: (id: number) => USERS[id],
+  dbUserHasVaultAccess: (userId: number, slug: string) => slug === 'v' && [2, 3, 5].includes(userId),
+  dbGetUserVaultLevel: (userId: number, slug: string) =>
+    slug !== 'v' ? null : userId === 2 || userId === 5 ? 'editor' : userId === 3 ? 'reader' : null,
+}))
+let v: TestVault
+vi.mock('@/lib/vault-config', () => ({
+  getVaultBySlug: (slug: string) => (slug === 'v' ? v.vault : undefined),
+}))
+const runRebuild = vi.fn<(...a: unknown[]) => Promise<RebuildResult>>(() => Promise.resolve({ ok: true, output: '' }))
+vi.mock('@/lib/rebuild', async importActual => ({
+  ...(await importActual<typeof import('@/lib/rebuild')>()),
+  runRebuild: (...a: unknown[]) => runRebuild(...a),
+}))
+
+import { GET as getState, POST as start } from '@/app/api/vault/[slug]/property-ops/route'
+import { POST as preview } from '@/app/api/vault/[slug]/property-ops/preview/route'
+import { POST as resume } from '@/app/api/vault/[slug]/property-ops/resume/route'
+import { opHooks, operationDone } from '@/lib/property-ops'
+
+const BASE = 'Notes/My Base.base'
+const MY_BASE = 'filters:\n  and:\n    - file.inFolder("Games")\n'
+
+let root: string
+
+beforeEach(() => {
+  forgetOpsState()
+  runRebuild.mockClear()
+  root = makeRoot()
+  vi.spyOn(process, 'cwd').mockReturnValue(root)
+  vi.spyOn(console, 'log').mockImplementation(() => {})
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  v = makeVault(root, 'v')
+  v.write(BASE, MY_BASE)
+  v.write('.obsidian/types.json', '{"types":{"rating":"number"}}')
+  for (let i = 1; i <= 4; i++) v.write(`Games/N${i}.md`, note(`status: todo\nrating: ${i}\n`))
+  mockToken = 'ana'
+})
+
+afterEach(async () => {
+  opHooks.beforeNote = () => {}
+  await operationDone('v').catch(() => {})
+  vi.restoreAllMocks()
+  forgetOpsState()
+  fs.rmSync(root, { recursive: true, force: true })
+})
+
+type Handler = (req: NextRequest, ctx: { params: Promise<{ slug: string }> }) => Promise<Response>
+
+async function call(
+  handler: Handler, method: 'GET' | 'POST', body?: unknown,
+  opts: { slug?: string; headers?: Record<string, string>; raw?: string } = {},
+) {
+  const slug = opts.slug ?? 'v'
+  const req = new NextRequest(`http://localhost/api/vault/${slug}/property-ops`, {
+    method,
+    ...(method === 'GET' ? {} : {
+      headers: opts.headers ?? { 'content-type': 'application/json' },
+      body: opts.raw ?? JSON.stringify(body),
+    }),
+  })
+  const res = await handler(req, { params: Promise.resolve({ slug }) })
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return { status: res.status, json: (await res.json()) as any, headers: res.headers }
+}
+
+const logs = () =>
+  vi.mocked(console.log).mock.calls.map(c => c[0]).filter(m => typeof m === 'string' && m.startsWith('[properties]'))
+const vaultFiles = () => tree(v.dir)
+const CREATE = { kind: 'create', key: 'mood', format: 'text' }
+
+describe('quem pode', () => {
+  it.each([
+    ['sem sessão', undefined, 'v', 401],
+    ['token inválido', 'lixo', 'v', 401],
+    ['usuário apagado com token ainda válido', 'apagado', 'v', 401],
+    ['sem acesso ao vault', 'sem-acesso', 'v', 403],
+    ['vault que não existe (admin)', 'admin', 'x', 404],
+    ['leitora', 'bia', 'v', 403],
+  ])('%s: recusa em toda rota, sem gravar nada', async (_, token, slug, status) => {
+    mockToken = token
+    const before = vaultFiles()
+    expect((await call(getState, 'GET', undefined, { slug })).status).toBe(status)
+    expect((await call(preview, 'POST', { base: BASE, op: CREATE }, { slug })).status).toBe(status)
+    expect((await call(start, 'POST', { base: BASE, op: CREATE, confirmedLost: 0 }, { slug })).status).toBe(status)
+    expect((await call(resume, 'POST', { action: 'abandon' }, { slug })).status).toBe(status)
+    expect(vaultFiles()).toEqual(before)
+    expect(logs()).toEqual([])
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('a sessão vem antes do corpo: sem sessão e corpo ruim é 401', async () => {
+    mockToken = undefined
+    expect((await call(start, 'POST', undefined, { raw: '{' })).status).toBe(401)
+  })
+
+  it('manageProperties desligado: 403 em toda rota, leitura do estado inclusive', async () => {
+    v.vault.manageProperties = undefined
+    const before = vaultFiles()
+    for (const r of [
+      await call(getState, 'GET'),
+      await call(preview, 'POST', { base: BASE, op: CREATE }),
+      await call(start, 'POST', { base: BASE, op: CREATE, confirmedLost: 0 }),
+      await call(resume, 'POST', { action: 'continue' }),
+    ]) {
+      expect(r.status).toBe(403)
+      expect(r.json.error).toBe('A gestão de propriedades está desligada neste vault')
+    }
+    expect(vaultFiles()).toEqual(before)
+  })
+
+  it('a flag vem antes do corpo: corpo ruim com a flag desligada é 403', async () => {
+    v.vault.manageProperties = false
+    expect((await call(start, 'POST', undefined, { raw: '{' })).status).toBe(403)
+  })
+})
+
+describe('corpo', () => {
+  it('415, 413 e 400 como a API de propriedade', async () => {
+    expect((await call(start, 'POST', undefined, { headers: { 'content-type': 'text/plain' }, raw: '{}' })).status).toBe(415)
+    expect((await call(start, 'POST', undefined, { raw: JSON.stringify({ x: 'a'.repeat(200_000) }) })).status).toBe(413)
+    expect((await call(start, 'POST', undefined, { raw: '{' })).status).toBe(400)
+    expect((await call(start, 'POST', undefined, { raw: '[]' })).status).toBe(400)
+  })
+
+  it.each([
+    ['sem base', { op: CREATE, confirmedLost: 0 }],
+    ['base vazia', { base: '', op: CREATE, confirmedLost: 0 }],
+    ['base não texto', { base: 3, op: CREATE, confirmedLost: 0 }],
+    ['sem op', { base: BASE, confirmedLost: 0 }],
+    ['op não objeto', { base: BASE, op: 'create', confirmedLost: 0 }],
+    ['kind desconhecido', { base: BASE, op: { kind: 'explode', key: 'x' }, confirmedLost: 0 }],
+    ['kind de opção (ainda não existe)', { base: BASE, op: { kind: 'rename-option', key: 'x', option: 'a', to: 'b' }, confirmedLost: 0 }],
+    ['campo a mais', { base: BASE, op: { ...CREATE, extra: 1 }, confirmedLost: 0 }],
+    ['to num delete', { base: BASE, op: { kind: 'delete', key: 'status', to: 'x' }, confirmedLost: 0 }],
+    ['key não texto', { base: BASE, op: { kind: 'delete', key: 5 }, confirmedLost: 0 }],
+    ['key vazia', { base: BASE, op: { kind: 'delete', key: '' }, confirmedLost: 0 }],
+    ['key longa demais', { base: BASE, op: { kind: 'delete', key: 'k'.repeat(1001) }, confirmedLost: 0 }],
+    ['to não texto', { base: BASE, op: { kind: 'rename', key: 'status', to: null }, confirmedLost: 0 }],
+    ['formato desconhecido', { base: BASE, op: { kind: 'create', key: 'mood', format: 'relation' }, confirmedLost: 0 }],
+    ['create sem formato', { base: BASE, op: { kind: 'create', key: 'mood' }, confirmedLost: 0 }],
+    ['sem confirmedLost', { base: BASE, op: CREATE }],
+    ['confirmedLost negativo', { base: BASE, op: CREATE, confirmedLost: -1 }],
+    ['confirmedLost fracionário', { base: BASE, op: CREATE, confirmedLost: 1.5 }],
+    ['confirmedLost texto', { base: BASE, op: CREATE, confirmedLost: '0' }],
+    ['campo a mais no corpo', { base: BASE, op: CREATE, confirmedLost: 0, force: true }],
+  ])('início com %s: 400 sem gravar', async (_, body) => {
+    const before = vaultFiles()
+    const r = await call(start, 'POST', body)
+    expect(r.status).toBe(400)
+    expect(typeof r.json.error).toBe('string')
+    expect(vaultFiles()).toEqual(before)
+    expect(fs.existsSync(path.join(root, 'data', 'v', 'pending-operation.json'))).toBe(false)
+  })
+
+  it('prévia com op inválida ou campo a mais: 400', async () => {
+    expect((await call(preview, 'POST', { base: BASE, op: { kind: 'explode' } })).status).toBe(400)
+    expect((await call(preview, 'POST', { base: BASE, op: CREATE, confirmedLost: 0 })).status).toBe(400)
+    expect((await call(preview, 'POST', { resume: true, base: BASE })).status).toBe(400)
+    expect((await call(preview, 'POST', { resume: 'sim' })).status).toBe(400)
+  })
+
+  it('retomada só com action continue ou abandon', async () => {
+    expect((await call(resume, 'POST', {})).status).toBe(400)
+    expect((await call(resume, 'POST', { action: 'cancel' })).status).toBe(400)
+    expect((await call(resume, 'POST', { action: 'continue', extra: 1 })).status).toBe(400)
+  })
+})
+
+describe('prévia e início', () => {
+  it('estado sem operação: idle, sem cache', async () => {
+    const r = await call(getState, 'GET')
+    expect(r.status).toBe(200)
+    expect(r.json).toEqual({ state: 'idle', done: 0, total: 0, failures: [] })
+    expect(r.headers.get('cache-control')).toBe('no-store')
+  })
+
+  it('prévia: 200 com as contagens, sem gravar nem logar', async () => {
+    const before = vaultFiles()
+    const r = await call(preview, 'POST', { base: BASE, op: { kind: 'delete', key: 'rating' } })
+    expect(r.status).toBe(200)
+    expect(r.headers.get('cache-control')).toBe('no-store')
+    expect(r.json).toMatchObject({ total: 4, changed: 4, lost: 4, outside: 0 })
+    expect(r.json.refusal).toBeUndefined()
+    expect(vaultFiles()).toEqual(before)
+    expect(logs()).toEqual([])
+  })
+
+  it('prévia de operação recusada: 200 com a recusa dentro', async () => {
+    const r = await call(preview, 'POST', { base: BASE, op: { kind: 'create', key: 'rating', format: 'text' } })
+    expect(r.status).toBe(200)
+    expect(r.json.refusal).toMatchObject({ code: 'exists' })
+  })
+
+  it('base que não existe: 404', async () => {
+    expect((await call(preview, 'POST', { base: 'Notes/Nope.base', op: CREATE })).status).toBe(404)
+    expect((await call(start, 'POST', { base: 'Notes/Nope.base', op: CREATE, confirmedLost: 0 })).status).toBe(404)
+  })
+
+  it('recusa do motor no início: 422 com code e detail, sem gravar', async () => {
+    const before = vaultFiles()
+    const r = await call(start, 'POST', { base: BASE, op: { kind: 'create', key: 'rating', format: 'text' }, confirmedLost: 0 })
+    expect(r.status).toBe(422)
+    expect(r.json.code).toBe('exists')
+    expect(typeof r.json.error).toBe('string')
+    expect(vaultFiles()).toEqual(before)
+    expect(logs()).toEqual([])
+  })
+
+  it('perda maior que a confirmada: 409 com a prévia nova', async () => {
+    const r = await call(start, 'POST', { base: BASE, op: { kind: 'delete', key: 'rating' }, confirmedLost: 1 })
+    expect(r.status).toBe(409)
+    expect(r.json.code).toBe('lost')
+    expect(r.json.preview).toMatchObject({ lost: 4 })
+  })
+
+  it('início: 202 com o estado; acaba gravando e logando uma linha com o nome escapado', async () => {
+    mockToken = 'eve'
+    const r = await call(start, 'POST', { base: BASE, op: CREATE, confirmedLost: 0 })
+    expect(r.status).toBe(202)
+    expect(r.headers.get('cache-control')).toBe('no-store')
+    expect(r.json).toMatchObject({ state: 'running', base: BASE, op: CREATE, total: 4 })
+    const end = await operationDone('v')
+    expect(end.state).toBe('done')
+    expect(v.read('Games/N1.md')).toContain('mood:')
+    const lines = logs()
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toBe(`[properties] op "eve\\"\\n[properties] falso" "v" "${BASE}" create "mood" "text" 4/4 falhas 0`)
+    expect(runRebuild).toHaveBeenCalledTimes(1)
+    const after = await call(getState, 'GET')
+    expect(after.json).toMatchObject({ state: 'done', done: 4, total: 4 })
+  })
+
+  it('segundo início com a primeira rodando: 409, e a primeira segue', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(res => { release = res })
+    opHooks.beforeNote = () => gate
+    const first = await call(start, 'POST', { base: BASE, op: CREATE, confirmedLost: 0 })
+    expect(first.status).toBe(202)
+    const second = await call(start, 'POST', { base: BASE, op: { kind: 'delete', key: 'status' }, confirmedLost: 4 })
+    expect(second.status).toBe(409)
+    expect(second.json.code).toBe('running')
+    const during = await call(getState, 'GET')
+    expect(during.json.state).toBe('running')
+    release()
+    expect((await operationDone('v')).state).toBe('done')
+    expect(v.read('Games/N1.md')).toContain('status: todo')
+  })
+})
+
+describe('retomada', () => {
+  it('sem operação pendente: Continuar, Abandonar e a prévia do que falta são 404', async () => {
+    expect((await call(resume, 'POST', { action: 'continue' })).status).toBe(404)
+    expect((await call(resume, 'POST', { action: 'abandon' })).status).toBe(404)
+    expect((await call(preview, 'POST', { resume: true })).status).toBe(404)
+    expect(logs()).toEqual([])
+  })
+
+  async function interrupted() {
+    let n = 0
+    opHooks.beforeNote = () => {
+      if (++n === 3) throw new Error('queda simulada')
+    }
+    await call(start, 'POST', { base: BASE, op: CREATE, confirmedLost: 0 })
+    await expect(operationDone('v')).rejects.toThrow('queda simulada')
+    opHooks.beforeNote = () => {}
+    forgetOpsState()
+    const file = path.join(root, 'data', 'v', 'pending-operation.json')
+    const p = JSON.parse(fs.readFileSync(file, 'utf8'))
+    p.stamp -= 31_000
+    fs.writeFileSync(file, JSON.stringify(p))
+    vi.mocked(console.log).mockClear()
+    runRebuild.mockClear()
+  }
+
+  it('parada: estado incomplete, prévia do que falta, Continuar 202 e loga quem pediu', async () => {
+    await interrupted()
+    expect((await call(getState, 'GET')).json.state).toBe('incomplete')
+    const pv = await call(preview, 'POST', { resume: true })
+    expect(pv.status).toBe(200)
+    expect(pv.json.changed).toBeGreaterThan(0)
+    mockToken = 'eve'
+    const r = await call(resume, 'POST', { action: 'continue' })
+    expect(r.status).toBe(202)
+    expect(r.json.state).toBe('running')
+    expect((await operationDone('v')).state).toBe('done')
+    for (let i = 1; i <= 4; i++) expect(v.read(`Games/N${i}.md`)).toContain('mood:')
+    expect(logs()).toEqual([expect.stringMatching(/^\[properties\] continue "eve\\"\\n\[properties\] falso" "v" /)])
+  })
+
+  it('parada: Abandonar 200 com o resultado', async () => {
+    await interrupted()
+    const r = await call(resume, 'POST', { action: 'abandon' })
+    expect(r.status).toBe(200)
+    expect(r.json.state).toBe('done')
+    expect(logs()).toEqual([expect.stringMatching(/^\[properties\] abandon "ana" "v" /)])
+    expect(fs.existsSync(path.join(root, 'data', 'v', 'pending-operation.json'))).toBe(false)
+  })
+
+  it('parada: novo início é 409 pending', async () => {
+    await interrupted()
+    const r = await call(start, 'POST', { base: BASE, op: { kind: 'delete', key: 'status' }, confirmedLost: 4 })
+    expect(r.status).toBe(409)
+    expect(r.json.code).toBe('pending')
+  })
+})

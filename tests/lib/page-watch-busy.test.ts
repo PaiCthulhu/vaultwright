@@ -64,3 +64,30 @@ describe('isUserBusy', () => {
     expect(isUserBusy(document, -Infinity, 10_000)).toBe(false)
   })
 })
+
+// Sem interação recente: só o que conta mesmo parado deixa o usuário ocupado.
+const idle = () => isUserBusy(document, 0, 1e12)
+
+describe('isUserBusy com o menu de propriedade', () => {
+  it('menu de propriedade aberto conta, mesmo sem interação recente', () => {
+    document.body.innerHTML = '<div class="vault-properties"><div class="vault-prop-keymenu is-open"></div></div>'
+    expect(idle()).toBe(true)
+  })
+
+  it('formulário de nova propriedade aberto conta', () => {
+    document.body.innerHTML = '<div class="vault-properties"><div class="vault-prop-add is-open"></div></div>'
+    expect(idle()).toBe(true)
+  })
+
+  it('confirmação de operação aberta na faixa conta', () => {
+    document.body.innerHTML = '<div class="vault-properties"><div class="vault-prop-op is-confirming"></div></div>'
+    expect(idle()).toBe(true)
+  })
+
+  it('fechados não contam', () => {
+    document.body.innerHTML =
+      '<div class="vault-properties"><div class="vault-prop-keymenu"></div><div class="vault-prop-add"></div>' +
+      '<div class="vault-prop-op"></div></div>'
+    expect(idle()).toBe(false)
+  })
+})

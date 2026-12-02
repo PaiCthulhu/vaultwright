@@ -1,0 +1,92 @@
+// Peças comuns das rotas das operações de estrutura e da configuração da base
+// (`app/api/vault/[slug]/property-ops/**`, `app/api/vault/[slug]/property-config`): a sessão, a
+// leitura estrita do corpo e o mapa dos erros do motor para status HTTP.
+import { NextResponse } from 'next/server'
+import { editorSession, json, type VaultSession } from '@/lib/vault-session'
+import { pathField } from '@/lib/comment-api'
+import {
+  OperationLostChanged, OperationRefused, REFUSAL_MESSAGES, isCreatableFormat, type CreatableFormat, type PropertyOp,
+} from '@/lib/property-ops'
+import { PropertyError } from '@/lib/property-messages'
+
+export const MAX_KEY_CHARS = 1000
+
+/**
+ * A sessão das rotas de estrutura: a de editor (401, 401, 403, 404, 403) e, depois, a flag
+ * `manageProperties` do vault (403). Com a flag desligada nenhuma rota responde, nem a leitura.
+ */
+export async function manageSession(slug: string): Promise<VaultSession | NextResponse> {
+  const session = await editorSession(slug)
+  if (session instanceof NextResponse) return session
+  if (session.vault.manageProperties !== true) return json({ error: REFUSAL_MESSAGES.disabled }, 403)
+  return session
+}
+
+const bad = (error: string): NextResponse => json({ error }, 400)
+
+/** O corpo tem exatamente estes campos (os opcionais podem faltar), nenhum outro. */
+export function onlyFields(data: Record<string, unknown>, required: string[], optional: string[] = []): boolean {
+  const allowed = new Set([...required, ...optional])
+  return required.every(k => Object.hasOwn(data, k)) && Object.keys(data).every(k => allowed.has(k))
+}
+
+const keyField = (v: unknown): v is string => typeof v === 'string' && v !== '' && v.length <= MAX_KEY_CHARS
+
+// Os campos de cada operação. As de opção (`rename-option`, `delete-option`) ainda não existem.
+const OP_FIELDS: Record<string, string[]> = {
+  create: ['kind', 'key', 'format'],
+  rename: ['kind', 'key', 'to'],
+  duplicate: ['kind', 'key'],
+  retype: ['kind', 'key', 'format'],
+  delete: ['kind', 'key'],
+}
+
+/** A operação do corpo, conferida campo a campo; `null` quando ela não tem a forma de nenhuma. */
+export function parseOp(raw: unknown): PropertyOp | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const op = raw as Record<string, unknown>
+  const kind = op.kind
+  if (typeof kind !== 'string' || !Object.hasOwn(OP_FIELDS, kind)) return null
+  if (!onlyFields(op, OP_FIELDS[kind])) return null
+  if (!keyField(op.key)) return null
+  if (Object.hasOwn(op, 'to') && !keyField(op.to)) return null
+  if (Object.hasOwn(op, 'format') && !isCreatableFormat(op.format)) return null
+  switch (kind) {
+    case 'create': return { kind, key: op.key, format: op.format as CreatableFormat }
+    case 'retype': return { kind, key: op.key, format: op.format as CreatableFormat }
+    case 'rename': return { kind, key: op.key, to: op.to as string }
+    case 'duplicate': return { kind, key: op.key }
+    default: return { kind: 'delete', key: op.key }
+  }
+}
+
+/** `{ base, op }`, ou a resposta 400. */
+export function readOpBody(
+  data: Record<string, unknown>, extra: string[] = [],
+): { base: string; op: PropertyOp } | NextResponse {
+  if (!onlyFields(data, ['base', 'op', ...extra])) return bad('Campos ausentes ou a mais')
+  const base = pathField(data.base)
+  if (base === null) return bad('base ausente ou inválida')
+  const op = parseOp(data.op)
+  if (op === null) return bad('op inválida')
+  return { base, op }
+}
+
+/** O erro do motor como resposta: recusa 422 (`running`/`pending` 409), perda 409, o resto 500. */
+export function opsErrorResponse(err: unknown, slug: string): NextResponse {
+  if (err instanceof OperationLostChanged) {
+    return json({ error: err.message, code: 'lost', preview: err.preview }, 409)
+  }
+  if (err instanceof OperationRefused) {
+    const status = err.code === 'running' || err.code === 'pending' ? 409 : err.code === 'disabled' ? 403 : 422
+    return json({
+      error: err.message,
+      code: err.code,
+      ...(err.detail !== undefined ? { detail: err.detail } : {}),
+      ...(err.preview !== undefined ? { preview: err.preview } : {}),
+    }, status)
+  }
+  if (err instanceof PropertyError) return json({ error: err.message, ...err.extra }, err.status)
+  console.error(`[properties] erro na operação de estrutura em ${JSON.stringify(slug)}:`, err)
+  return json({ error: 'Erro na operação de propriedades' }, 500)
+}

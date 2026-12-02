@@ -15,6 +15,7 @@ import { NoteTabs } from './NoteTabs'
 import { CommentStrip } from './CommentStrip'
 import { PropertiesBlock } from './PropertiesBlock'
 import type { CommentThread, PageProperty, PageTab } from '@/builder/types'
+import type { OpStatus } from '@/lib/property-ops'
 
 // O que a faixa de comentários precisa além da página. Presente só quando o vault tem
 // comentários ligados e a página é comentável; a faixa aparece no segmento `comments`.
@@ -50,8 +51,11 @@ interface ContentPanelProps {
   // As bases de uma nota que entra em duas ou mais (`PageMeta.baseConflict`): quem edita vê um aviso.
   propertyBaseConflict?: string[]
   // O vault deixa o app mudar as propriedades das bases (`manageProperties`), e quem vê edita:
-  // as linhas `missing` se preenchem. Fora do `PageMeta`, como `editProperties`.
+  // numa nota de base suportada, o menu das propriedades, o "+ Adicionar" e as linhas `missing`.
+  // Fora do `PageMeta`, como `editProperties`.
   manageProperties?: boolean
+  // A operação de estrutura do vault quando a página foi montada (ausente quando não há nenhuma).
+  propertyOperation?: OpStatus
 }
 
 const BG_URL_RE = /url\(['"]?([^'")]+)['"]?\)/
@@ -68,7 +72,7 @@ const externalPreviewCache = new Map<string, Promise<ExternalPreviewData>>()
 const PREVIEW_DELAY = 350
 const CARD_WIDTH = 320
 
-export function ContentPanel({ segments: incoming, css, articleClass, slug, pagePath, notice, noticePlacement = 'overlay', tabs, comments, properties, editProperties, propertyBase, propertyBaseConflict, manageProperties }: ContentPanelProps) {
+export function ContentPanel({ segments: incoming, css, articleClass, slug, pagePath, notice, noticePlacement = 'overlay', tabs, comments, properties, editProperties, propertyBase, propertyBaseConflict, manageProperties, propertyOperation }: ContentPanelProps) {
   // Um router.refresh() entrega um `segments` novo mesmo quando o HTML não mudou (só os
   // comentários mudaram, por exemplo). Com o conteúdo igual na mesma página, fica o
   // array antigo: os elementos memoizados continuam os mesmos, o React não reaplica o
@@ -959,7 +963,12 @@ export function ContentPanel({ segments: incoming, css, articleClass, slug, page
                   properties={properties}
                   showLocks={editProperties === true}
                   edit={editProperties
-                    ? { slug, pagePath, base: propertyBase, ...(manageProperties ? { manage: true } : {}) }
+                    ? {
+                        slug, pagePath, base: propertyBase,
+                        ...(manageProperties && propertyBase
+                          ? { manage: { base: propertyBase, ...(propertyOperation ? { operation: propertyOperation } : {}) } }
+                          : {}),
+                      }
                     : undefined}
                   baseConflict={propertyBaseConflict}
                 />

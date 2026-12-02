@@ -19,7 +19,7 @@ import path from 'path'
 import { setTimeout as sleep } from 'timers/promises'
 import type { VaultConfig } from '@/types'
 import { parseVaultwrightProperties, type VaultwrightConfig } from '@/builder/property-types'
-import { isValidOptionName, matchBaseEntry, orphanEntries, type PropertyFormat } from '@/builder/vaultwright'
+import { isValidOptionName, matchBaseEntry, orphanEntries, type PropertyFormat, type Visibility } from '@/builder/vaultwright'
 import type { ChipColor } from '@/lib/property-color'
 import { findKey, foldKey, nfc } from '@/lib/nfc'
 import { CONFIG_UNREADABLE, PropertyError } from '@/lib/property-messages'
@@ -83,6 +83,11 @@ export interface MutableBase {
   duplicateKey(key: string, copy: string): void
   /** Toca a chave e declara o `format` dela. */
   setFormat(key: string, format: PropertyFormat): void
+  /**
+   * Toca a chave e declara a `visibility` dela. `always` é o padrão: tira o campo, e numa chave
+   * sem entrada não muda nada.
+   */
+  setVisibility(key: string, visibility: Visibility): void
   /**
    * Toca a chave e garante as opções `names` (aparadas, em NFC, na ordem dada) no fim das
    * `options` dela. O `select` e as `colors` gerais só entram quando a base ainda não declarava
@@ -312,18 +317,22 @@ async function readSnapshot(vaultPath: string): Promise<Snapshot> {
 
 /**
  * O `.vaultwright/properties.json` do vault como v2 (`version` 2, `properties` e `bases`
- * sempre objetos) e a versão do arquivo, o sha1 dos bytes (`''` quando ele não existe).
+ * sempre objetos), a versão do arquivo, o sha1 dos bytes (`''` quando ele não existe), e o que o
+ * parser do build leu dos mesmos bytes (`null` sem arquivo).
  * Malformado ou ilegível é `PropertyError` 503.
  */
-export async function readVaultwright(vaultPath: string): Promise<{ file: VaultwrightFile; version: string }> {
+export async function readVaultwright(
+  vaultPath: string,
+): Promise<{ file: VaultwrightFile; version: string; config: VaultwrightConfig | null }> {
   const snap = await readSnapshot(vaultPath)
-  if (!snap.bytes) return { file: { version: 2, properties: {}, bases: {} }, version: '' }
+  if (!snap.bytes) return { file: { version: 2, properties: {}, bases: {} }, version: '', config: null }
   const raw = JSON.parse(snap.text) as Record<string, unknown>
   const record = (x: unknown): Record<string, unknown> =>
     typeof x === 'object' && x !== null && !Array.isArray(x) ? (x as Record<string, unknown>) : {}
   return {
     file: { ...raw, version: 2, properties: record(raw.properties), bases: record(raw.bases) },
     version: sha1(snap.bytes),
+    config: snap.config,
   }
 }
 
@@ -643,6 +652,21 @@ class Draft implements MutableBase {
     this.prepare()
     if (field) field[1] = jString(format)
     else config.entries.push(['format', jString(format)])
+    this.changed = true
+  }
+
+  setVisibility(key: string, visibility: Visibility): void {
+    if (visibility === 'always' && this.propName(key) === undefined) return
+    this.touch(key)
+    const config = this.keyConfig(key)
+    if (!isObject(config)) return
+    const at = config.entries.findIndex(([k]) => k === 'visibility')
+    const now = at < 0 ? undefined : config.entries[at][1]
+    if (now === undefined ? visibility === 'always' : now.kind === 'string' && now.value === visibility) return
+    this.prepare()
+    if (visibility === 'always') config.entries.splice(at, 1)
+    else if (at < 0) config.entries.push(['visibility', jString(visibility)])
+    else config.entries[at][1] = jString(visibility)
     this.changed = true
   }
 

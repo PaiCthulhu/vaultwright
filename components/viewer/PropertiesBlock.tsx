@@ -5,6 +5,10 @@ import { useI18n } from '@/components/i18n/I18nProvider'
 import type { PageProperty, PropertyType, PropertyValue } from '@/builder/types'
 import { ConfirmReplace, ListEditor, ScalarEditor, SelectEditor } from '@/components/viewer/PropertyEditors'
 import { PropertyIcon } from '@/components/viewer/PropertyIcon'
+import { PropertyMenu, type Visibility } from '@/components/viewer/PropertyMenu'
+import { PropertyOperation, useBaseOps } from '@/components/viewer/PropertyOperation'
+import { AddProperty } from '@/components/viewer/AddProperty'
+import type { OpStatus } from '@/lib/property-ops'
 import { patchProperty } from '@/lib/property-client'
 import {
   MAX_PROPERTY_TEXT, initialChecked, initialItems, initialText, isEditable, isListType, listDraftValue,
@@ -75,9 +79,39 @@ export interface PropertiesEditContext {
   pagePath: string
   // O `.base` da nota (`PageMeta.base`): as sugestões dos editores de seleção vêm dele.
   base?: string
-  // O vault deixa o app mudar as propriedades das bases (`manageProperties`): só então uma
-  // linha `missing` (chave da base que a nota não tem) se preenche. Vem de fora do `PageMeta`.
-  manage?: boolean
+  // O vault deixa o app mudar as propriedades das bases (`manageProperties`), quem vê edita e a
+  // nota é de uma base suportada: só então há o menu do nome, o "+ Adicionar propriedade", a faixa
+  // da operação e uma linha `missing` (chave da base que a nota não tem) se preenche. `operation` é
+  // a operação do vault quando a página foi montada no servidor. Vem de fora do `PageMeta`.
+  manage?: { base: string; operation?: OpStatus }
+}
+
+// Visibilidade mudada pelo menu e ainda não refletida pelo build: vale enquanto o servidor mostra
+// a de antes (`from`); quando ele alcança, ou mostra outra (de outra pessoa), sai.
+interface LocalVisibility {
+  to: Visibility
+  from: Visibility
+}
+
+const visibilityOf = (p: PageProperty | undefined): Visibility => p?.visibility ?? 'always'
+
+function withVisibility(p: PageProperty, v: Visibility): PageProperty {
+  if (v === visibilityOf(p)) return p
+  const { visibility: _old, ...rest } = p
+  void _old
+  return v === 'always' ? rest : { ...rest, visibility: v }
+}
+
+function pruneVisibility(
+  properties: PageProperty[], local: ReadonlyMap<string, LocalVisibility>,
+): ReadonlyMap<string, LocalVisibility> {
+  if (local.size === 0) return local
+  const next = new Map<string, LocalVisibility>()
+  for (const [key, entry] of local) {
+    const row = properties.find(p => p.key === key)
+    if (row && visibilityOf(row) === entry.from) next.set(key, entry)
+  }
+  return next.size === local.size ? local : next
 }
 
 // O que está aberto. Um por vez: abrir outro troca este, e uma confirmação pendente some
@@ -131,12 +165,15 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   const [local, setLocal] = useState<LocalProperties>(NO_LOCAL_PROPERTIES)
   const [active, setActive] = useState<Active | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [visLocal, setVisLocal] = useState<ReadonlyMap<string, LocalVisibility>>(() => new Map())
+  const ops = useBaseOps(edit?.slug ?? '', edit?.manage)
 
   // Chegou um `properties` novo (refresh depois do build): esquece o local que ele já traz.
   const [seen, setSeen] = useState(properties)
   if (seen !== properties) {
     setSeen(properties)
     setLocal(l => pruneLocalProperties(properties, l))
+    setVisLocal(v => pruneVisibility(properties, v))
   }
 
   // O `properties` mais recente, para o que roda depois de um `await` (a resposta da API
@@ -146,7 +183,14 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     serverRef.current = properties
   }, [properties])
 
-  const rows = useMemo(() => mergeProperties(properties, local), [properties, local])
+  const rows = useMemo(() => {
+    const merged = mergeProperties(properties, local)
+    if (visLocal.size === 0) return merged
+    return merged.map(p => {
+      const v = visLocal.get(p.key)
+      return v ? withVisibility(p, v.to) : p
+    })
+  }, [properties, local, visLocal])
   // As escondidas pela base vão para o fim, atrás do "Mais N propriedades".
   const visibleRows = rows.filter(p => !isHidden(p))
   const hiddenRows = rows.filter(isHidden)
@@ -181,6 +225,20 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   }
 
   const isSaving = (key: string) => local.get(key)?.saving === true
+
+  // Visibilidade escolhida no menu: vale na tela já. Se a linha vai para trás do "Mais N" com o
+  // foco dentro dela, o foco segue para o botão (o efeito de `focusRow`).
+  function applyVisibility(key: string, v: Visibility, rowEl: HTMLElement | null) {
+    const from = visibilityOf(serverRef.current.find(p => p.key === key))
+    setVisLocal(m => {
+      const next = new Map(m)
+      if (v === from) next.delete(key)
+      else next.set(key, { to: v, from })
+      return next
+    })
+    const row = rows.find(p => p.key === key)
+    if (rowEl && row && !showHidden && isHidden(withVisibility(row, v))) focusRow.current = rowEl
+  }
 
   function openEditor(p: PageProperty) {
     if (isSaving(p.key)) return
@@ -316,7 +374,12 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     const keyCell = (
       <span className="vault-prop-key">
         <PropertyIcon row={p} />
-        {p.key}
+        {ops ? (
+          <PropertyMenu
+            row={p} ops={ops} onVisibility={applyVisibility}
+            onFailure={(key, errorKey) => setNotice({ key, errorKey })}
+          />
+        ) : p.key}
         {showLocks && p.locked ? <LockIcon reason={p.locked} /> : null}
       </span>
     )
@@ -325,7 +388,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
       : null
 
     // A linha `missing` só se preenche com `manageProperties` ligado; sem ele, a API recusa.
-    const editable = edit !== undefined && isEditable(p) && (!p.missing || edit.manage === true)
+    const editable = edit !== undefined && isEditable(p) && (!p.missing || edit.manage !== undefined)
     if (!editable) {
       const value = isEmpty(p)
         ? <span className="vault-prop-val vault-prop-empty">{t('properties.empty')}</span>
@@ -460,6 +523,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
         {edit && baseConflict && baseConflict.length > 0 ? (
           <p className="vault-prop-conflict">{t('properties.baseConflict', { bases: baseConflict.join(', ') })}</p>
         ) : null}
+        {ops ? <PropertyOperation ops={ops} /> : null}
         {/* Um array só, com chaves que não colidem (`p:` nas linhas): uma linha que passa de
             escondida a visível (ganhou valor) é movida, não remontada, e o foco volta a ela. */}
         {[
@@ -479,6 +543,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
           ) : null,
           ...(showHidden ? hiddenRows.map(renderRow) : []),
         ]}
+        {ops ? <AddProperty ops={ops} /> : null}
       </div>
     </details>
   )

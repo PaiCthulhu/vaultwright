@@ -1,0 +1,210 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import {
+  OPS_ERROR_KEYS, POLL_FAST_FOR_MS, POLL_FAST_MS, POLL_SLOW_MS, fetchBaseConfig, fetchOperation,
+  patchBaseConfig, previewOp, previewResume, resumeOp, startOp, watchOperation,
+} from '../../lib/property-ops-client'
+import { en } from '../../lib/i18n/en'
+import { ptBR } from '../../lib/i18n/pt-BR'
+
+const STATUS = { state: 'running', base: 'Notes/My Base.base', op: { kind: 'delete', key: 'x' }, done: 1, total: 4, failures: [] }
+const PREVIEW = { total: 4, changed: 4, lost: 2, outside: 0, skipped: [], warnings: [] }
+const CONFIG = {
+  version: 'abc', base: { order: [], properties: {} }, uses: {}, locks: {}, otherBase: {},
+}
+
+function mockFetch(...answers: [number, unknown][]) {
+  const fn = vi.fn()
+  for (const [status, body] of answers) {
+    fn.mockImplementationOnce(async () => ({ status, type: 'basic', json: async () => body }) as unknown as Response)
+  }
+  vi.stubGlobal('fetch', fn)
+  return fn
+}
+const callOf = (fn: ReturnType<typeof vi.fn>, i = 0) => fn.mock.calls[i] as unknown as [string, RequestInit]
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('chamadas', () => {
+  it('estado: GET sem cache e sem seguir redirecionamento', async () => {
+    const fn = mockFetch([200, STATUS])
+    expect(await fetchOperation('my vault')).toEqual({ ok: true, data: STATUS })
+    const [url, init] = callOf(fn)
+    expect(url).toBe('/api/vault/my%20vault/property-ops')
+    expect(init.redirect).toBe('manual')
+    expect(init.cache).toBe('no-store')
+  })
+
+  it('prévia, início e retomada mandam o corpo certo', async () => {
+    const fn = mockFetch([200, PREVIEW], [202, STATUS], [200, PREVIEW], [202, STATUS], [200, { ...STATUS, state: 'done' }])
+    const op = { kind: 'delete', key: 'x' } as const
+    expect(await previewOp('v', 'Notes/My Base.base', op)).toEqual({ ok: true, data: PREVIEW })
+    expect(await startOp('v', 'Notes/My Base.base', op, 2)).toEqual({ ok: true, data: STATUS })
+    expect(await previewResume('v')).toEqual({ ok: true, data: PREVIEW })
+    expect((await resumeOp('v', 'continue')).ok).toBe(true)
+    expect((await resumeOp('v', 'abandon')).ok).toBe(true)
+    expect(callOf(fn, 0)[0]).toBe('/api/vault/v/property-ops/preview')
+    expect(JSON.parse(callOf(fn, 0)[1].body as string)).toEqual({ base: 'Notes/My Base.base', op })
+    expect(callOf(fn, 1)[0]).toBe('/api/vault/v/property-ops')
+    expect(JSON.parse(callOf(fn, 1)[1].body as string)).toEqual({ base: 'Notes/My Base.base', op, confirmedLost: 2 })
+    expect(JSON.parse(callOf(fn, 2)[1].body as string)).toEqual({ resume: true })
+    expect(callOf(fn, 3)[0]).toBe('/api/vault/v/property-ops/resume')
+    expect(JSON.parse(callOf(fn, 4)[1].body as string)).toEqual({ action: 'abandon' })
+    for (let i = 0; i < 5; i++) {
+      expect(callOf(fn, i)[1].method).toBe('POST')
+      expect(callOf(fn, i)[1].redirect).toBe('manual')
+    }
+  })
+
+  it('configuração: GET com a base na query e PATCH com a versão', async () => {
+    const fn = mockFetch([200, CONFIG], [200, CONFIG])
+    expect(await fetchBaseConfig('v', 'Notes/My Base.base')).toEqual({ ok: true, data: CONFIG })
+    expect(callOf(fn, 0)[0]).toBe('/api/vault/v/property-config?base=Notes%2FMy%20Base.base')
+    const change = { kind: 'visibility', key: 'x', visibility: 'hide' } as const
+    expect((await patchBaseConfig('v', 'Notes/My Base.base', 'abc', change)).ok).toBe(true)
+    expect(callOf(fn, 1)[1].method).toBe('PATCH')
+    expect(JSON.parse(callOf(fn, 1)[1].body as string)).toEqual({ base: 'Notes/My Base.base', version: 'abc', change })
+  })
+
+  it('redirecionamento opaco conta como sessão expirada', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ status: 0, type: 'opaqueredirect', json: async () => null }) as unknown as Response))
+    expect(await fetchOperation('v')).toMatchObject({ ok: false, status: 401, errorKey: 'propertyOps.error.session' })
+  })
+
+  it('tempo limite: aborta e devolve erro de rede', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn((_u: string, init: RequestInit) => new Promise((_, reject) => {
+      init.signal!.addEventListener('abort', () => reject(new Error('abort')))
+    })))
+    const p = startOp('v', 'b.base', { kind: 'delete', key: 'x' }, 0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(await p).toMatchObject({ ok: false, status: 0, errorKey: 'propertyOps.error.network' })
+  })
+
+  it.each([
+    ['corpo que não é JSON', 200, undefined],
+    ['estado sem forma', 200, { state: 'talvez', done: 0, total: 0, failures: [] }],
+    ['falhas que não são lista', 200, { ...STATUS, failures: 'x' }],
+  ])('%s: erro genérico', async (_, status, body) => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      status, type: 'basic', json: async () => { if (body === undefined) throw new Error('x'); return body },
+    }) as unknown as Response))
+    expect(await fetchOperation('v')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
+  })
+
+  it('prévia e configuração sem forma: erro genérico', async () => {
+    mockFetch([200, { total: '4' }], [200, { version: 1 }])
+    expect(await previewOp('v', 'b.base', { kind: 'delete', key: 'x' })).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
+  })
+
+  it('recusa: 422 com code e detail', async () => {
+    mockFetch([422, { error: 'x', code: 'exists', detail: 'd' }])
+    expect(await startOp('v', 'b.base', { kind: 'delete', key: 'x' }, 0)).toEqual({
+      ok: false, status: 422, errorKey: 'propertyOps.error.refused', code: 'exists', detail: 'd',
+    })
+  })
+
+  it('perda maior: 409 com a prévia nova', async () => {
+    mockFetch([409, { error: 'x', code: 'lost', preview: PREVIEW }])
+    expect(await startOp('v', 'b.base', { kind: 'delete', key: 'x' }, 0)).toEqual({
+      ok: false, status: 409, errorKey: 'propertyOps.error.lost', code: 'lost', preview: PREVIEW,
+    })
+  })
+
+  it('configuração em conflito: 409 com a versão e a base atuais; operação na base: código próprio', async () => {
+    mockFetch([409, { error: 'x', version: 'new', base: CONFIG.base }], [409, { error: 'x', code: 'operation' }])
+    const change = { kind: 'visibility', key: 'x', visibility: 'hide' } as const
+    expect(await patchBaseConfig('v', 'b.base', 'old', change)).toEqual({
+      ok: false, status: 409, errorKey: 'propertyOps.error.conflict', version: 'new', base: CONFIG.base,
+    })
+    expect(await patchBaseConfig('v', 'b.base', 'old', change)).toEqual({
+      ok: false, status: 409, errorKey: 'propertyOps.error.operation', code: 'operation',
+    })
+  })
+
+  it.each([
+    [0, 'network'], [401, 'session'], [403, 'forbidden'], [404, 'gone'], [409, 'conflict'],
+    [400, 'invalid'], [413, 'invalid'], [503, 'unavailable'], [500, 'generic'],
+  ])('status %i vira a chave %s', async (status, key) => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      if (status === 0) throw new Error('rede')
+      return { status, type: 'basic', json: async () => ({ error: 'x' }) } as unknown as Response
+    }))
+    expect(await fetchOperation('v')).toMatchObject({ ok: false, errorKey: `propertyOps.error.${key}` })
+  })
+
+  it('toda chave de erro existe nos dois idiomas', () => {
+    for (const k of OPS_ERROR_KEYS) {
+      expect(Object.hasOwn(en, k), k).toBe(true)
+      expect(Object.hasOwn(ptBR, k), k).toBe(true)
+    }
+  })
+})
+
+describe('acompanhamento', () => {
+  function sequence(states: string[]) {
+    const fn = vi.fn()
+    for (const state of states) {
+      fn.mockImplementationOnce(async () => ({
+        status: 200, type: 'basic', json: async () => ({ ...STATUS, state }),
+      }) as unknown as Response)
+    }
+    fn.mockImplementation(async () => ({ status: 200, type: 'basic', json: async () => STATUS }) as unknown as Response)
+    vi.stubGlobal('fetch', fn)
+    return fn
+  }
+
+  it('a cada 1 s nos primeiros 30 s, depois a cada 5 s', async () => {
+    vi.useFakeTimers()
+    const fn = sequence([])
+    const seen: string[] = []
+    const stop = watchOperation('v', s => seen.push(s.state))
+    expect(POLL_FAST_MS).toBe(1000)
+    expect(POLL_FAST_FOR_MS).toBe(30_000)
+    expect(POLL_SLOW_MS).toBe(5000)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(fn).toHaveBeenCalledTimes(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fn).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(29_000)
+    expect(fn).toHaveBeenCalledTimes(30)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(fn).toHaveBeenCalledTimes(30)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fn).toHaveBeenCalledTimes(31)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fn).toHaveBeenCalledTimes(32)
+    expect(seen.every(s => s === 'running')).toBe(true)
+    stop()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fn).toHaveBeenCalledTimes(32)
+  })
+
+  it.each(['done', 'incomplete', 'idle'])('para em %s', async state => {
+    vi.useFakeTimers()
+    const fn = sequence(['running', state])
+    const seen: string[] = []
+    watchOperation('v', s => seen.push(s.state))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(fn).toHaveBeenCalledTimes(2)
+    expect(seen).toEqual(['running', state])
+  })
+
+  it('uma falha passageira não para; sessão expirada ou sem permissão param', async () => {
+    vi.useFakeTimers()
+    const fn = vi.fn()
+      .mockImplementationOnce(async () => { throw new Error('rede') })
+      .mockImplementationOnce(async () => ({ status: 200, type: 'basic', json: async () => STATUS }) as unknown as Response)
+      .mockImplementationOnce(async () => ({ status: 403, type: 'basic', json: async () => ({}) }) as unknown as Response)
+      .mockImplementation(async () => ({ status: 200, type: 'basic', json: async () => STATUS }) as unknown as Response)
+    vi.stubGlobal('fetch', fn)
+    const failed: string[] = []
+    watchOperation('v', () => {}, key => failed.push(key))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(fn).toHaveBeenCalledTimes(3)
+    expect(failed).toEqual(['propertyOps.error.forbidden'])
+  })
+})

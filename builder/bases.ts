@@ -132,6 +132,16 @@ function resolveOne(file: BaseFile, notes: BaseNote[]): BaseGroup {
 }
 
 /**
+ * O filtro global de uma base sobre uma nota só: `null` = não dá para saber (uma nota não lida e um
+ * filtro que lê propriedade). Base que o app não entende não aceita nota nenhuma.
+ */
+export function baseTester(text: string | null): (note: BaseNote) => boolean | null {
+  const read = readBase(text)
+  const parsed = read.ok ? parseBaseFilter(own(read.data, 'filters')) : undefined
+  return parsed?.ok ? note => evalBaseFilter(parsed.filter, note) : () => false
+}
+
+/**
  * Resolve as bases do vault sobre as notas que o app mostra (as que viram página e são
  * listadas). Uma nota de duas ou mais bases suportadas vai para `conflicts`; base não
  * suportada não conta para isso.

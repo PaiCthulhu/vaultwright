@@ -76,7 +76,7 @@ describe('arquivo ausente', () => {
   })
 
   it('readVaultwright dá uma v2 vazia com versão vazia', async () => {
-    expect(await readVaultwright(vault.path)).toEqual({ file: { version: 2, properties: {}, bases: {} }, version: '' })
+    expect(await readVaultwright(vault.path)).toEqual({ file: { version: 2, properties: {}, bases: {} }, version: '', config: null })
   })
 })
 
@@ -568,6 +568,43 @@ describe('operações de estrutura na entrada da base', () => {
     await updateVaultwright(vault, BASE, (b) => b.duplicateKey('status', 'c'))
     const options = [{ name: 'a', color: 'red' }, { name: 'z', color: 'blue' }]
     expect(entry().properties).toEqual({ status: { options }, c: { options } })
+  })
+
+  it('setVisibility: grava o campo, e `always` o tira sem deixar a entrada de fora', async () => {
+    v2({ [BASE]: { order: ['status'], properties: { status: { format: 'select', options: [{ name: 'x' }] } } } })
+    await updateVaultwright(vault, BASE, (b) => b.setVisibility('Status', 'hide-empty'))
+    expect(entry().properties.status).toEqual({ format: 'select', options: [{ name: 'x' }], visibility: 'hide-empty' })
+    const before = readText()
+    await updateVaultwright(vault, BASE, (b) => b.setVisibility('status', 'hide-empty'))
+    expect(readText()).toBe(before)
+    await updateVaultwright(vault, BASE, (b) => b.setVisibility('status', 'hide'))
+    expect(entry().properties.status.visibility).toBe('hide')
+    await updateVaultwright(vault, BASE, (b) => b.setVisibility('status', 'always'))
+    expect(entry()).toEqual({ order: ['status'], properties: { status: { format: 'select', options: [{ name: 'x' }] } } })
+  })
+
+  it('setVisibility numa chave sem entrada: nasce como em touch (a lista inteira do select geral), sem options sem ele', async () => {
+    v2({}, { status: { select: ['a', 'b'], colors: { b: 'red' } } })
+    await updateVaultwright(vault, BASE, (b) => {
+      b.setVisibility('status', 'hide')
+      b.setVisibility('nota', 'hide-empty')
+    })
+    expect(entry()).toEqual({
+      order: [],
+      properties: {
+        status: { options: [{ name: 'a' }, { name: 'b', color: 'red' }], visibility: 'hide' },
+        nota: { visibility: 'hide-empty' },
+      },
+    })
+  })
+
+  it('setVisibility `always` numa chave sem entrada ou sem o campo não muda nada (nem cria o arquivo)', async () => {
+    await updateVaultwright(vault, BASE, (b) => b.setVisibility('status', 'always'))
+    expect(fs.existsSync(file())).toBe(false)
+    v2({ [BASE]: { order: [], properties: { status: {} } } })
+    const before = readText()
+    await updateVaultwright(vault, BASE, (b) => b.setVisibility('status', 'always'))
+    expect(readText()).toBe(before)
   })
 
   it('setFormat, ensureOptions e appendToOrder', async () => {

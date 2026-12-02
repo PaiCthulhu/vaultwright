@@ -31,7 +31,7 @@ import { randomUUID } from 'crypto'
 import type { VaultConfig } from '@/types'
 import type { PropertyType, PropertyValue } from '@/builder/types'
 import type { BaseNote } from '@/builder/base-filter'
-import { resolveBases, type BaseGroup } from '@/builder/bases'
+import { baseTester, resolveBases, type BaseGroup } from '@/builder/bases'
 import { extractFrontmatter } from '@/builder/frontmatter'
 import { isInCommentsFolder, resolveFamilies } from '@/builder/note-family'
 import { compareText, imageTarget, isHiddenProperty } from '@/builder/plugins/properties'
@@ -47,7 +47,7 @@ import {
 } from '@/builder/property-types'
 import { isScannedPath, scanBases, scanVault } from '@/builder/scanner'
 import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
-import { FORMAT_DISK_TYPE, baseView, isValidOptionName, matchBaseEntry, orphanEntries, type PropertyFormat } from '@/builder/vaultwright'
+import { FORMAT_DISK_TYPE, baseView, isValidOptionName, matchBaseEntry, orphanEntries, type BaseView, type PropertyFormat } from '@/builder/vaultwright'
 import { renameBaseKey, removeBaseKey } from '@/lib/base-edit'
 import {
   editFrontmatterValue,
@@ -78,6 +78,7 @@ import {
   writePending,
   type PendingFailure,
   type PendingOperation,
+  type PendingRead,
 } from '@/lib/property-pending'
 import { MAX_EDIT_ATTEMPTS, readPropertyConfig } from '@/lib/property-store'
 import { scannedVaultFile } from '@/lib/pending-page'
@@ -125,7 +126,7 @@ export interface OpPreview {
   lost: number
   /** Notas listadas fora do grupo que também têm a chave. */
   outside: number
-  skipped: { reason: 'conflict' | 'hidden'; count: number }[]
+  skipped: { reason: 'conflict' | 'hidden' | 'unreadable'; count: number }[]
   warnings: ('formula' | 'view-filter' | 'base-file')[]
   refusal?: { code: RefusalCode; detail?: string }
 }
@@ -223,6 +224,23 @@ function isTitleOrCover(key: string, vault: VaultConfig): boolean {
   return [vault.titleProperty, vault.coverProperty].some(p => !!p && foldKey(p) === foldKey(key))
 }
 
+/**
+ * O que impede renomear, trocar o formato ou excluir uma chave da base, sem olhar as notas: a
+ * mesma ordem das recusas do motor (`reserved`, `filter`, `protected`, `readonly`,
+ * `title-property`). `null` = nada impede por aqui (a prévia ainda confere o resto).
+ */
+export function keyLock(
+  key: string,
+  ctx: { vault: VaultConfig; config: PropertyConfig; view: BaseView; filterKeys: readonly string[] },
+): RefusalCode | null {
+  if (isHiddenProperty(key, true) || LIST_NAME_RE.test(key)) return 'reserved'
+  if (ctx.filterKeys.some(k => foldKey(k) === foldKey(key))) return 'filter'
+  if (ctx.view.isProtected(key)) return 'protected'
+  if (isReadonlyProperty(ctx.config, key)) return 'readonly'
+  if (isTitleOrCover(key, ctx.vault)) return 'title-property'
+  return null
+}
+
 // ─── Leitura do vault ─────────────────────────────────────────────────────────
 
 const variantsOf = (keys: readonly string[], key: string): string[] => {
@@ -251,6 +269,8 @@ interface VaultNote {
   bytes: Buffer
   frontmatter: Record<string, unknown>
   block?: string
+  /** A nota não pôde ser lida: o motivo. `bytes` e `frontmatter` vêm vazios. */
+  unread?: string
 }
 
 const READ_BATCH = 32
@@ -269,16 +289,23 @@ function slicer(): () => Promise<void> {
 const BLOCK_RE = /^\uFEFF?---[^\n]*\n([\s\S]*?)(?:\n---|$)/
 
 // Toda `.md` do vault (escondidas e `_comments/` inclusive; com `ig`, menos as escondidas), na ordem
-// da varredura, cada uma lida uma vez, em lotes assíncronos. A que não se lê fica de fora.
+// da varredura, cada uma lida uma vez, em lotes assíncronos. Só a que sumiu (`ENOENT`) fica de fora; a
+// que não se lê por outro erro vem com `unread`.
 async function* vaultNotes(vaultPath: string, ig?: VaultIgnore): AsyncGenerator<VaultNote> {
   const files = scanVault(vaultPath, ig)
   const pause = slicer()
   for (let i = 0; i < files.length; i += READ_BATCH) {
     const batch = files.slice(i, i + READ_BATCH)
-    const read = await Promise.all(batch.map(f => overLocks(() => fsp.readFile(f.absolutePath)).catch(() => null)))
+    const read = await Promise.all(
+      batch.map(f => overLocks(() => fsp.readFile(f.absolutePath)).catch((e: unknown) => codeOf(e) || 'erro')),
+    )
     for (const [j, bytes] of read.entries()) {
-      if (!bytes) continue
+      if (bytes === 'ENOENT') continue
       const f = batch[j]
+      if (typeof bytes === 'string') {
+        yield { path: f.relativePath, title: f.title, bytes: Buffer.alloc(0), frontmatter: {}, unread: `A nota não pôde ser lida (${bytes})` }
+        continue
+      }
       const raw = bytes.toString('utf8').replace(/\r\n/g, '\n')
       const { frontmatter } = extractFrontmatter(raw, f.title)
       const block = Object.keys(frontmatter).length === 0 ? BLOCK_RE.exec(raw)?.[1] : undefined
@@ -294,19 +321,20 @@ function toBaseNote(n: { path: string; title: string; frontmatter: Record<string
 }
 
 // As notas que viram página e são listadas, como o pipeline do build: sem filhas e sem
-// `_comments/`.
+// `_comments/`. A não lida fica de fora, mas entra na conta das famílias: a aba dela continua aba.
 function listedNotes(shown: readonly VaultNote[]): BaseNote[] {
-  const stubs = shown.map(n => ({ path: n.path, title: n.title, frontmatter: n.frontmatter }))
-  const families = resolveFamilies(stubs)
-  return stubs.filter(s => !families.hidden.has(s.path) && !isInCommentsFolder(s.path)).map(toBaseNote)
+  const families = resolveFamilies(shown.map(n => ({ path: n.path, title: n.title, frontmatter: n.frontmatter })))
+  return shown
+    .filter(n => n.unread === undefined && !families.hidden.has(n.path) && !isInCommentsFolder(n.path))
+    .map(toBaseNote)
 }
 
-interface VaultBases {
+export interface VaultBases {
   all: string[]
   texts: Map<string, string | null>
 }
 
-function readBases(vaultPath: string, ig: VaultIgnore): VaultBases {
+export function readBases(vaultPath: string, ig: VaultIgnore): VaultBases {
   const files = scanBases(vaultPath, ig).filter(b => !isInCommentsFolder(b.relativePath))
   const texts = new Map<string, string | null>()
   for (const b of files) {
@@ -322,7 +350,7 @@ function readBases(vaultPath: string, ig: VaultIgnore): VaultBases {
 }
 
 // O caminho exato; senão o único igual sem caixa (o script recebe o caminho digitado).
-function resolveBasePath(all: readonly string[], base: string): string {
+export function resolveBasePath(all: readonly string[], base: string): string {
   if (all.includes(base)) return base
   const found = all.filter(b => foldKey(b) === foldKey(base))
   if (found.length === 1) return found[0]
@@ -350,8 +378,14 @@ interface Analysis {
    * inclusive. É o alcance do `types.json`.
    */
   everyNote: Map<string, Record<string, unknown>>
-  /** Alguma `.md` do vault, `_comments/` inclusive, usa a chave? */
+  /** Alguma `.md` do vault que se lê, `_comments/` inclusive, usa a chave? */
   usesKey: (key: string) => boolean
+  /** As que não se leram e são, ou podem ser, do grupo: caminho → motivo. */
+  unread: Map<string, string>
+  /** Quantas não se leram e são, ou podem ser, de fora do grupo (sem `_comments/`). */
+  unreadOutside: number
+  /** Alguma `.md` do vault, `_comments/` inclusive, não se leu. */
+  anyUnread: boolean
 }
 
 async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
@@ -372,15 +406,40 @@ async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
   const notes = group.notes.filter(n => !set.conflicts.has(n))
 
   const everyNote = new Map<string, Record<string, unknown>>()
-  for (const n of every) if (!isInCommentsFolder(n.path)) everyNote.set(n.path, n.frontmatter)
+  for (const n of every) if (n.unread === undefined && !isInCommentsFolder(n.path)) everyNote.set(n.path, n.frontmatter)
 
   // Escondidas pelo `.viewerignore` que o filtro aceitaria.
   let hidden = 0
   if (group.supported) {
-    const hiddenNotes = every.filter(n => !isInCommentsFolder(n.path) && !isShown(n.path)).map(toBaseNote)
+    const hiddenNotes = every
+      .filter(n => n.unread === undefined && !isInCommentsFolder(n.path) && !isShown(n.path))
+      .map(toBaseNote)
     if (hiddenNotes.length > 0) {
       const g = resolveBases([{ path: basePath, text: bases.texts.get(basePath) ?? null }], hiddenNotes).groups[0]
       hidden = g.supported ? g.notes.length : 0
+    }
+  }
+
+  // As não lidas: o caminho diz se a nota é do grupo quando o filtro não lê propriedade. A que talvez
+  // seja entra nas duas contas.
+  const unreadNotes = every.filter(n => n.unread !== undefined)
+  const unread = new Map<string, string>()
+  let unreadOutside = 0
+  let unreadConflicts = 0
+  if (group.supported && unreadNotes.length > 0) {
+    const tester = (p: string) => baseTester(bases.texts.get(p) ?? null)
+    const here = tester(basePath)
+    const others = set.groups.filter(g => g.supported && g.path !== basePath).map(g => tester(g.path))
+    for (const n of unreadNotes) {
+      if (isInCommentsFolder(n.path)) continue
+      const note: BaseNote = { ...toBaseNote(n), unread: true }
+      const accepted = here(note)
+      const shown = isShown(n.path)
+      const conflict = shown && accepted === true && others.some(accepts => accepts(note) === true)
+      if (!shown && accepted === true) hidden++
+      if (conflict) unreadConflicts++
+      if (shown && !conflict && accepted !== false) unread.set(n.path, n.unread!)
+      if (!shown || conflict || accepted !== true) unreadOutside++
     }
   }
 
@@ -399,11 +458,14 @@ async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
     group,
     groups: new Map(set.groups.map(g => [g.path, g.notes])),
     notes,
-    conflicts: group.notes.length - notes.length,
+    conflicts: group.notes.length - notes.length + unreadConflicts,
     hidden,
     listed: new Map(listed.map(n => [n.path, n.frontmatter])),
     bytes,
     usesKey: key => users.some(n => noteUsesKey(n, key)),
+    unread,
+    unreadOutside,
+    anyUnread: unreadNotes.length > 0,
   }
 }
 
@@ -469,6 +531,8 @@ function outsideTypes(a: Analysis, name: string): { types: Map<PropertyType, num
       types.set(t, (types.get(t) ?? 0) + 1)
     }
   }
+  // A não lida conta como uso; sem declaração, o tipo dela não se sabe (`checkOtherType`).
+  if (declared !== undefined && a.unreadOutside > 0) types.set(declared, (types.get(declared) ?? 0) + a.unreadOutside)
   const bases = new Map<PropertyType, string>()
   for (const b of a.bases.all) {
     if (b === a.base) continue
@@ -542,6 +606,10 @@ function decide(a: Analysis, op: PropertyOp): Decision {
       if (t !== type) return refuse('other-type', `${t} em ${n} ${n === 1 ? 'nota' : 'notas'} fora do grupo`)
     }
     for (const [t, b] of bases) if (t !== type) return refuse('other-type', `${t} na base ${b}`)
+    const n = a.unreadOutside
+    if (n > 0 && lookupPropertyType(a.config, name) === undefined) {
+      return refuse('other-type', `tipo desconhecido em ${n} ${n === 1 ? 'nota que não pôde ser lida' : 'notas que não puderam ser lidas'}`)
+    }
     return null
   }
   // Chave existente que a operação muda ou tira.
@@ -549,11 +617,8 @@ function decide(a: Analysis, op: PropertyOp): Decision {
     if (isHiddenProperty(key, true) || (strict && LIST_NAME_RE.test(key))) return refuse('reserved')
     if (!inGroup(key)) return refuse('name', 'A propriedade não existe nesta base')
     if (!strict) return null
-    if (readsFilter(key)) return refuse('filter')
-    if (view.isProtected(key)) return refuse('protected')
-    if (isReadonlyProperty(a.config, key)) return refuse('readonly')
-    if (isTitleOrCover(key, a.vault)) return refuse('title-property')
-    return null
+    const lock = keyLock(key, { vault: a.vault, config: a.config, view, filterKeys: a.group.filterKeys })
+    return lock ? refuse(lock) : null
   }
 
   switch (op.kind) {
@@ -574,7 +639,7 @@ function decide(a: Analysis, op: PropertyOp): Decision {
       // Nenhuma nota do grupo tem o nome novo (`exists`); se nenhuma do vault tem, a declaração
       // dele no `types.json` sobrou e mudaria o tipo das notas renomeadas.
       const dropType =
-        !fromType && !sameName && lookupPropertyType(a.config, to) !== undefined && !a.usesKey(to)
+        !fromType && !sameName && lookupPropertyType(a.config, to) !== undefined && !a.usesKey(to) && !a.anyUnread
       return {
         ok: true,
         plan: { kind: 'rename', key: op.key, to, ...(fromType ? { fromType } : {}), ...(dropType ? { dropType } : {}) },
@@ -583,10 +648,13 @@ function decide(a: Analysis, op: PropertyOp): Decision {
     case 'duplicate': {
       const r = checkExisting(op.key, false)
       if (r) return r
-      // A grafia do disco; o nome da cópia não pode ser usado por nota nenhuma do vault.
+      // A grafia do disco; o nome da cópia não pode ser usado por nota nenhuma do vault. Com nota não
+      // lida, um nome que o `types.json` declara também não serve: ela pode usá-lo.
       const spelling = groupKeys(a, op.key)[0]?.key ?? op.key
+      const taken = (name: string) =>
+        inGroup(name) || a.usesKey(name) || (a.anyUnread && lookupPropertyType(a.config, name) !== undefined)
       let copy = `${spelling} (cópia)`
-      for (let n = 2; inGroup(copy) || a.usesKey(copy); n++) copy = `${spelling} (cópia ${n})`
+      for (let n = 2; taken(copy); n++) copy = `${spelling} (cópia ${n})`
       if (invalidName(copy)) return refuse('name', 'O nome da cópia passaria do limite')
       if (reservedName(copy, a.vault)) return refuse('reserved')
       if (readsFilter(copy)) return refuse('filter')
@@ -856,7 +924,33 @@ function skippedOf(a: Analysis): OpPreview['skipped'] {
   const out: OpPreview['skipped'] = []
   if (a.conflicts > 0) out.push({ reason: 'conflict', count: a.conflicts })
   if (a.hidden > 0) out.push({ reason: 'hidden', count: a.hidden })
+  if (a.unread.size > 0) out.push({ reason: 'unreadable', count: a.unread.size })
   return out
+}
+
+/**
+ * O que impede uma mudança só de configuração na base `base`: `'base'` quando há operação em
+ * andamento ou parada nela (ou numa base que não se sabe); `'running'` quando há uma rodando neste
+ * processo noutra base, que segura a fila do vault até o fim e faria a mudança esperar por ela
+ * inteira. Pergunta-se fora da fila e de novo dentro dela (`inLock`), onde só a pendência em disco
+ * conta: uma reserva deste processo, então atrás na fila, ainda não fez nada.
+ */
+export async function operationBlocksConfig(
+  slug: string, base: string, inLock = false,
+): Promise<'base' | 'running' | null> {
+  const same = (b: string | undefined) => b === undefined || b === base || foldKey(b) === foldKey(base)
+  const slot = state().slots.get(slug)
+  // Uma que ainda analisa o vault não tem base: não se sabe se é esta, e o vault está ocupado.
+  if (!inLock && slot?.running) return slot.status.base !== undefined && same(slot.status.base) ? 'base' : 'running'
+  let read: PendingRead
+  try {
+    read = await readPending(slug)
+  } catch {
+    return 'base' // presa além das tentativas: não se sabe de que base é
+  }
+  if (read.kind === 'none') return null
+  if (read.kind === 'malformed') return 'base'
+  return same(read.pending.base) ? 'base' : null
 }
 
 // A pendência ou a operação em memória que impede começar outra. `self`: a reserva de quem
@@ -957,6 +1051,15 @@ export function getOperation(slug: string): OpStatus {
   return slot ? copyStatus(slot.status) : { ...IDLE, failures: [] }
 }
 
+/**
+ * Marca opaca da última operação reservada no vault por este processo: muda a cada início que
+ * passa da reserva. Quem espera na fila do vault compara a de antes com a de depois para saber
+ * se uma operação começou (e talvez terminou) enquanto esperava.
+ */
+export function operationToken(slug: string): object | undefined {
+  return state().slots.get(slug)
+}
+
 /** Espera a operação do vault que está rodando neste processo terminar (script e testes). */
 export function operationDone(slug: string): Promise<OpStatus> {
   return state().slots.get(slug)?.done ?? Promise.resolve(getOperation(slug))
@@ -1032,6 +1135,10 @@ interface RunContext {
   plan: OpPlan
   pending: PendingOperation
   slot: Slot
+  /** As que não se leram na análise, com o motivo: não se aplicam. Ausente (Continuar): confere antes. */
+  unread?: Map<string, string>
+  /** Quem pediu a rodada, para o log; ausente = quem começou. */
+  by?: string
 }
 
 // A pendência ainda é deste dono? Ausente ou de outro dono, não. Uma que não se lê (JSON pela
@@ -1091,9 +1198,10 @@ function noteUsesKey(n: Pick<VaultNote, 'frontmatter' | 'block'>, key: string): 
   return variantsOf(Object.keys(n.frontmatter), key).length > 0 || (n.block !== undefined && blockCites(n.block, key))
 }
 
-// Alguma `.md` do vault (escondidas e `_comments/` inclusive, que o Obsidian também vê) usa a chave?
+// Alguma `.md` do vault (escondidas e `_comments/` inclusive, que o Obsidian também vê) usa a chave? A
+// que não se lê conta como uso.
 async function keyUsedInVault(vaultPath: string, key: string): Promise<boolean> {
-  for await (const n of vaultNotes(vaultPath)) if (noteUsesKey(n, key)) return true
+  for await (const n of vaultNotes(vaultPath)) if (n.unread !== undefined || noteUsesKey(n, key)) return true
   return false
 }
 
@@ -1146,12 +1254,17 @@ type ConfigContext = Omit<RunContext, 'pending' | 'slot'> & { base: string }
 /** `transient`: passa sozinha, então vale tentar de novo. */
 type ConfigFailure = PendingFailure & { transient: boolean }
 
-// Passa sozinha: arquivo preso por outro programa, ou 409 de quem muda o arquivo ao mesmo tempo. Falta
-// de permissão (arquivo ou pasta) não passa, e dá EPERM/EACCES como algumas travas: arquivo preso dá
-// EBUSY ao abrir, e só o `rename` do Windows por cima de um arquivo aberto dá EPERM; aí quem decide é
-// abrir o arquivo para gravar, que a permissão (ou o somente leitura) também nega.
+// Falhas do sistema que passam sozinhas: disco cheio, descritores esgotados, entrada e saída, rede.
+const TRANSIENT_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', 'EIO', 'EAGAIN', 'ETIMEDOUT', 'UNKNOWN'])
+
+// Passa sozinha: arquivo preso por outro programa, 409 de quem muda o arquivo ao mesmo tempo, ou uma das
+// falhas do sistema acima. Falta de permissão (arquivo ou pasta) não passa, e dá EPERM/EACCES como
+// algumas travas: arquivo preso dá EBUSY ao abrir, e só o `rename` do Windows por cima de um arquivo
+// aberto dá EPERM; aí quem decide é abrir o arquivo para gravar, que a permissão (ou o somente leitura)
+// também nega.
 function isTransient(e: unknown, abs: string): boolean {
   if (e instanceof PropertyError && e.status === 409) return true
+  if (TRANSIENT_CODES.has(codeOf(e)) || (e instanceof Error && TRANSIENT_CODES.has(codeOf(e.cause)))) return true
   const lock = isLocked(e) ? e : e instanceof Error && isLocked(e.cause) ? e.cause : undefined
   if (lock === undefined) return false
   if (codeOf(lock) === 'EBUSY') return true
@@ -1315,13 +1428,56 @@ function describe(plan: OpPlan): string {
 }
 
 // Fim de uma rodada (início, Continuar, Abandonar): uma linha de log e um build só.
-function finishRun(vault: VaultConfig, slot: Slot, pending: PendingOperation, plan: OpPlan | null, what: string, failures: number): void {
+// `by`: quem pediu esta rodada (Continuar e Abandonar pela tela); sem ele, quem começou a operação.
+function finishRun(
+  vault: VaultConfig, slot: Slot, pending: PendingOperation, plan: OpPlan | null, what: string, failures: number, by?: string,
+): void {
   console.log(
-    `[properties] ${what} ${yamlString(pending.username)} ${yamlString(vault.slug)} ${yamlString(pending.base)} ${plan ? describe(plan) : '(plano ilegível)'} ` +
+    `[properties] ${what} ${yamlString(by ?? pending.username)} ${yamlString(vault.slug)} ${yamlString(pending.base)} ${plan ? describe(plan) : '(plano ilegível)'} ` +
       `${pending.written.length}/${pending.notes.length} falhas ${failures}`,
   )
   slot.rebuild = runRebuild(vault.slug, { first: pending.written.slice(0, 20) })
   slot.rebuild.catch(() => undefined)
+}
+
+// As notas que não se leram na análise, conferidas de novo (Continuar e Abandonar): a que se lê e é do
+// grupo segue como as outras; a que se lê e não é, ou sumiu, sai da operação (`out`); a que ainda não
+// se lê fica com o motivo (`failed`), e assim todas quando não dá para conferir a base.
+async function recheckUnread(vault: VaultConfig, pending: PendingOperation): Promise<{ failed: Map<string, string>; out: Set<string> }> {
+  const failed = new Map<string, string>()
+  const out = new Set<string>()
+  const list = (pending.unread ?? []).filter(p => pending.remaining.includes(p))
+  if (list.length === 0) return { failed, out }
+  let a: Analysis
+  try {
+    a = await analyze(vault, pending.base)
+  } catch (e) {
+    const reason = e instanceof PropertyError ? e.message : 'A nota não pôde ser conferida'
+    return { failed: new Map(list.map(p => [p, reason])), out }
+  }
+  const inGroup = new Set(a.notes)
+  for (const p of list) {
+    if (!a.group.supported) failed.set(p, REFUSAL_MESSAGES['unsupported-base'])
+    else if (a.unread.has(p)) failed.set(p, a.unread.get(p)!)
+    else if (!inGroup.has(p)) out.add(p)
+  }
+  return { failed, out }
+}
+
+const setUnread = (pending: PendingOperation, paths: string[]): void => {
+  if (paths.length > 0) pending.unread = paths
+  else delete pending.unread
+}
+
+/** Confere as não lidas e põe o resultado na pendência. Devolve as que ainda não se aplicam. */
+async function settleUnread(vault: VaultConfig, pending: PendingOperation): Promise<Map<string, string>> {
+  const { failed, out } = await recheckUnread(vault, pending)
+  setUnread(pending, [...failed.keys()])
+  if (out.size > 0) {
+    pending.notes = pending.notes.filter(p => !out.has(p))
+    pending.remaining = pending.remaining.filter(p => !out.has(p))
+  }
+  return failed
 }
 
 async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
@@ -1351,10 +1507,13 @@ async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
   }
   try {
     await persist()
+    const unread = ctx.unread ?? (await settleUnread(vault, pending))
     for (const p of [...pending.remaining]) {
       stopIfLost()
       await opHooks.beforeNote(p)
-      const outcome = await applyToNote(noteCtx, p)
+      const unreadReason = unread.get(p)
+      const outcome: NoteOutcome =
+        unreadReason !== undefined ? { kind: 'fail', reason: unreadReason } : await applyToNote(noteCtx, p)
       await opHooks.afterNote(p)
       setWriting(p, outcome.kind === 'fail' ? done.get(p) : undefined)
       if (outcome.kind === 'written') pending.written.push(p)
@@ -1387,7 +1546,7 @@ async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
       pending.stamp = Date.now()
       await writePending(vault.slug, pending)
     }
-    finishRun(vault, slot, pending, ctx.plan, what, failures.length)
+    finishRun(vault, slot, pending, ctx.plan, what, failures.length, ctx.by)
     const status = statusOf({ ...pending, failures }, failures.length === 0 ? 'done' : 'incomplete')
     return failures.length === 0 ? { ...status, done: pending.notes.length } : status
   } finally {
@@ -1424,7 +1583,8 @@ async function prepareStart(vault: VaultConfig, base: string, op: PropertyOp, co
     if (preview.lost > confirmedLost) throw new OperationLostChanged(preview)
   }
   if (!decision.ok) throw new OperationRefused(decision.code, decision.detail)
-  return { base: a.base, notes: a.notes, plan: decision.plan, config: a.config, ig: a.ig, allBases: a.bases.all }
+  const notes = [...a.notes, ...a.unread.keys()].sort(compareText)
+  return { base: a.base, notes, unread: a.unread, plan: decision.plan, config: a.config, ig: a.ig, allBases: a.bases.all }
 }
 
 /**
@@ -1480,6 +1640,7 @@ export function startOperation(
       pending.plan = { ...ready.plan } as unknown as Record<string, unknown>
       pending.notes = [...ready.notes]
       pending.remaining = [...ready.notes]
+      setUnread(pending, [...ready.unread.keys()])
       delete pending.preparing
       pending.stamp = Date.now()
       await writePending(vault.slug, pending)
@@ -1494,7 +1655,8 @@ export function startOperation(
       }
       throw e
     }
-    const ctx: RunContext = { vault, config: ready.config, ig: ready.ig, allBases: ready.allBases, plan: ready.plan, pending, slot }
+    const { config, ig, allBases, plan, unread } = ready
+    const ctx: RunContext = { vault, config, ig, allBases, plan, pending, slot, unread }
     started(statusOf(pending, 'running'))
     return execute(ctx, 'op')
   })
@@ -1583,9 +1745,11 @@ export async function previewContinue(vault: VaultConfig): Promise<OpPreview | n
   const plan = p.preparing ? null : parsePlan(p.plan)
   const done = doneNotes(p)
   const ig = loadVaultIgnore(vault.path)
+  const { failed, out } = await recheckUnread(vault, p)
   let changed = 0
   let lost = 0
   for (const n of plan ? p.remaining : []) {
+    if (failed.has(n) || out.has(n)) continue
     try {
       const note = await readNote(vault.path, n, ig)
       if (typeof note === 'string') continue
@@ -1600,11 +1764,11 @@ export async function previewContinue(vault: VaultConfig): Promise<OpPreview | n
   }
   const busy = await busyRefusal(vault.slug)
   return {
-    total: p.remaining.length,
+    total: p.remaining.length - out.size,
     changed,
     lost,
     outside: 0,
-    skipped: [],
+    skipped: failed.size > 0 ? [{ reason: 'unreadable', count: failed.size }] : [],
     warnings: [],
     ...(busy?.code === 'running' ? { refusal: { code: 'running' as const } } : {}),
   }
@@ -1614,7 +1778,7 @@ export async function previewContinue(vault: VaultConfig): Promise<OpPreview | n
  * Retoma a pendência parada: refaz só as notas que faltam e grava a configuração, se ainda não
  * estava gravada.
  */
-export function continueOperation(vault: VaultConfig): Promise<OpStatus> {
+export function continueOperation(vault: VaultConfig, opts: { username?: string } = {}): Promise<OpStatus> {
   return launch(vault, async (slot, started) => {
     const pending = (await takeOver(vault.slug, 'throw'))!
     if (pending.preparing) {
@@ -1624,7 +1788,7 @@ export function continueOperation(vault: VaultConfig): Promise<OpStatus> {
     }
     const plan = parsePlan(pending.plan)
     pending.failures = []
-    const ctx: RunContext = { vault, ...(await runContext(vault, pending.base, plan)), pending, slot }
+    const ctx: RunContext = { vault, ...(await runContext(vault, pending.base, plan)), pending, slot, by: opts.username }
     started(statusOf(pending, 'running'))
     return execute(ctx, 'continue')
   })
@@ -1637,7 +1801,7 @@ export function continueOperation(vault: VaultConfig): Promise<OpStatus> {
  * configuração (`isTransient`) mantém a pendência, para tentar de novo: Abandonar não pode prender o
  * vault.
  */
-export function abandonOperation(vault: VaultConfig): Promise<OpStatus> {
+export function abandonOperation(vault: VaultConfig, opts: { username?: string } = {}): Promise<OpStatus> {
   return launch(vault, async slot => {
     const pending = await takeOver(vault.slug, 'null')
     if (pending === null) {
@@ -1660,12 +1824,13 @@ export function abandonOperation(vault: VaultConfig): Promise<OpStatus> {
         { path: pending.base, reason: UNREADABLE_PLAN },
         ...pending.remaining.map(p => ({ path: p, reason: 'Não conferida' })),
       ]
-      finishRun(vault, slot, pending, null, 'abandon', failures.length)
+      finishRun(vault, slot, pending, null, 'abandon', failures.length, opts.username)
       return { ...statusOf(pending, 'done'), failures }
     }
     const ig = loadVaultIgnore(vault.path)
     const done = doneNotes(pending)
     const left: { path: string; reason: string }[] = []
+    await settleUnread(vault, pending)
     for (const p of pending.remaining) {
       // A nota gravada logo antes de uma queda ainda está em `remaining`, mas já tem a operação.
       const note = await readNote(vault.path, p, ig).catch(() => null)
@@ -1688,11 +1853,11 @@ export function abandonOperation(vault: VaultConfig): Promise<OpStatus> {
       pending.failures = failures
       pending.stamp = Date.now()
       await writePending(vault.slug, pending)
-      finishRun(vault, slot, pending, plan, 'abandon', pending.failures.length)
+      finishRun(vault, slot, pending, plan, 'abandon', pending.failures.length, opts.username)
       return statusOf(pending, 'incomplete')
     }
     await removePending(vault.slug)
-    finishRun(vault, slot, pending, plan, 'abandon', failures.length)
+    finishRun(vault, slot, pending, plan, 'abandon', failures.length, opts.username)
     return { ...statusOf(pending, 'done'), failures }
   })
 }

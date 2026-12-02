@@ -11,6 +11,8 @@ export interface BaseNote {
   folder: string
   ext: string
   frontmatter: Record<string, unknown>
+  /** A nota não pôde ser lida: o que o filtro pergunta sobre as propriedades dela é indefinido. */
+  unread?: true
 }
 
 export type BaseFilter =
@@ -472,13 +474,14 @@ export function evalBaseFilter(filter: BaseFilter, note: BaseNote): boolean | nu
       return folder.includes(want)
     }
     case 'present':
-      return isPresent(lookup(note, filter.key))
+      return note.unread ? null : isPresent(lookup(note, filter.key))
     case 'eq': {
+      if (note.unread) return null
       const v = eqValue(lookup(note, filter.key), filter.value)
       return filter.negate ? not3(v) : v
     }
     case 'contains':
-      return containsValue(lookup(note, filter.key), filter.value)
+      return note.unread ? null : containsValue(lookup(note, filter.key), filter.value)
   }
 }
 

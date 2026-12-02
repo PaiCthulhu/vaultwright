@@ -1,0 +1,478 @@
+// @vitest-environment jsdom
+import React from 'react'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { render, cleanup, act, fireEvent } from '@testing-library/react'
+
+const router = { push: vi.fn(), refresh: vi.fn() }
+vi.mock('next/navigation', () => ({ useRouter: () => router }))
+vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'dark' }) }))
+
+import { I18nProvider } from '@/components/i18n/I18nProvider'
+import { PropertiesBlock, type PropertiesEditContext } from '@/components/viewer/PropertiesBlock'
+import { isUserBusy } from '@/lib/page-watch'
+import type { PageProperty } from '@/builder/types'
+import type { OpStatus } from '@/lib/property-ops'
+
+const BASE = 'Notes/My Base.base'
+const ROWS: PageProperty[] = [
+  { key: 'status', type: 'text', value: 'todo', html: '<span class="vault-prop-chip">todo</span>', select: true },
+  { key: 'rating', type: 'number', value: 3, html: '3' },
+  { key: 'ID', type: 'text', value: 'a1', html: 'a1', locked: 'readonly' },
+]
+const CONFIG = { version: 'v1', base: { order: [], properties: {} }, uses: {}, locks: { ID: 'readonly' }, otherBase: {} }
+const PREVIEW = { total: 4, changed: 3, lost: 0, outside: 0, skipped: [], warnings: [] }
+const RUNNING: OpStatus = { state: 'running', base: BASE, op: { kind: 'delete', key: 'rating' }, done: 1, total: 4, failures: [] }
+const STOPPED: OpStatus = { ...RUNNING, state: 'incomplete', done: 3 }
+
+const edit = (operation?: OpStatus): PropertiesEditContext => ({
+  slug: 'my-vault', pagePath: 'Games/N1', base: BASE, manage: { base: BASE, ...(operation ? { operation } : {}) },
+})
+const view = (e?: PropertiesEditContext, rows: PageProperty[] = ROWS) => (
+  <I18nProvider locale="pt-BR">
+    <PropertiesBlock properties={rows} edit={e} showLocks={e !== undefined} />
+  </I18nProvider>
+)
+
+// ─── fetch em stub: respostas em fila, na ordem das chamadas ───────────────────
+type Reply = { status: number; body: unknown }
+type Call = { url: string; method: string; body: unknown }
+let calls: Call[] = []
+let replies: Array<Reply | Promise<Reply>> = []
+
+beforeEach(() => {
+  calls = []
+  replies = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    calls.push({ url, method: init.method ?? 'GET', body: init.body ? JSON.parse(String(init.body)) : undefined })
+    const next = replies.shift()
+    if (!next) throw new Error('sem resposta para ' + url)
+    const r = await next
+    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } })
+  }))
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+function defer(): { promise: Promise<Reply>; resolve: (r: Reply) => void } {
+  let resolve!: (r: Reply) => void
+  const promise = new Promise<Reply>(r => { resolve = r })
+  return { promise, resolve }
+}
+
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0))
+  })
+}
+
+const keyButton = (el: HTMLElement, key: string) =>
+  Array.from(el.querySelectorAll<HTMLButtonElement>('.vault-prop-keybtn')).find(b => b.textContent === key)!
+const popup = (el: HTMLElement) => el.querySelector<HTMLElement>('.vault-prop-keymenu')
+const items = (el: HTMLElement) =>
+  Array.from(el.querySelectorAll<HTMLElement>('.vault-prop-keymenu [role^="menuitem"]'))
+const item = (el: HTMLElement, label: string) =>
+  items(el).find(i => i.textContent === label) ?? items(el).find(i => i.textContent?.startsWith(label))!
+const button = (el: HTMLElement, label: string) =>
+  Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === label)
+const keysShown = (el: HTMLElement) =>
+  Array.from(el.querySelectorAll('.vault-prop .vault-prop-key')).map(k => k.textContent)
+
+async function openMenu(el: HTMLElement, key: string, config: unknown = CONFIG) {
+  replies.push({ status: 200, body: config })
+  fireEvent.click(keyButton(el, key))
+  await flush()
+}
+
+describe('quem vê o menu', () => {
+  it('leitor e nota sem base não têm controle nenhum', () => {
+    const reader = render(view())
+    expect(reader.container.querySelector('.vault-prop-keybtn, .vault-prop-add-btn, .vault-prop-op')).toBeNull()
+    reader.unmount()
+    const noBase = render(view({ slug: 'my-vault', pagePath: 'Games/N1' }))
+    expect(noBase.container.querySelector('.vault-prop-keybtn, .vault-prop-add-btn, .vault-prop-op')).toBeNull()
+    expect(calls).toEqual([])
+  })
+
+  it('o nome é texto, nunca HTML', () => {
+    const rows: PageProperty[] = [{ key: '<b>x</b>', type: 'text', value: 'a', html: 'a' }]
+    const { container } = render(view(edit(), rows))
+    expect(keyButton(container, '<b>x</b>')).toBeTruthy()
+    expect(container.querySelector('.vault-prop-key b')).toBeNull()
+  })
+})
+
+describe('abrir e fechar', () => {
+  it('clique no nome abre o menu, que lê a configuração da base; aberto conta em isUserBusy', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    expect(calls[0].url).toBe('/api/vault/my-vault/property-config?base=Notes%2FMy%20Base.base')
+    expect(popup(container)?.classList.contains('is-open')).toBe(true)
+    expect(popup(container)?.getAttribute('aria-label')).toBe('Propriedade rating')
+    expect(keyButton(container, 'rating').getAttribute('aria-expanded')).toBe('true')
+    expect(isUserBusy(document, 0, 1e12)).toBe(true)
+  })
+
+  it('Enter no nome abre', async () => {
+    const { container } = render(view(edit()))
+    replies.push({ status: 200, body: CONFIG })
+    fireEvent.keyDown(keyButton(container, 'rating'), { key: 'Enter' })
+    await flush()
+    expect(popup(container)).not.toBeNull()
+  })
+
+  it('Esc fecha e o foco volta ao nome', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(popup(container)).toBeNull()
+    expect(document.activeElement).toBe(keyButton(container, 'rating'))
+    expect(isUserBusy(document, 0, 1e12)).toBe(false)
+  })
+
+  it('clique fora fecha e o foco volta ao nome', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    fireEvent.mouseDown(document.body)
+    expect(popup(container)).toBeNull()
+    expect(document.activeElement).toBe(keyButton(container, 'rating'))
+  })
+
+  it('setas navegam entre o nome e os itens', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    const name = container.querySelector<HTMLInputElement>('.vault-prop-keymenu-name')!
+    expect(document.activeElement).toBe(name)
+    expect(name.value).toBe('rating')
+    const seen: string[] = []
+    for (let i = 0; i < 5; i++) {
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+      seen.push(document.activeElement === name ? 'nome' : document.activeElement!.textContent!)
+    }
+    expect(seen).toEqual(['Tipo', 'Visibilidade', 'Duplicar', 'Excluir', 'nome'])
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+    expect(document.activeElement!.textContent).toBe('Excluir')
+  })
+})
+
+describe('itens bloqueados', () => {
+  it('chave travada: o item fica apagado com o motivo e não faz nada', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'ID')
+    const name = container.querySelector<HTMLInputElement>('.vault-prop-keymenu-name')!
+    expect(name.readOnly).toBe(true)
+    expect(name.getAttribute('aria-disabled')).toBe('true')
+    for (const label of ['Tipo', 'Excluir']) {
+      expect(item(container, label).getAttribute('aria-disabled')).toBe('true')
+      expect(item(container, label).textContent).toContain('Somente leitura')
+    }
+    fireEvent.click(item(container, 'Excluir'))
+    fireEvent.keyDown(name, { key: 'Enter' })
+    await flush()
+    expect(calls).toHaveLength(1)
+    expect(item(container, 'Visibilidade').getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it('operação em andamento no vault: os itens de operação ficam apagados', async () => {
+    const { container } = render(view(edit(RUNNING)))
+    await openMenu(container, 'status')
+    for (const label of ['Tipo', 'Duplicar', 'Excluir']) {
+      expect(item(container, label).getAttribute('aria-disabled')).toBe('true')
+      expect(item(container, label).textContent).toContain('Há uma operação em andamento neste vault')
+    }
+  })
+})
+
+describe('operações com confirmação', () => {
+  it('renomear: Enter no nome mostra a prévia com as contagens, a perda em destaque, e inicia', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    const name = container.querySelector<HTMLInputElement>('.vault-prop-keymenu-name')!
+    fireEvent.change(name, { target: { value: 'score' } })
+    replies.push({
+      status: 200,
+      body: { ...PREVIEW, lost: 2, outside: 1, skipped: [{ reason: 'conflict', count: 1 }], warnings: ['formula'] },
+    })
+    fireEvent.keyDown(name, { key: 'Enter' })
+    await flush()
+    expect(calls[1]).toEqual({
+      url: '/api/vault/my-vault/property-ops/preview', method: 'POST',
+      body: { base: BASE, op: { kind: 'rename', key: 'rating', to: 'score' } },
+    })
+    const text = popup(container)!.textContent!
+    expect(text).toContain('Renomear "rating" para "score"')
+    expect(text).toContain('Notas que mudam: 3 de 4')
+    expect(container.querySelector('.vault-prop-op-lost')?.textContent).toBe('Notas que perdem valor: 2')
+    expect(text).toContain('Ficam de fora, em mais de uma base: 1')
+    expect(text).toContain('Notas fora da base com essa propriedade (não mudam): 1')
+    expect(text).toContain('Uma fórmula da base lê essa propriedade e não será atualizada')
+    replies.push({ status: 202, body: { ...RUNNING, op: { kind: 'rename', key: 'rating', to: 'score' } } })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    expect(calls[2]).toEqual({
+      url: '/api/vault/my-vault/property-ops', method: 'POST',
+      body: { base: BASE, op: { kind: 'rename', key: 'rating', to: 'score' }, confirmedLost: 2 },
+    })
+    expect(popup(container)).toBeNull()
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+  })
+
+  it('tipo: o atual vem marcado, Relação não se escolhe, e outro pede a prévia de retype', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    fireEvent.click(item(container, 'Tipo'))
+    expect(item(container, 'Número').getAttribute('aria-checked')).toBe('true')
+    expect(item(container, 'Relação').getAttribute('aria-disabled')).toBe('true')
+    replies.push({ status: 200, body: PREVIEW })
+    fireEvent.click(item(container, 'Texto'))
+    await flush()
+    expect(calls[1].body).toEqual({ base: BASE, op: { kind: 'retype', key: 'rating', format: 'text' } })
+    expect(popup(container)!.textContent).toContain('Mudar "rating" para Texto')
+    expect(container.querySelector('.vault-prop-op-lost')).toBeNull()
+    fireEvent.click(button(container, 'Cancelar')!)
+    expect(item(container, 'Tipo')).toBeTruthy()
+    expect(calls).toHaveLength(2)
+  })
+
+  it('excluir: confirmação com a perda; a recusa da prévia aparece sem Confirmar', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    replies.push({ status: 200, body: { ...PREVIEW, refusal: { code: 'other-type', detail: 'number em 2 notas fora do grupo' } } })
+    fireEvent.click(item(container, 'Excluir'))
+    await flush()
+    expect(calls[1].body).toEqual({ base: BASE, op: { kind: 'delete', key: 'rating' } })
+    expect(popup(container)!.textContent).toContain('Esse nome é usado fora da base com outro tipo: number em 2 notas fora do grupo')
+    expect(button(container, 'Confirmar')).toBeUndefined()
+  })
+
+  it('perda maior no início: mostra a prévia nova e confirma de novo com ela', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    replies.push({ status: 200, body: { ...PREVIEW, lost: 1 } })
+    fireEvent.click(item(container, 'Excluir'))
+    await flush()
+    replies.push({ status: 409, body: { error: 'x', code: 'lost', preview: { ...PREVIEW, lost: 5 } } })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    expect(popup(container)!.textContent).toContain('Mais valores se perderiam do que você confirmou')
+    expect(container.querySelector('.vault-prop-op-lost')?.textContent).toBe('Notas que perdem valor: 5')
+    replies.push({ status: 202, body: RUNNING })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    expect(calls[3].body).toEqual({ base: BASE, op: { kind: 'delete', key: 'rating' }, confirmedLost: 5 })
+  })
+})
+
+describe('visibilidade', () => {
+  it('salva na hora: a linha vai para trás do "mais" antes da resposta', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    fireEvent.click(item(container, 'Visibilidade'))
+    expect(item(container, 'Sempre').getAttribute('aria-checked')).toBe('true')
+    const answer = defer()
+    replies.push(answer.promise)
+    fireEvent.click(item(container, 'Ocultar'))
+    await flush()
+    expect(calls[1]).toEqual({
+      url: '/api/vault/my-vault/property-config', method: 'PATCH',
+      body: { base: BASE, version: 'v1', change: { kind: 'visibility', key: 'rating', visibility: 'hide' } },
+    })
+    expect(keysShown(container)).toEqual(['status', 'ID'])
+    expect(document.activeElement?.classList.contains('vault-prop-more')).toBe(true)
+    answer.resolve({ status: 200, body: { ...CONFIG, version: 'v2' } })
+    await flush()
+    expect(keysShown(container)).toEqual(['status', 'ID'])
+  })
+
+  it('409: volta o que era, avisa, mantém o menu e usa a versão nova', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'status')
+    fireEvent.click(item(container, 'Visibilidade'))
+    replies.push({ status: 409, body: { error: 'x', version: 'v9', base: { order: [], properties: {} } } })
+    fireEvent.click(item(container, 'Ocultar vazia'))
+    await flush()
+    expect(popup(container)).not.toBeNull()
+    expect(popup(container)!.textContent).toContain('A configuração mudou nesse meio-tempo')
+    replies.push({ status: 200, body: { ...CONFIG, version: 'v10' } })
+    fireEvent.click(item(container, 'Visibilidade'))
+    fireEvent.click(item(container, 'Ocultar vazia'))
+    await flush()
+    expect((calls[2].body as { version: string }).version).toBe('v9')
+  })
+})
+
+describe('+ Adicionar propriedade', () => {
+  it('nome e tipo, prévia, confirmação e início', async () => {
+    const { container } = render(view(edit()))
+    const add = container.querySelector<HTMLButtonElement>('.vault-prop-add-btn')!
+    expect(add.textContent).toBe('+ Adicionar propriedade')
+    fireEvent.click(add)
+    expect(isUserBusy(document, 0, 1e12)).toBe(true)
+    const name = container.querySelector<HTMLInputElement>('.vault-prop-add input')!
+    expect(document.activeElement).toBe(name)
+    const type = container.querySelector<HTMLSelectElement>('.vault-prop-add select')!
+    expect(type.querySelector<HTMLOptionElement>('option[value="relation"]')?.disabled).toBe(true)
+    fireEvent.change(name, { target: { value: 'mood' } })
+    fireEvent.change(type, { target: { value: 'select' } })
+    replies.push({ status: 200, body: PREVIEW })
+    fireEvent.click(button(container, 'Adicionar')!)
+    await flush()
+    expect(calls[0].body).toEqual({ base: BASE, op: { kind: 'create', key: 'mood', format: 'select' } })
+    expect(container.querySelector('.vault-prop-add')!.textContent).toContain('Adicionar "mood" (Seleção)')
+    replies.push({ status: 202, body: { ...RUNNING, op: { kind: 'create', key: 'mood', format: 'select' } } })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    expect(calls[1].body).toEqual({ base: BASE, op: { kind: 'create', key: 'mood', format: 'select' }, confirmedLost: 0 })
+    expect(container.querySelector('.vault-prop-add.is-open')).toBeNull()
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+  })
+
+  it('Esc fecha e o foco volta ao botão', () => {
+    const { container } = render(view(edit()))
+    const add = container.querySelector<HTMLButtonElement>('.vault-prop-add-btn')!
+    fireEvent.click(add)
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(container.querySelector('.vault-prop-add.is-open')).toBeNull()
+    expect(document.activeElement).toBe(container.querySelector('.vault-prop-add-btn'))
+  })
+})
+
+describe('faixa da operação', () => {
+  it('em andamento: mostra o progresso, acompanha e mostra o fim', async () => {
+    const { container } = render(view(edit(RUNNING)))
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+    replies.push({ status: 200, body: { ...RUNNING, state: 'done', done: 4 } })
+    await act(async () => { await new Promise(r => setTimeout(r, 1100)) })
+    await flush()
+    expect(calls[0].url).toBe('/api/vault/my-vault/property-ops')
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Notas atualizadas: 4')
+    fireEvent.click(button(container, 'Fechar')!)
+    expect(container.querySelector('.vault-prop-op')).toBeNull()
+  })
+
+  it('operação de outra base não aparece aqui', () => {
+    const { container } = render(view(edit({ ...STOPPED, base: 'Notes/Other.base' })))
+    expect(container.querySelector('.vault-prop-op')).toBeNull()
+  })
+
+  it('parada: Continuar mostra a prévia do que falta e retoma', async () => {
+    const { container } = render(view(edit(STOPPED)))
+    const strip = () => container.querySelector<HTMLElement>('.vault-prop-op')!
+    expect(strip().textContent).toContain('A operação parou no meio: 3 de 4 notas atualizadas')
+    replies.push({ status: 200, body: { ...PREVIEW, total: 1, changed: 1, lost: 1 } })
+    fireEvent.click(button(container, 'Continuar')!)
+    await flush()
+    expect(calls[0]).toEqual({ url: '/api/vault/my-vault/property-ops/preview', method: 'POST', body: { resume: true } })
+    expect(strip().classList.contains('is-confirming')).toBe(true)
+    expect(strip().textContent).toContain('Notas que mudam: 1 de 1')
+    expect(strip().querySelector('.vault-prop-op-lost')?.textContent).toBe('Notas que perdem valor: 1')
+    replies.push({ status: 202, body: RUNNING })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    expect(calls[1]).toEqual({ url: '/api/vault/my-vault/property-ops/resume', method: 'POST', body: { action: 'continue' } })
+    expect(strip().textContent).toContain('Atualizando notas: 1 de 4')
+  })
+
+  it('parada: Abandonar diz quantas ficam e, com falha, lista sem refazer a operação', async () => {
+    const { container } = render(view(edit(STOPPED)))
+    const strip = () => container.querySelector<HTMLElement>('.vault-prop-op')!
+    fireEvent.click(button(container, 'Abandonar')!)
+    expect(strip().textContent).toContain('Notas que ficam sem a operação: 1.')
+    expect(calls).toEqual([])
+    replies.push({
+      status: 200,
+      body: { ...STOPPED, state: 'done', failures: [{ path: BASE, reason: 'O .base não pôde ser atualizado' }] },
+    })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    expect(calls[0].body).toEqual({ action: 'abandon' })
+    expect(strip().textContent).toContain('3 de 4 atualizadas; não concluídas: 1')
+    expect(strip().querySelector('li')?.textContent).toBe('Notes/My Base.base: O .base não pôde ser atualizado')
+    expect(button(container, 'Tentar de novo')).toBeUndefined()
+    fireEvent.click(button(container, 'Fechar')!)
+    expect(container.querySelector('.vault-prop-op')).toBeNull()
+  })
+
+  it('início que a tela abandonou (Cancelar no meio) ainda mostra a operação', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    replies.push({ status: 200, body: PREVIEW })
+    fireEvent.click(item(container, 'Duplicar'))
+    await flush()
+    const start = defer()
+    replies.push(start.promise)
+    fireEvent.click(button(container, 'Confirmar')!)
+    fireEvent.click(button(container, 'Cancelar')!)
+    await act(async () => { start.resolve({ status: 202, body: RUNNING }) })
+    await flush()
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+  })
+
+  it('início que falha sem resposta relê o estado da operação', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    replies.push({ status: 200, body: PREVIEW })
+    fireEvent.click(item(container, 'Duplicar'))
+    await flush()
+    replies.push({ status: 409, body: { error: 'Há uma operação em andamento neste vault', code: 'running' } })
+    replies.push({ status: 200, body: RUNNING })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    await flush()
+    expect(calls.at(-1)?.url).toBe('/api/vault/my-vault/property-ops')
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando notas: 1 de 4')
+  })
+
+  it('parada resolvida em outra aba: abrir o menu relê o estado e desbloqueia', async () => {
+    const { container } = render(view(edit(STOPPED)))
+    replies.push({ status: 200, body: CONFIG })
+    replies.push({ status: 200, body: { state: 'idle', done: 0, total: 0, failures: [] } })
+    fireEvent.click(keyButton(container, 'rating'))
+    await flush()
+    expect(calls.map(c => c.url)).toEqual([
+      '/api/vault/my-vault/property-config?base=Notes%2FMy%20Base.base', '/api/vault/my-vault/property-ops',
+    ])
+    expect(container.querySelector('.vault-prop-op')).toBeNull()
+    expect(item(container, 'Duplicar').getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it('chave reservada (parent numa nota comum): Visibilidade desabilitada com o motivo', async () => {
+    const rows: PageProperty[] = [...ROWS, { key: 'parent', type: 'text', value: 'x', html: 'x' }]
+    const { container } = render(view(edit(), rows))
+    await openMenu(container, 'parent', { ...CONFIG, locks: { parent: 'reserved' } })
+    const vis = item(container, 'Visibilidade')
+    expect(vis.getAttribute('aria-disabled')).toBe('true')
+    expect(vis.querySelector('.vault-prop-keymenu-why')?.textContent).toBe('Reservada pelo app')
+  })
+
+  it('o foco que sai do menu para outro controle fecha o menu', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    fireEvent.focusOut(document.activeElement!, { relatedTarget: outside })
+    expect(popup(container)).toBeNull()
+    outside.remove()
+  })
+
+  it('refresh que traz o vault sem operação apaga a parada local', () => {
+    const { container, rerender } = render(view(edit(STOPPED)))
+    expect(container.querySelector('.vault-prop-op')).not.toBeNull()
+    rerender(view(edit()))
+    expect(container.querySelector('.vault-prop-op')).toBeNull()
+  })
+
+  it('terminou com falhas: lista, Tentar de novo retoma o que falhou', async () => {
+    const failed: OpStatus = { ...STOPPED, failures: [{ path: 'Games/N2', reason: 'A nota mudou' }] }
+    const { container } = render(view(edit(failed)))
+    const strip = container.querySelector<HTMLElement>('.vault-prop-op')!
+    expect(strip.textContent).toContain('3 de 4 atualizadas; falharam: 1')
+    expect(strip.querySelector('li')?.textContent).toBe('Games/N2: A nota mudou')
+    expect(button(container, 'Abandonar')).toBeTruthy()
+    replies.push({ status: 200, body: PREVIEW })
+    fireEvent.click(button(container, 'Tentar de novo')!)
+    await flush()
+    expect(calls[0].body).toEqual({ resume: true })
+  })
+})

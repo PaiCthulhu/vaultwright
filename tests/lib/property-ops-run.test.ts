@@ -835,6 +835,41 @@ describe('segunda rodada de correção', () => {
       expect(v.read(BASE)).toContain('note.nota')
     })
 
+    // Falhas do sistema que passam sozinhas (disco cheio, descritores esgotados, rede): a pendência
+    // fica, porque sem ela a configuração não tem mais quem a grave.
+    describe.each(['ENOSPC', 'EMFILE', 'ENFILE', 'EIO', 'EAGAIN', 'ETIMEDOUT', 'UNKNOWN'])('%s', code => {
+      it.each(files)('ao ler (%s): a pendência fica incompleta, e depois conclui', async (_name, file) => {
+        await crashAt(rename)
+        const off = onRead(abs(file), () => {
+          throw errno(code)
+        })
+        const s = await abandonOperation(v.vault)
+        off()
+        expect(s.state).toBe('incomplete')
+        expect(s.failures.some(f => f.path === file)).toBe(true)
+        expect(fs.existsSync(pendingPath())).toBe(true)
+        const again = await abandonOperation(v.vault)
+        expect(again.state).toBe('done')
+        expect(entry(v).order).toEqual(['nota', 'genre'])
+        expect(types(v)).toMatchObject({ nota: 'number' })
+        expect(v.read(BASE)).toContain('note.nota')
+      })
+
+      it('ao gravar o temporário: a pendência fica incompleta', async () => {
+        await crashAt(rename)
+        const writeFile = fsp.writeFile as (...x: unknown[]) => Promise<void>
+        const spy = vi.spyOn(fsp, 'writeFile').mockImplementation((async (f: unknown, ...r: unknown[]) => {
+          if (typeof f === 'string' && path.resolve(f).startsWith(path.resolve(v.dir))) throw errno(code)
+          return writeFile(f, ...r)
+        }) as typeof fsp.writeFile)
+        const s = await abandonOperation(v.vault)
+        spy.mockRestore()
+        expect(s.state).toBe('incomplete')
+        expect(fs.existsSync(pendingPath())).toBe(true)
+        expect((await abandonOperation(v.vault)).state).toBe('done')
+      })
+    })
+
     const denied = (syscall: string) => Object.assign(errno('EPERM'), { syscall })
     it.each(files)('arquivo sem permissão de leitura (%s): não passa sozinho, e o Abandonar termina', async (_name, file) => {
       await crashAt(rename)
@@ -1091,5 +1126,48 @@ describe('segunda rodada de correção', () => {
       expect(runRebuild).not.toHaveBeenCalled()
       expect((await run(v, rename)).state).toBe('done')
     })
+  })
+})
+
+describe('quem pede Continuar ou Abandonar', () => {
+  const stop = async () => {
+    opHooks.afterNote = p => {
+      if (p === 'Games/N10') throw new Error('queda simulada')
+    }
+    await startOperation(v.vault, BASE, { kind: 'rename', key: 'rating', to: 'nota' }, { confirmedLost: 0, username: 'ana' })
+    await expect(operationDone('v')).rejects.toThrow()
+    opHooks.afterNote = () => {}
+    forgetOpsState()
+    agePending(root, 'v')
+  }
+  const lines = () => vi.mocked(console.log).mock.calls.map(c => String(c[0])).filter(l => l.startsWith('[properties]'))
+
+  it('a linha de log leva quem pediu, escapado; sem nome, a de quem começou', async () => {
+    await stop()
+    vi.mocked(console.log).mockClear()
+    await continueOperation(v.vault, { username: 'bia\n[properties] falso' })
+    await operationDone('v')
+    expect(lines()).toEqual([expect.stringMatching(/^\[properties\] continue "bia\\n\[properties\] falso" "v" /)])
+
+    const w = makeVault(root, 'w')
+    seed(w)
+    opHooks.afterNote = p => {
+      if (p === 'Games/N10') throw new Error('queda simulada')
+    }
+    await startOperation(w.vault, BASE, { kind: 'rename', key: 'rating', to: 'nota' }, { confirmedLost: 0, username: 'ana' })
+    await expect(operationDone('w')).rejects.toThrow()
+    opHooks.afterNote = () => {}
+    forgetOpsState()
+    agePending(root, 'w')
+    vi.mocked(console.log).mockClear()
+    await abandonOperation(w.vault)
+    expect(lines()).toEqual([expect.stringMatching(/^\[properties\] abandon "ana" "w" /)])
+  })
+
+  it('Abandonar com nome: a linha leva quem pediu', async () => {
+    await stop()
+    vi.mocked(console.log).mockClear()
+    await abandonOperation(v.vault, { username: 'carla' })
+    expect(lines()).toEqual([expect.stringMatching(/^\[properties\] abandon "carla" "v" /)])
   })
 })

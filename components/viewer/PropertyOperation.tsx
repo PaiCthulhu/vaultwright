@@ -1,0 +1,322 @@
+'use client'
+
+// Operações de estrutura no bloco Propriedades: o estado da operação do vault (acompanhado
+// enquanto roda), a configuração da base aberta no menu, o fluxo prévia → confirmação → início,
+// e a faixa que mostra o progresso, a operação parada e o resultado. Nomes de propriedade, de
+// base e de nota entram sempre como texto.
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useI18n } from '@/components/i18n/I18nProvider'
+import type { CreatableFormat, OpPreview, OpStatus, PropertyOp } from '@/lib/property-ops'
+import type { BaseConfigState, ConfigChange } from '@/lib/property-config'
+import {
+  fetchBaseConfig, fetchOperation, patchBaseConfig, previewResume, resumeOp, watchOperation,
+  type OpsFailure, type OpsResult,
+} from '@/lib/property-ops-client'
+import { foldKey } from '@/lib/nfc'
+
+type TFunc = (key: string, vars?: Record<string, string | number>) => string
+
+/** Os formatos que o menu e o "+ Adicionar" oferecem, na ordem da tela. Relação não se escolhe. */
+export const CREATABLE_FORMATS: readonly CreatableFormat[] = [
+  'text', 'number', 'select', 'multi-select', 'date', 'datetime', 'checkbox', 'url', 'email', 'phone',
+]
+
+const REFUSALS = new Set([
+  'name', 'reserved', 'exists', 'filter', 'protected', 'readonly', 'title-property', 'nested', 'other-base',
+  'other-type', 'unsupported-base', 'orphan', 'pending', 'running', 'disabled',
+])
+const SKIPPED = new Set(['conflict', 'hidden', 'unreadable'])
+const WARNINGS = new Set(['formula', 'view-filter', 'base-file'])
+const KINDS = new Set(['create', 'rename', 'duplicate', 'retype', 'delete'])
+
+export function refusalText(t: TFunc, code: string, detail?: string): string {
+  const text = REFUSALS.has(code) ? t('propertyOps.refusal.' + code) : t('propertyOps.error.refused')
+  return detail ? `${text}: ${detail}` : text
+}
+
+export function failureText(t: TFunc, f: OpsFailure): string {
+  if (f.status === 422 && f.code !== undefined) return refusalText(t, f.code, f.detail)
+  return t(f.errorKey)
+}
+
+export const kindText = (t: TFunc, op: PropertyOp): string =>
+  t(KINDS.has(op.kind) ? 'propertyOps.kind.' + op.kind : 'propertyOps.kind.other', { key: op.key })
+
+export const sameBase = (a: string | undefined, b: string): boolean =>
+  a === undefined || a === b || foldKey(a) === foldKey(b)
+
+/** O valor de `rec` para a chave, exata ou na mesma dobra (NFC, sem caixa). */
+export function keyEntry<V>(rec: Record<string, V>, key: string): V | undefined {
+  if (Object.hasOwn(rec, key)) return rec[key]
+  const folded = foldKey(key)
+  for (const [k, v] of Object.entries(rec)) if (foldKey(k) === folded) return v
+  return undefined
+}
+
+/** Por que uma operação não pode começar agora (a do vault rodando ou parada), ou null. */
+export function operationBlock(status: OpStatus | null): string | null {
+  if (status?.state === 'running') return 'propertyOps.refusal.running'
+  if (status?.state === 'incomplete') return 'propertyOps.refusal.pending'
+  return null
+}
+
+// ─── Estado da operação e da configuração da base ────────────────────────────
+
+export interface BaseOps {
+  slug: string
+  base: string
+  /** A operação do vault, como se sabe agora (`null` = nenhuma). */
+  status: OpStatus | null
+  /** O que a faixa desta base mostra, ou null. */
+  shown: OpStatus | null
+  started(status: OpStatus): void
+  /** Relê o estado da operação no servidor (outra aba ou o script pode tê-la mudado). */
+  refresh(): void
+  dismiss(): void
+  config: BaseConfigState | null
+  loadConfig(): Promise<OpsFailure | null>
+  changeConfig(change: ConfigChange): Promise<OpsFailure | null>
+}
+
+const IDLE_FAILURE: OpsFailure = { ok: false, status: 0, errorKey: 'propertyOps.error.generic' }
+
+export function useBaseOps(slug: string, manage: { base: string; operation?: OpStatus } | undefined): BaseOps | null {
+  const base = manage?.base ?? ''
+  const initial = manage?.operation ?? null
+  const [status, setStatus] = useState<OpStatus | null>(initial)
+  // Esta montagem viu a operação rodar ou a iniciou: só então o resultado (`done`) aparece. O
+  // servidor guarda o último resultado até reiniciar, e ele não é notícia para quem chega depois.
+  const [follow, setFollow] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+
+  // Um refresh traz o estado do servidor; enquanto acompanha uma que roda, o acompanhamento manda.
+  const initialKey = initial ? JSON.stringify(initial) : ''
+  const [seenInitial, setSeenInitial] = useState(initialKey)
+  if (seenInitial !== initialKey) {
+    setSeenInitial(initialKey)
+    if (status?.state !== 'running') setStatus(initial)
+  }
+  const running = status?.state === 'running'
+  if (running && !follow) setFollow(true)
+
+  const enabled = manage !== undefined
+  useEffect(() => {
+    if (!running || !enabled) return
+    return watchOperation(slug, s => setStatus(s))
+  }, [running, slug, enabled])
+
+  const refresh = useCallback(() => {
+    void fetchOperation(slug).then(r => {
+      if (r.ok) setStatus(r.data.state === 'idle' ? null : r.data)
+    })
+  }, [slug])
+
+  const [config, setConfig] = useState<BaseConfigState | null>(null)
+  const configRef = useRef<BaseConfigState | null>(null)
+
+  const loadConfig = useCallback(async (): Promise<OpsFailure | null> => {
+    const r = await fetchBaseConfig(slug, base)
+    if (!r.ok) return r
+    configRef.current = r.data
+    setConfig(r.data)
+    return null
+  }, [slug, base])
+
+  const changeConfig = useCallback(async (change: ConfigChange): Promise<OpsFailure | null> => {
+    const current = configRef.current
+    if (!current) return IDLE_FAILURE
+    const r = await patchBaseConfig(slug, base, current.version, change)
+    if (r.ok) {
+      configRef.current = r.data
+      setConfig(r.data)
+      return null
+    }
+    // 409 de versão: a próxima mudança parte da versão e da base atuais.
+    if (r.version !== undefined && r.base !== undefined) {
+      const next = { ...current, version: r.version, base: r.base }
+      configRef.current = next
+      setConfig(next)
+    }
+    return r
+  }, [slug, base])
+
+  if (!manage) return null
+  const mine = status && sameBase(status.base, base) ? status : null
+  let shown: OpStatus | null = null
+  if (mine && (mine.state === 'running' || mine.state === 'incomplete')) shown = mine
+  else if (mine?.state === 'done' && follow && !dismissed) shown = mine
+  return {
+    slug, base, status, shown, config, loadConfig, changeConfig, refresh,
+    started(s) {
+      setStatus(s)
+      setFollow(true)
+      setDismissed(false)
+    },
+    dismiss() {
+      setDismissed(true)
+    },
+  }
+}
+
+// ─── Prévia → confirmação → início ────────────────────────────────────────────
+
+export interface FlowSpec {
+  title: string
+  /** Sem prévia (Abandonar): a confirmação mostra só `note`. */
+  preview?: () => Promise<OpsResult<OpPreview>>
+  note?: string
+  start: (confirmedLost: number) => Promise<OpsResult<OpStatus>>
+}
+export interface Flow {
+  spec: FlowSpec
+  phase: 'analyzing' | 'confirm' | 'starting'
+  preview: OpPreview | null
+  error: string | null
+}
+
+// `after` só roda quando a confirmação ainda está à mostra; o início que o servidor aceitou entra
+// em `ops` mesmo que a tela tenha desistido de esperar (Cancelar, Esc), senão a operação rodaria
+// sem faixa. Um início sem resposta, ou recusado por estado, relê o estado da operação.
+export function useOpFlow(ops: BaseOps, after?: () => void) {
+  const { t } = useI18n()
+  const [flow, setFlowState] = useState<Flow | null>(null)
+  const ref = useRef<Flow | null>(null)
+  const setFlow = (f: Flow | null) => {
+    ref.current = f
+    setFlowState(f)
+  }
+
+  async function ask(spec: FlowSpec) {
+    if (!spec.preview) {
+      setFlow({ spec, phase: 'confirm', preview: null, error: null })
+      return
+    }
+    setFlow({ spec, phase: 'analyzing', preview: null, error: null })
+    const r = await spec.preview()
+    if (!r.ok && (r.status === 404 || r.status === 409)) ops.refresh()
+    if (ref.current?.spec !== spec) return
+    setFlow(r.ok
+      ? { spec, phase: 'confirm', preview: r.data, error: null }
+      : { spec, phase: 'confirm', preview: null, error: failureText(t, r) })
+  }
+
+  async function confirm() {
+    const f = ref.current
+    if (!f || f.phase !== 'confirm' || f.preview?.refusal) return
+    setFlow({ ...f, phase: 'starting', error: null })
+    const r = await f.spec.start(f.preview?.lost ?? 0)
+    if (r.ok) {
+      ops.started(r.data)
+      if (ref.current?.spec !== f.spec) return
+      setFlow(null)
+      after?.()
+      return
+    }
+    if (r.status === 0 || r.status === 404 || (r.status === 409 && !r.preview)) ops.refresh()
+    if (ref.current?.spec !== f.spec) return
+    // Perda maior que a confirmada: a prévia nova entra no lugar, e confirmar de novo vale por ela.
+    setFlow({ ...f, phase: 'confirm', preview: r.preview ?? f.preview, error: failureText(t, r) })
+  }
+
+  return { flow, ask, confirm, cancel: () => setFlow(null) }
+}
+
+/** A confirmação, com as contagens da prévia. Sem prévia (falhou), não oferece Confirmar. */
+export function OpConfirm({ flow, onConfirm, onCancel }: { flow: Flow; onConfirm: () => void; onCancel: () => void }) {
+  const { t } = useI18n()
+  const p = flow.preview
+  const canConfirm = flow.phase !== 'analyzing' && !p?.refusal && (p !== null || !flow.spec.preview)
+  return (
+    <div className="vault-prop-op-confirm" aria-busy={flow.phase === 'confirm' ? undefined : 'true'}>
+      <p className="vault-prop-op-title">{flow.spec.title}</p>
+      {flow.phase === 'analyzing' ? <p role="status">{t('propertyOps.confirm.analyzing')}</p> : null}
+      {flow.spec.note ? <p>{flow.spec.note}</p> : null}
+      {p ? (
+        <ul className="vault-prop-op-counts">
+          <li>{t('propertyOps.confirm.changed', { changed: p.changed, total: p.total })}</li>
+          {p.lost > 0 ? <li className="vault-prop-op-lost">{t('propertyOps.confirm.lost', { n: p.lost })}</li> : null}
+          {p.skipped.filter(s => s.count > 0 && SKIPPED.has(s.reason)).map(s => (
+            <li key={s.reason}>{t('propertyOps.confirm.skipped.' + s.reason, { n: s.count })}</li>
+          ))}
+          {p.outside > 0 ? <li>{t('propertyOps.confirm.outside', { n: p.outside })}</li> : null}
+          {p.warnings.filter(w => WARNINGS.has(w)).map(w => (
+            <li key={w} className="vault-prop-op-warning">{t('propertyOps.confirm.warning.' + w)}</li>
+          ))}
+        </ul>
+      ) : null}
+      {p?.refusal ? <p className="vault-prop-error" role="alert">{refusalText(t, p.refusal.code, p.refusal.detail)}</p> : null}
+      {flow.error ? <p className="vault-prop-error" role="alert">{flow.error}</p> : null}
+      <div className="vault-prop-op-actions">
+        {canConfirm ? (
+          <button type="button" className="vault-prop-btn is-primary" disabled={flow.phase !== 'confirm'} onClick={onConfirm}>
+            {t('propertyOps.confirm.ok')}
+          </button>
+        ) : null}
+        <button type="button" className="vault-prop-btn" onClick={onCancel}>{t('propertyOps.confirm.cancel')}</button>
+      </div>
+    </div>
+  )
+}
+
+// ─── Faixa da operação ─────────────────────────────────────────────────────────
+
+export function PropertyOperation({ ops }: { ops: BaseOps }) {
+  const { t } = useI18n()
+  const { flow, ask, confirm, cancel } = useOpFlow(ops)
+  const s = ops.shown
+  if (!s) return null
+  const failed = s.failures.length
+  const vars = { done: s.done, total: s.total, failed }
+  // `done` com falhas só vem do Abandonar: as notas deixadas e os passos de configuração que não
+  // se fizeram. Não há o que refazer ali (refazer a operação inteira duplicaria de novo).
+  const text = s.state === 'running' ? t('propertyOps.op.running', vars)
+    : failed > 0 && s.state === 'done' ? t('propertyOps.op.notCompleted', vars)
+      : failed > 0 ? t('propertyOps.op.failed', vars)
+      : s.state === 'incomplete' ? t('propertyOps.op.incomplete', vars)
+        : t('propertyOps.op.done', vars)
+
+  const resume = () => void ask({
+    title: t('propertyOps.confirm.continue'),
+    preview: () => previewResume(ops.slug),
+    start: () => resumeOp(ops.slug, 'continue'),
+  })
+  const abandon = () => void ask({
+    title: t('propertyOps.confirm.abandon'),
+    note: t('propertyOps.confirm.left', { n: Math.max(0, s.total - s.done) }),
+    start: () => resumeOp(ops.slug, 'abandon'),
+  })
+  const { op } = s
+
+  return (
+    <div className={'vault-prop-op' + (flow ? ' is-confirming' : '')}>
+      {op ? <p className="vault-prop-op-what">{kindText(t, op)}</p> : null}
+      <p className="vault-prop-op-text" role="status">{text}</p>
+      {failed > 0 ? (
+        <ul
+          className="vault-prop-op-failures"
+          aria-label={t(s.state === 'done' ? 'propertyOps.op.notCompletedList' : 'propertyOps.op.failures')}
+        >
+          {s.failures.map((f, i) => <li key={i}>{`${f.path}: ${f.reason}`}</li>)}
+        </ul>
+      ) : null}
+      {flow ? (
+        <OpConfirm flow={flow} onConfirm={() => void confirm()} onCancel={cancel} />
+      ) : (
+        <div className="vault-prop-op-actions">
+          {s.state === 'incomplete' ? (
+            <>
+              <button type="button" className="vault-prop-btn is-primary" onClick={resume}>
+                {t(failed > 0 ? 'propertyOps.op.retry' : 'propertyOps.op.continue')}
+              </button>
+              <button type="button" className="vault-prop-btn" onClick={abandon}>{t('propertyOps.op.abandon')}</button>
+            </>
+          ) : null}
+          {s.state === 'done' ? (
+            <button type="button" className="vault-prop-btn" onClick={ops.dismiss}>{t('propertyOps.op.close')}</button>
+          ) : null}
+        </div>
+      )}
+    </div>
+  )
+}

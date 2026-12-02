@@ -57,7 +57,11 @@ const WARNINGS = {
   'view-filter': 'a propriedade é usada no filtro de uma visão',
   'base-file': 'o .base não pode ser reescrito com segurança e vai ficar como falha',
 }
-const SKIPPED = { conflict: 'em mais de uma base', hidden: 'escondidas pelo .viewerignore' }
+const SKIPPED = {
+  conflict: 'em mais de uma base',
+  hidden: 'escondidas pelo .viewerignore',
+  unreadable: 'não puderam ser lidas',
+}
 
 function printPreview(out: Out, p: OpPreview): void {
   out(`  notas consideradas: ${p.total}`)

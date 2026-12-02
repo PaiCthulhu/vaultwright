@@ -16,7 +16,7 @@ import type { PageProperty } from '@/builder/types'
 
 const PAGE = 'Notes/My Note'
 const EDIT: PropertiesEditContext = { slug: 'my-vault', pagePath: PAGE }
-const MANAGE: PropertiesEditContext = { ...EDIT, manage: true }
+const MANAGE: PropertiesEditContext = { ...EDIT, base: 'Notes/My Base.base', manage: { base: 'Notes/My Base.base' } }
 
 // Cópia nova com o mesmo conteúdo, como um router.refresh() entrega.
 const fresh = (props: PageProperty[]): PageProperty[] => JSON.parse(JSON.stringify(props))
@@ -275,7 +275,7 @@ describe('ContentPanel: a flag e o conflito chegam ao bloco, fora do PageMeta', 
       <ContentPanel
         segments={parseHtmlSegments(html, { properties: true })}
         css="" articleClass="vault-article" slug="my-vault" pagePath={PAGE} properties={ROWS}
-        editProperties={opts.edit} manageProperties={opts.manage}
+        editProperties={opts.edit} manageProperties={opts.manage} propertyBase="Notes/My Base.base"
         propertyBaseConflict={['Notes/A.base', 'Notes/B.base']}
       />
     </I18nProvider>

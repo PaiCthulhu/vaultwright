@@ -61,13 +61,10 @@ export function translate(
   key: string,
   vars?: Record<string, string | number>,
 ): string {
-  let s = dict[key] ?? key
-  if (vars) {
-    for (const [k, v] of Object.entries(vars)) {
-      s = s.split(`{${k}}`).join(String(v))
-    }
-  }
-  return s
+  const s = dict[key] ?? key
+  if (!vars) return s
+  // One pass over the template, so a value that contains `{other}` is not interpolated again.
+  return s.replace(/\{([^{}]+)\}/g, (m, k: string) => (Object.hasOwn(vars, k) ? String(vars[k]) : m))
 }
 
 export type TFunc = (key: string, vars?: Record<string, string | number>) => string
