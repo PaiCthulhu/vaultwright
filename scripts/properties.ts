@@ -156,7 +156,7 @@ async function runCommand(command: string, vault: VaultConfig, values: Record<st
       return 0
     }
     // Confirma a perda que esta mesma rodada mostrou; reconferida maior, recusa com a prévia nova.
-    await continueOperation(vault, { confirmedLost: p?.lost ?? 0 })
+    await continueOperation(vault, { confirmedLost: p?.lost ?? 0, username })
     return finish(out, vault.slug, await operationDone(vault.slug))
   }
 
@@ -166,7 +166,7 @@ async function runCommand(command: string, vault: VaultConfig, values: Record<st
       out('Nada foi gravado (use --yes para abandonar as notas que faltam).')
       return 0
     }
-    const s = await abandonOperation(vault)
+    const s = await abandonOperation(vault, { username })
     if (s.state === 'incomplete') {
       printStatus(out, s)
       out('A configuração não pôde ser gravada agora: a operação continua pendente. Rode `abandon` de novo.')

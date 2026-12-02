@@ -1502,7 +1502,7 @@ function describe(plan: OpPlan): string {
 }
 
 // Fim de uma rodada (início, Continuar, Abandonar): uma linha de log e um build só.
-// `by`: quem pediu esta rodada (Continuar e Abandonar pela tela); sem ele, quem começou a operação.
+// `by`: quem pediu esta rodada (Continuar e Abandonar, pela tela ou pelo `--user` do script); sem ele, quem começou a operação.
 function finishRun(
   vault: VaultConfig, slot: Slot, pending: PendingOperation, plan: OpPlan | null, what: string, failures: number, by?: string,
 ): void {

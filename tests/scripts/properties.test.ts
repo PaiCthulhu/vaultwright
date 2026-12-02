@@ -149,6 +149,23 @@ describe('scripts/properties.ts', () => {
     expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(1)
   })
 
+  it('continue e abandon põem o --user na linha de log, como o início (padrão script)', async () => {
+    const logged = () => vi.mocked(console.log).mock.calls.map(c => String(c[0])).filter(l => l.startsWith('[properties] '))
+    v.write('Games/N3.md', note('status: todo\nrating: 3\ngenre: &g\n  - rpg\n'))
+    expect(await cli('delete', '--vault', 'v', '--base', BASE, '--key', 'genre', '--yes', '--user', 'ana')).toBe(1)
+    expect(logged().at(-1)).toMatch(/^\[properties\] op "ana" "v" /)
+    v.write('Games/N3.md', note('status: todo\nrating: 3\ngenre:\n  - rpg\n'))
+    expect(await cli('continue', '--vault', 'v', '--yes', '--user', 'bia')).toBe(0)
+    expect(logged().at(-1)).toMatch(/^\[properties\] continue "bia" "v" /)
+
+    v.write('Games/N4.md', note('status: todo\nrating: 4\nx: 1\nX: 2\n'))
+    expect(await cli('rename', '--vault', 'v', '--base', BASE, '--key', 'x', '--to', 'y', '--yes', '--user', 'ana')).toBe(1)
+    forgetOpsState()
+    agePending(root, 'v')
+    expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(0)
+    expect(logged().at(-1)).toMatch(/^\[properties\] abandon "script" "v" /)
+  })
+
   it('abandon com a configuração que não dá para gravar: termina, lista a falha e sai 1', async () => {
     v.write('Games/N4.md', note('status: todo\nrating: 4\nx: 1\nX: 2\n'))
     expect(await cli('rename', '--vault', 'v', '--base', BASE, '--key', 'x', '--to', 'y', '--yes')).toBe(1)

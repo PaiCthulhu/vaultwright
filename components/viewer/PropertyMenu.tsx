@@ -105,13 +105,19 @@ export function PropertyMenu({ row, ops, onVisibility, onFailure }: {
     if (ops.status?.state === 'incomplete') ops.refresh()
   }
 
-  // Clique fora fecha.
+  // Clique fora fecha. O foco volta ao nome só depois da ação padrão do mousedown, que o levaria
+  // para o body logo em seguida; se o clique caiu num controle focável, o foco fica nele.
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node
       if (popupRef.current?.contains(target) || btnRef.current?.contains(target)) return
-      close()
+      setOpen(false)
+      cancel()
+      setTimeout(() => {
+        const active = document.activeElement
+        if (mounted.current && (!active || active === document.body)) btnRef.current?.focus()
+      }, 0)
     }
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)

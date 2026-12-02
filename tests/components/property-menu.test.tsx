@@ -131,12 +131,36 @@ describe('abrir e fechar', () => {
     expect(isUserBusy(document, 0, 1e12)).toBe(false)
   })
 
-  it('clique fora fecha e o foco volta ao nome', async () => {
+  // O jsdom não faz a ação padrão do mousedown: no navegador, depois dos ouvintes, o foco vai
+  // para o controle focável sob o ponteiro, ou sai para o body quando não há um.
+  function pressOutside(target: HTMLElement) {
+    if (!fireEvent.mouseDown(target)) return
+    const focusable = target.closest<HTMLElement>('button, input, select, textarea, a[href], [tabindex]')
+    if (focusable) focusable.focus()
+    else (document.activeElement as HTMLElement | null)?.blur()
+  }
+
+  it('clique fora fecha e o foco volta ao nome, depois da ação padrão do mousedown', async () => {
     const { container } = render(view(edit()))
     await openMenu(container, 'rating')
-    fireEvent.mouseDown(document.body)
+    pressOutside(document.body)
+    await flush()
     expect(popup(container)).toBeNull()
     expect(document.activeElement).toBe(keyButton(container, 'rating'))
+  })
+
+  it('clique fora num controle focável fecha e deixa o foco nele', async () => {
+    const { container } = render(view(edit()))
+    const other = document.body.appendChild(document.createElement('input'))
+    try {
+      await openMenu(container, 'rating')
+      pressOutside(other)
+      await flush()
+      expect(popup(container)).toBeNull()
+      expect(document.activeElement).toBe(other)
+    } finally {
+      other.remove()
+    }
   })
 
   it('setas navegam entre o nome e os itens', async () => {
