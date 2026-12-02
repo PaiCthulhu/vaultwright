@@ -462,6 +462,17 @@ describe('faixa da operação', () => {
     expect(document.activeElement).toBe(strip())
   })
 
+  it('parada ao renomear uma opção: a recusa exists da prévia do Continuar fala da opção, sem Confirmar', async () => {
+    const stopped: OpStatus = { ...STOPPED, op: { kind: 'rename-option', key: 'status', option: 'todo', to: 'pending' } }
+    const { container } = render(view(edit(stopped)))
+    const strip = () => container.querySelector<HTMLElement>('.vault-prop-op')!
+    replies.push({ status: 200, body: { ...PREVIEW, total: 2, changed: 2, refusal: { code: 'exists' } } })
+    fireEvent.click(button(container, 'Continuar')!)
+    await flush()
+    expect(strip().querySelector('[role="alert"]')?.textContent).toBe('Já existe uma opção com esse nome')
+    expect(button(container, 'Confirmar')).toBeFalsy()
+  })
+
   it('confirmação com notas que vão falhar: mostra quantas ficam para o Continuar', async () => {
     const { container } = render(view(edit(STOPPED)))
     const strip = () => container.querySelector<HTMLElement>('.vault-prop-op')!

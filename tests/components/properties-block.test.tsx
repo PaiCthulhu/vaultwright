@@ -17,6 +17,7 @@ import { toPageProperty, type PropertyRenderContext } from '@/builder/plugins/pr
 import { LinkResolver } from '@/builder/link-resolver'
 import { EMPTY_PROPERTY_CONFIG } from '@/builder/property-types'
 import { propertyColor } from '@/lib/property-color'
+import { customChipStyle, customChipVars } from '@/lib/custom-color'
 
 const PAGE = 'Notes/My Note'
 
@@ -187,6 +188,50 @@ describe('PropertiesBlock', () => {
     chips.forEach(c => {
       expect(c.getAttribute('data-color')).toBe(propertyColor('genres', c.textContent!))
     })
+  })
+
+  it('chip custom sem style no HTML (cor local, linha provisória) ganha as variáveis pelo DOM', () => {
+    const vars = customChipVars('#22aa55', 60)!
+    const html = '<span class="vault-prop-chip" data-color="custom">done</span>' +
+      '<span class="vault-prop-chip" data-color="custom">Apelido</span>' +
+      '<span class="vault-prop-chip" data-color="blue">todo</span>'
+    const { container } = block([{
+      key: 'genres', type: 'multitext', value: ['done', '[[Notes/X|Apelido]]', 'todo'], html,
+      custom: { [' done '.trim()]: { hex: '#22AA55', opacity: 60 }, '[[Notes/X|Apelido]]': { hex: '#22aa55', opacity: 60 } },
+    }])
+    const chips = Array.from(container.querySelectorAll<HTMLElement>('.vault-prop-chip'))
+    for (const c of chips.slice(0, 2)) {
+      for (const [k, v] of Object.entries(vars)) expect(c.style.getPropertyValue(k)).toBe(v)
+    }
+    expect(chips[2].getAttribute('style')).toBeNull()
+  })
+
+  it('chip que o build já pintou fica com o style dele, mesmo com outra opção de mesmo texto visível', () => {
+    // `X` vem antes no `custom` e tem o mesmo texto visível do wikilink: o chip do wikilink não
+    // pode ganhar as variáveis de `X` por cima das que o build calculou para ele.
+    const html = `<span class="vault-prop-chip" data-color="custom" style="${customChipStyle('#22aa55', 60)}"><a href="/vault/my-vault/Notes/A">X</a></span>`
+    const { container } = block([{
+      key: 'genres', type: 'multitext', value: ['[[Notes/A|X]]'], html,
+      custom: { X: { hex: '#aa2255', opacity: 30 }, '[[Notes/A|X]]': { hex: '#22aa55', opacity: 60 } },
+    }])
+    const chip = container.querySelector<HTMLElement>('.vault-prop-chip')!
+    for (const [k, v] of Object.entries(customChipVars('#22aa55', 60)!)) expect(chip.style.getPropertyValue(k)).toBe(v)
+  })
+
+  it('outra cor personalizada com o mesmo HTML repinta o chip que o próprio bloco pintou', () => {
+    const html = '<span class="vault-prop-chip" data-color="custom">done</span>'
+    const row = (hex: string): PageProperty => ({
+      key: 'genres', type: 'multitext', value: ['done'], html, custom: { done: { hex, opacity: 60 } },
+    })
+    const view = (r: PageProperty) => (
+      <I18nProvider locale="pt-BR">
+        <PropertiesBlock properties={[r]} />
+      </I18nProvider>
+    )
+    const { container, rerender } = render(view(row('#22aa55')))
+    rerender(view(row('#2255aa')))
+    const chip = container.querySelector<HTMLElement>('.vault-prop-chip')!
+    for (const [k, v] of Object.entries(customChipVars('#2255aa', 60)!)) expect(chip.style.getPropertyValue(k)).toBe(v)
   })
 
   it('HTML escapado preservado', () => {

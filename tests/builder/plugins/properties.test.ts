@@ -10,7 +10,9 @@ import {
   type PropertyRenderContext,
 } from '../../../builder/plugins/properties'
 import { LinkResolver } from '../../../builder/link-resolver'
-import { EMPTY_PROPERTY_CONFIG, type PropertyConfig } from '../../../builder/property-types'
+import { EMPTY_PROPERTY_CONFIG, parseVaultwrightProperties, type PropertyConfig } from '../../../builder/property-types'
+import { baseView } from '../../../builder/vaultwright'
+import { customChipStyle } from '../../../lib/custom-color'
 import type { ScannedFile } from '../../../builder/scanner'
 import type { PageProperty, PropertyType } from '../../../builder/types'
 import { propertyColor, type ChipColor } from '../../../lib/property-color'
@@ -858,5 +860,76 @@ describe('buildPageProperties — página sem relação: o mesmo JSON de antes',
       title: '[[X]]',
     }
     expect(JSON.stringify(props(fm, false, config))).toBe(BEFORE)
+  })
+})
+
+describe('toPageProperty — cor personalizada (custom) das opções da base', () => {
+  const BASE = 'Notes/My Base.base'
+  function v2Ctx(options: unknown[], extra: Record<string, unknown> = {}) {
+    const vw = parseVaultwrightProperties(JSON.stringify({
+      version: 2,
+      properties: { status: { select: ['todo', 'novo'] }, ...extra },
+      bases: { [BASE]: { properties: { status: { options }, tags: { options } } } },
+    }))!
+    const config: PropertyConfig = { ...EMPTY_PROPERTY_CONFIG, ...vw, types: new Map() }
+    const { ctx } = makeCtx(config)
+    return { ...ctx, view: baseView(config, BASE, [BASE]) }
+  }
+  const good = [{ name: 'todo', color: 'red' }, { name: 'novo', color: 'green', custom: { hex: '#1F8F5F', opacity: 40 } }]
+
+  it('o chip da opção com custom sai data-color="custom" com as variáveis calculadas', () => {
+    const row = toPageProperty('status', 'novo', v2Ctx(good))
+    expect(row.select).toBe(true)
+    expect(row.custom).toEqual({ novo: { hex: '#1F8F5F', opacity: 40 } })
+    expect(row.colors).toEqual({ todo: 'red', novo: 'green' })
+    expect(row.html).toBe(`<span class="vault-prop-chip" data-color="custom" style="${customChipStyle('#1f8f5f', 40)}">novo</span>`)
+  })
+
+  it('a opção sem custom continua no color dela', () => {
+    expect(toPageProperty('status', 'todo', v2Ctx(good)).html).toBe('<span class="vault-prop-chip" data-color="red">todo</span>')
+  })
+
+  it('numa lista, só o item com custom muda; o nome casa também em NFC', () => {
+    const opts = [{ name: 'Ação', color: 'blue', custom: { hex: '#aa2255', opacity: 70 } }, { name: 'b', color: 'red' }]
+    const row = toPageProperty('tags', ['Ac\u0327a\u0303o', 'b'], v2Ctx(opts))
+    expect(row.html).toBe(
+      `<span class="vault-prop-chip" data-color="custom" style="${customChipStyle('#aa2255', 70)}">Ac\u0327a\u0303o</span>` +
+      '<span class="vault-prop-chip" data-color="red">b</span>',
+    )
+  })
+
+  it('a imagem e a nota de uma relação não ganham style', () => {
+    const vw = parseVaultwrightProperties(JSON.stringify({
+      version: 2,
+      properties: { refs: { relation: 'Notes' } },
+      bases: { [BASE]: { properties: { refs: { options: [{ name: '[[X]]', color: 'red', custom: { hex: '#123456', opacity: 50 } }, { name: 'solto', color: 'red', custom: { hex: '#123456', opacity: 50 } }] } } } },
+    }))!
+    const config: PropertyConfig = { ...EMPTY_PROPERTY_CONFIG, ...vw, types: new Map() }
+    const { ctx } = makeCtx(config)
+    const row = toPageProperty('refs', ['[[X]]', 'solto'], { ...ctx, view: baseView(config, BASE, [BASE]) })
+    expect(row.relation).toBe(true)
+    expect(row.html).toContain('<span class="vault-prop-note">')
+    expect(row.html.match(/style=/g)).toHaveLength(1)
+    expect(row.html).toContain(`data-color="custom" style="${customChipStyle('#123456', 50)}">solto</span>`)
+  })
+
+  it('custom inválido nunca chega ao HTML: o chip cai no color', () => {
+    // O parser já tira o custom inválido; a linha montada à mão também não passa do render.
+    const row = toPageProperty('status', 'novo', v2Ctx([{ name: 'novo', color: 'green', custom: { hex: '#1f8f5f"><b', opacity: 40 } }]))
+    expect(row.custom).toBeUndefined()
+    expect(row.html).toBe('<span class="vault-prop-chip" data-color="green">novo</span>')
+    expect(renderPropertyValue('tags', 'tags', ['x'], makeCtx().ctx, {
+      custom: { x: { hex: 'red;background:url(x)', opacity: 40 } } as never,
+    })).toBe(`<span class="vault-prop-chip" data-color="${propertyColor('tags', 'x')}">x</span>`)
+    expect(renderPropertyValue('tags', 'tags', ['x'], makeCtx().ctx, {
+      custom: { x: { hex: '#123456', opacity: 400 } },
+    })).toBe(`<span class="vault-prop-chip" data-color="${propertyColor('tags', 'x')}">x</span>`)
+  })
+
+  it('sem custom na base, o HTML é o de antes', () => {
+    const plain = [{ name: 'todo', color: 'red' }, { name: 'novo', color: 'green' }]
+    const row = toPageProperty('status', 'novo', v2Ctx(plain))
+    expect(row.custom).toBeUndefined()
+    expect(row.html).toBe('<span class="vault-prop-chip" data-color="green">novo</span>')
   })
 })

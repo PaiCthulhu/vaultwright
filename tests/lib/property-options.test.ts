@@ -5,6 +5,7 @@ import {
   movedNames, optionColors, optionNameProblem, optionsOf, pruneLocalColors, recolorChips, rowColor,
   setLocalColor, undoLocalColor, withLocalColors, type LocalColors,
 } from '@/lib/property-options'
+import { customChipStyle, nearestChipColor } from '@/lib/custom-color'
 
 const NFD = 'Ação' // "Ação" decomposto
 const NFC = 'Ação'
@@ -197,5 +198,62 @@ describe('cores locais', () => {
   it('sem entradas, a linha é a mesma', () => {
     const r = row()
     expect(withLocalColors(r, undefined)).toBe(r)
+  })
+})
+
+describe('cor personalizada local', () => {
+  const empty: LocalColors = new Map()
+  const CUSTOM = { hex: '#22aa55', opacity: 60 }
+  const built = `<span class="vault-prop-chip" data-color="custom" style="${customChipStyle('#22aa55', 60)}">todo</span>`
+  const withCustom = (c = CUSTOM) =>
+    ({ ...row({ todo: nearestChipColor(c.hex) }, built), custom: { todo: c } }) as PageProperty
+
+  it('recolorChips: o chip personalizado do build perde o style ao ganhar cor com nome', () => {
+    expect(recolorChips(built, 'todo', 'blue')).toBe('<span class="vault-prop-chip" data-color="blue">todo</span>')
+  })
+
+  it('recolorChips com custom: só data-color="custom", sem style no HTML', () => {
+    expect(recolorChips(row().html, 'todo', 'green', CUSTOM)).toBe('<span class="vault-prop-chip" data-color="custom">todo</span>')
+    expect(recolorChips(built, 'todo', 'green', CUSTOM)).toBe('<span class="vault-prop-chip" data-color="custom">todo</span>')
+  })
+
+  it('a cor personalizada nova vale na linha (colors, custom e chip) até o servidor trazê-la', () => {
+    const named = nearestChipColor(CUSTOM.hex)
+    const before = row({ todo: named }, `<span class="vault-prop-chip" data-color="${named}">todo</span>`)
+    const map = setLocalColor(empty, before, 'status', 'todo', named, CUSTOM)
+    const shown = withLocalColors(before, map.get('status'))
+    expect(shown.colors).toEqual({ todo: named })
+    expect(shown.custom).toEqual({ todo: CUSTOM })
+    expect(shown.html).toBe('<span class="vault-prop-chip" data-color="custom">todo</span>')
+    // Um refresh que ainda traz a cor com nome de antes: fica.
+    expect(pruneLocalColors(map, [before]).has('status')).toBe(true)
+    // O build trouxe a cor personalizada: sai.
+    expect(pruneLocalColors(map, [withCustom()]).has('status')).toBe(false)
+    // Outra pessoa gravou outra opacidade: ganha.
+    expect(pruneLocalColors(map, [withCustom({ hex: '#22aa55', opacity: 30 })]).has('status')).toBe(false)
+  })
+
+  it('uma cor com nome por cima da personalizada tira o custom da linha até o build', () => {
+    const map = setLocalColor(empty, withCustom(), 'status', 'todo', 'blue')
+    const shown = withLocalColors(withCustom(), map.get('status'))
+    expect(shown.colors).toEqual({ todo: 'blue' })
+    expect('custom' in shown).toBe(false)
+    expect(shown.html).toBe('<span class="vault-prop-chip" data-color="blue">todo</span>')
+    expect(pruneLocalColors(map, [withCustom()]).has('status')).toBe(true)
+    expect(pruneLocalColors(map, [row({ todo: 'blue' })]).has('status')).toBe(false)
+  })
+
+  it('a mesma cor com nome que o custom já tinha também tira o custom', () => {
+    const named = nearestChipColor(CUSTOM.hex)
+    const map = setLocalColor(empty, withCustom(), 'status', 'todo', named)
+    expect('custom' in withLocalColors(withCustom(), map.get('status'))).toBe(false)
+    expect(pruneLocalColors(map, [withCustom()]).has('status')).toBe(true)
+    expect(pruneLocalColors(map, [row({ todo: named })]).has('status')).toBe(false)
+  })
+
+  it('o custom das outras opções fica', () => {
+    const r = { ...withCustom(), custom: { todo: CUSTOM, done: { hex: '#000000', opacity: 5 } } } as PageProperty
+    const map = setLocalColor(empty, r, 'status', 'todo', 'blue')
+    expect(withLocalColors(r, map.get('status')).custom).toEqual({ done: { hex: '#000000', opacity: 5 } })
   })
 })

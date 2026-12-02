@@ -2,20 +2,41 @@
 
 // As opções de uma propriedade de seleção (única ou múltipla), num painel do menu de propriedades:
 // a lista (criar uma, reordenar pela alça, abrir uma) e o painel de uma opção (renomear, a cor e
-// excluir). Criar, reordenar e a cor só mexem na configuração da base e gravam na hora; renomear e
-// excluir mudam as notas, e passam pela prévia e pela confirmação do menu (`onRun`). Nomes de
-// opção entram sempre como texto.
+// excluir). Criar, reordenar e a cor (com nome ou personalizada, pelo seletor) só mexem na
+// configuração da base e gravam na hora; renomear e excluir mudam as notas, e passam pela prévia e
+// pela confirmação do menu (`onRun`). Nomes de opção entram sempre como texto, e a cor
+// personalizada só por objeto de estilo, calculada de valores validados.
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import type { PageProperty } from '@/builder/types'
-import type { OptionItem } from '@/lib/property-config'
+import type { ConfigChange, OptionItem } from '@/lib/property-config'
 import type { PropertyOp } from '@/lib/property-ops'
 import { CHIP_COLORS, chipColor, type ChipColor } from '@/lib/property-color'
+import {
+  CHIP_PURE, DEFAULT_CUSTOM_OPACITY, customChipVars, nearestChipColor, validCustom, type CustomColor,
+} from '@/lib/custom-color'
 import { movedNames, optionColors, optionNameProblem, optionsOf } from '@/lib/property-options'
 import { nfc } from '@/lib/nfc'
 import { failureText, type BaseOps } from '@/components/viewer/PropertyOperation'
+import { ColorPicker } from '@/components/viewer/ColorPicker'
 import { useDragReorder } from '@/components/viewer/useDragReorder'
+
+/** A cor de uma opção na tela: a com nome e, quando há, a personalizada (que vale no lugar dela). */
+interface Look {
+  color: ChipColor
+  custom?: CustomColor
+}
+
+/** O chip de uma opção na cor dela; a personalizada vai só como variáveis calculadas, num objeto. */
+function OptionChip({ look, children }: { look: Look; children: ReactNode }) {
+  const vars = look.custom ? customChipVars(look.custom.hex, look.custom.opacity) : null
+  return (
+    <span className="vault-prop-chip" data-color={vars ? 'custom' : look.color} style={(vars ?? undefined) as CSSProperties | undefined}>
+      {children}
+    </span>
+  )
+}
 
 // O id de uma opção na reordenação. O prefixo a separa das chaves que o bloco reordena: a lista
 // fica dentro de uma linha dele.
@@ -62,8 +83,8 @@ export function PropertyOptions({ row, ops, option, onOpen, onBack, onRun, onCol
   onBack: () => void
   /** Renomear e excluir: a prévia e a confirmação do menu. */
   onRun: (op: PropertyOp, title: string) => void
-  /** Mostra a cor nova na página já; devolve como desfazê-la. */
-  onColor: (name: string, color: ChipColor) => () => void
+  /** Mostra a cor nova na página já (com a personalizada, quando há); devolve como desfazê-la. */
+  onColor: (name: string, color: ChipColor, custom?: CustomColor) => () => void
   /** Falha que chega depois de o painel sumir (o menu fechou). */
   onFailure: (errorKey: string) => void
   /** Por que criar, reordenar e trocar a cor não podem agora, ou null. */
@@ -83,7 +104,21 @@ export function PropertyOptions({ row, ops, option, onOpen, onBack, onRun, onCol
     setBusyState(b)
   }
   const [orderLocal, setOrderLocal] = useState<string[] | null>(null)
-  const [pending, setPending] = useState<ReadonlyMap<string, ChipColor>>(() => new Map())
+  const [pending, setPending] = useState<ReadonlyMap<string, Look>>(() => new Map())
+  // O seletor da cor personalizada, aberto no lugar do painel da opção. Ao fechar, o foco volta ao
+  // botão que o abriu.
+  const [picking, setPicking] = useState(false)
+  const customRef = useRef<HTMLButtonElement>(null)
+  const refocus = useRef(false)
+  useEffect(() => {
+    if (picking || !refocus.current) return
+    refocus.current = false
+    customRef.current?.focus()
+  }, [picking])
+  const closePicker = () => {
+    refocus.current = true
+    setPicking(false)
+  }
   const [error, setError] = useState<string | null>(null)
   const [live, setLive] = useState({ text: '', moved: false })
   const mounted = useRef(true)
@@ -96,6 +131,7 @@ export function PropertyOptions({ row, ops, option, onOpen, onBack, onRun, onCol
   const whyId = useId()
   const problemId = useId()
   const hintId = useId()
+  const colorsWhyId = useId()
 
   // O nome no painel da opção: o da opção aberta, de novo a cada opção.
   const [seenOption, setSeenOption] = useState(option)
@@ -105,6 +141,7 @@ export function PropertyOptions({ row, ops, option, onOpen, onBack, onRun, onCol
     setSeenOption(option)
     setNameDraft(option ?? '')
     setNameError(null)
+    setPicking(false)
   }
 
   const list = optionsOf(ops.config, row.key)
@@ -113,7 +150,15 @@ export function PropertyOptions({ row, ops, option, onOpen, onBack, onRun, onCol
     ? orderLocal.flatMap(n => list.filter(o => o.name === n).slice(0, 1))
     : list
   const colors = optionColors(list)
-  const colorOf = (o: OptionItem): ChipColor => pending.get(nfc(o.name)) ?? chipColor(row.key, o.name, colors)
+  // A cor que a opção mostra: a que grava agora, senão a do arquivo (a personalizada só válida, e
+  // sempre junto da com nome), senão a do hash.
+  const lookOf = (o: OptionItem): Look => {
+    const local = pending.get(nfc(o.name))
+    if (local) return local
+    const custom = validCustom(o.custom)
+    const color = chipColor(row.key, o.name, colors)
+    return custom ? { color, custom } : { color }
+  }
   const configOff = configReason !== null || busy
 
   const ids = shown.map(o => ID_PREFIX + o.name)
@@ -183,17 +228,37 @@ export function PropertyOptions({ row, ops, option, onOpen, onBack, onRun, onCol
     else setDraft('')
   }
 
-  // A cor nova vale na página e no painel já. A cor já escolhida não grava nada; a do hash, numa
-  // opção sem cor escolhida, grava (passa a ser a escolhida).
-  async function pickColor(o: OptionItem, color: ChipColor) {
+  // A cor nova vale na página e no painel já. A cor com nome já escolhida não grava nada; a do
+  // hash, numa opção sem cor escolhida, grava (passa a ser a escolhida); e numa opção com cor
+  // personalizada qualquer cor com nome grava, mesmo a que ela já tinha junto (tira a personalizada).
+  function pickColor(o: OptionItem, color: ChipColor) {
     if (configReason !== null || busyRef.current) return
+    const local = pending.get(nfc(o.name))
+    const custom = local ? local.custom : validCustom(o.custom)
+    if (!custom && color === (local ? local.color : o.color)) return
+    void applyColor(o, { color }, { kind: 'color-option', key: row.key, name: o.name, color })
+  }
+
+  // A cor personalizada do seletor: o arquivo grava junto a cor com nome mais próxima (o servidor a
+  // calcula; a tela, a mesma). A mesma de antes não grava nada.
+  function pickCustom(o: OptionItem, c: CustomColor) {
+    closePicker()
+    if (configReason !== null || busyRef.current) return
+    const now = lookOf(o).custom
+    if (now && now.hex === c.hex && now.opacity === c.opacity) return
+    void applyColor(
+      o, { color: nearestChipColor(c.hex), custom: c },
+      { kind: 'color-option', key: row.key, name: o.name, custom: c },
+    )
+  }
+
+  async function applyColor(o: OptionItem, look: Look, change: ConfigChange) {
     const n = nfc(o.name)
-    if (color === (pending.get(n) ?? o.color)) return
-    setPending(m => new Map(m).set(n, color))
+    setPending(m => new Map(m).set(n, look))
     setError(null)
     setBusy(true)
-    const undo = onColor(o.name, color)
-    const fail = await ops.changeConfig({ kind: 'color-option', key: row.key, name: o.name, color })
+    const undo = onColor(o.name, look.color, look.custom)
+    const fail = await ops.changeConfig(change)
     if (fail) undo()
     if (!mounted.current) {
       if (fail) onFailure(fail.errorKey)
@@ -201,7 +266,7 @@ export function PropertyOptions({ row, ops, option, onOpen, onBack, onRun, onCol
     }
     setBusy(false)
     setPending(m => {
-      if (m.get(n) !== color) return m
+      if (m.get(n) !== look) return m
       const next = new Map(m)
       next.delete(n)
       return next
@@ -241,8 +306,29 @@ export function PropertyOptions({ row, ops, option, onOpen, onBack, onRun, onCol
   const item = option === null ? undefined
     : list.find(o => o.name === option) ?? list.find(o => nfc(o.name) === nfc(option))
 
+  if (item && picking) {
+    const look = lookOf(item)
+    // O seletor parte da cor personalizada da opção, ou da cor pura da cor com nome que ela mostra
+    // (cinza no lugar de `default`, que não tem cor pura), na opacidade inicial.
+    const initial = look.custom
+      ?? { hex: CHIP_PURE[look.color === 'default' ? 'gray' : look.color], opacity: DEFAULT_CUSTOM_OPACITY }
+    return (
+      <div className="vault-prop-option-panel">
+        <ColorPicker
+          name={item.name} initial={initial} disabled={configOff}
+          describedBy={configReason !== null ? colorsWhyId : undefined}
+          onSave={c => pickCustom(item, c)} onCancel={closePicker}
+        />
+        {configReason !== null ? <span id={colorsWhyId} className="vault-prop-keymenu-why vault-prop-option-colors-why">{configReason}</span> : null}
+      </div>
+    )
+  }
+
   if (item) {
-    const checked = colorOf(item)
+    const look = lookOf(item)
+    // Com a cor personalizada, nenhuma cor com nome fica marcada; a primeira recebe o Tab.
+    const checked = look.custom ? null : look.color
+    const tabbable = checked ?? CHIP_COLORS[0]
     return (
       <div className="vault-prop-option-panel" role="group" aria-label={t('propertyOps.option.label', { name: item.name })}>
         <input
@@ -270,16 +356,27 @@ export function PropertyOptions({ row, ops, option, onOpen, onBack, onRun, onCol
           {CHIP_COLORS.map(c => (
             <button
               key={c} type="button" role="radio" className="vault-prop-option-color"
-              aria-checked={c === checked} tabIndex={c === checked ? 0 : -1}
+              aria-checked={c === checked} tabIndex={c === tabbable ? 0 : -1}
               aria-disabled={configOff ? 'true' : undefined}
-              onClick={() => void pickColor(item, c)}
+              onClick={() => pickColor(item, c)}
               onKeyDown={colorKey}
             >
               <span className="vault-prop-chip" data-color={c}>{t('propertyOps.color.' + c)}</span>
             </button>
           ))}
         </div>
-        {configReason !== null ? <span className="vault-prop-keymenu-why vault-prop-option-colors-why">{configReason}</span> : null}
+        <button
+          ref={customRef} type="button" className="vault-prop-keymenu-item has-sub vault-prop-option-custom"
+          aria-disabled={configOff ? 'true' : undefined}
+          aria-describedby={configReason !== null ? colorsWhyId : undefined}
+          onClick={() => {
+            if (!configOff) setPicking(true)
+          }}
+        >
+          {t('propertyOps.picker.open')}
+          {look.custom ? <OptionChip look={look}>{t('propertyOps.color.custom')}</OptionChip> : null}
+        </button>
+        {configReason !== null ? <span id={colorsWhyId} className="vault-prop-keymenu-why vault-prop-option-colors-why">{configReason}</span> : null}
         {errorLine}
         <PanelButton
           label={t('propertyOps.option.delete')} reason={opReason} className="is-danger"
@@ -320,7 +417,7 @@ export function PropertyOptions({ row, ops, option, onOpen, onBack, onRun, onCol
                 type="button" className="vault-prop-keymenu-item vault-prop-option-open has-sub" data-option={o.name}
                 onClick={() => onOpen(o.name)}
               >
-                <span className="vault-prop-chip" data-color={colorOf(o)}>{o.name}</span>
+                <OptionChip look={lookOf(o)}>{o.name}</OptionChip>
                 {o.declared ? null : <span className="vault-prop-keymenu-why">{t('propertyOps.options.undeclared')}</span>}
               </button>
             </li>

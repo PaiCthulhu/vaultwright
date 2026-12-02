@@ -51,6 +51,7 @@ import { GET, PATCH } from '@/app/api/vault/[slug]/property-config/route'
 import { buildVault } from '@/builder/pipeline'
 import { opHooks, operationDone, startOperation } from '@/lib/property-ops'
 import { CONFIG_BUSY } from '@/lib/property-config'
+import { nearestChipColor } from '@/lib/custom-color'
 import { withVaultLock } from '@/lib/vault-write'
 
 const BASE = 'Notes/My Base.base'
@@ -658,6 +659,59 @@ describe('opções', () => {
     expect(logs()[1]).toBe(`[properties] config "ana" "v" "${BASE}" color-option "genre" "indie" "purple"`)
   })
 
+  it('cor personalizada: grava custom com hex minúsculo e a cor com nome mais próxima; loga hex e opacidade', async () => {
+    const r = await change({ kind: 'color-option', key: 'genre', name: 'fps', custom: { hex: '#1F8F5F', opacity: 40 } })
+    expect(r.status).toBe(200)
+    expect((await change({ kind: 'color-option', key: 'genre', name: 'indie', custom: { hex: '#aa2255', opacity: 0 } })).status).toBe(200)
+    expect(baseProps().genre.options).toEqual([
+      { name: 'rpg', color: 'red', custom: { hex: '#ff0000', opacity: 50 } },
+      { name: 'fps', color: nearestChipColor('#1f8f5f'), custom: { hex: '#1f8f5f', opacity: 40 } },
+      { name: 'indie', color: nearestChipColor('#aa2255'), custom: { hex: '#aa2255', opacity: 0 } },
+    ])
+    expect(r.json.options.genre[1]).toEqual({ name: 'fps', color: nearestChipColor('#1f8f5f'), custom: { hex: '#1f8f5f', opacity: 40 }, declared: true })
+    expect(logs()[0]).toBe(`[properties] config "ana" "v" "${BASE}" color-option "genre" "fps" custom "#1f8f5f" 40`)
+    // Escolher uma cor com nome, mesmo a que já está em color, tira o custom.
+    expect((await change({ kind: 'color-option', key: 'genre', name: 'rpg', color: 'red' })).status).toBe(200)
+    expect(baseProps().genre.options[0]).toEqual({ name: 'rpg', color: 'red' })
+  })
+
+  it('cor personalizada na primeira mudança de uma chave sem options grava a lista inteira antes', async () => {
+    expect((await change({ kind: 'color-option', key: 'topics', name: 'zoo', custom: { hex: '#123456', opacity: 60 } })).status).toBe(200)
+    expect(baseProps().topics.options).toEqual([
+      { name: 'ocean' }, { name: 'space', color: 'blue' }, { name: 'zoo', color: nearestChipColor('#123456'), custom: { hex: '#123456', opacity: 60 } },
+    ])
+  })
+
+  it.each([
+    ['hex sem #', { hex: '1f8f5f', opacity: 40 }],
+    ['hex curto', { hex: '#1f8', opacity: 40 }],
+    ['hex com CSS', { hex: '#1f8f5f;color:red', opacity: 40 }],
+    ['opacidade fracionária', { hex: '#1f8f5f', opacity: 40.5 }],
+    ['opacidade acima de 100', { hex: '#1f8f5f', opacity: 101 }],
+    ['opacidade negativa', { hex: '#1f8f5f', opacity: -1 }],
+    ['opacidade em texto', { hex: '#1f8f5f', opacity: '40' }],
+    ['campo a mais', { hex: '#1f8f5f', opacity: 40, alpha: 1 }],
+    ['não objeto', '#1f8f5f'],
+  ])('cor personalizada inválida (%s): 400 e nada gravado', async (_, custom) => {
+    const before = configText()
+    expect((await change({ kind: 'color-option', key: 'genre', name: 'fps', custom })).status).toBe(400)
+    expect(configText()).toBe(before)
+  })
+
+  it('cor com nome e personalizada juntas, ou nenhuma das duas: 400', async () => {
+    const before = configText()
+    expect((await change({ kind: 'color-option', key: 'genre', name: 'fps', color: 'red', custom: { hex: '#123456', opacity: 5 } })).status).toBe(400)
+    expect((await change({ kind: 'color-option', key: 'genre', name: 'fps' })).status).toBe(400)
+    expect(configText()).toBe(before)
+  })
+
+  it('cor personalizada vale em chave protegida e passa pela versão do arquivo', async () => {
+    expect((await change({ kind: 'color-option', key: 'guarded', name: 'a', custom: { hex: '#123456', opacity: 5 } })).status).toBe(200)
+    expect(baseProps().guarded.options).toEqual([{ name: 'a', color: nearestChipColor('#123456'), custom: { hex: '#123456', opacity: 5 } }])
+    const r = await change({ kind: 'color-option', key: 'guarded', name: 'a', custom: { hex: '#654321', opacity: 5 } }, 'velha')
+    expect(r.status).toBe(409)
+  })
+
   it('colorir uma opção que não está na lista: 422 option', async () => {
     const r = await change({ kind: 'color-option', key: 'genre', name: 'moba', color: 'blue' })
     expect(r.status).toBe(422)
@@ -694,6 +748,7 @@ describe('opções', () => {
       { kind: 'create-option', key: 'genre', name: 'moba' },
       { kind: 'order-options', key: 'genre', names: ['fps', 'rpg', 'ação', 'indie'] },
       { kind: 'color-option', key: 'genre', name: 'fps', color: 'blue' },
+      { kind: 'color-option', key: 'genre', name: 'fps', custom: { hex: '#123456', opacity: 50 } },
     ]) {
       const r = await change(c, ver)
       expect(r.status).toBe(409)
@@ -732,6 +787,35 @@ describe('opções', () => {
     expect(r.json.options.genre.map((o: { name: string }) => o.name)).toEqual(['rpg', 'fps', 'ação', 'indie'])
   })
 
+  it('a opção solta excluída não volta na leitura antes do build; um build que começou depois dela devolve o índice', async () => {
+    // Excluir um valor usado e não declarado grava só as notas: o `.vaultwright` não muda (a base
+    // já declara options), e pela regra do mtime o índice do build anterior pareceria atual.
+    await startOperation(v.vault, BASE, { kind: 'delete-option', key: 'genre', option: 'indie' }, { confirmedLost: 10, username: 'ana' })
+    await operationDone('v')
+    const past = new Date(Date.now() - 60_000)
+    fs.utimesSync(path.join(v.vault.path, CONFIG_FILE), past, past)
+    fs.utimesSync(path.join(v.vault.path, '.vaultwright'), past, past)
+    const names = async () => (await get()).json.options.genre.map((o: { name: string }) => o.name)
+    expect(await names()).toEqual(['rpg', 'fps', 'ação'])
+    // Um build que começou depois da operação vale de novo: a nota mudada depois dele não entra.
+    await buildVault(v.vault, { dataRoot: path.join(root, 'data') })
+    fs.utimesSync(path.join(v.vault.path, CONFIG_FILE), past, past)
+    fs.utimesSync(path.join(v.vault.path, '.vaultwright'), past, past)
+    v.write('Games/N2.md', note('status: todo\nrating: 2\ngenre:\n  - moba\n'))
+    expect(await names()).toEqual(['rpg', 'fps', 'ação'])
+  })
+
+  it('renomear uma opção solta: o nome velho não volta na leitura antes do build', async () => {
+    await startOperation(v.vault, BASE, { kind: 'rename-option', key: 'genre', option: 'indie', to: 'indy' }, { confirmedLost: 0, username: 'ana' })
+    await operationDone('v')
+    const past = new Date(Date.now() - 60_000)
+    fs.utimesSync(path.join(v.vault.path, CONFIG_FILE), past, past)
+    fs.utimesSync(path.join(v.vault.path, '.vaultwright'), past, past)
+    const names = (await get()).json.options.genre.map((o: { name: string }) => o.name)
+    expect(names).not.toContain('indie')
+    expect(names).toContain('indy')
+  })
+
   it('a mudança confere a lista nas notas do disco, mesmo com o índice atual: o valor que saiu das notas não volta', async () => {
     // Excluir um valor usado e não declarado não muda o `.vaultwright` (a base já declara options).
     await startOperation(v.vault, BASE, { kind: 'delete-option', key: 'genre', option: 'indie' }, { confirmedLost: 10, username: 'ana' })
@@ -739,7 +823,7 @@ describe('opções', () => {
     const past = new Date(Date.now() - 60_000)
     fs.utimesSync(path.join(v.vault.path, CONFIG_FILE), past, past)
     fs.utimesSync(path.join(v.vault.path, '.vaultwright'), past, past)
-    // A leitura ainda mostra `indie` até o build; a mudança não a aceita nem a grava.
+    // Um cliente com a leitura de antes da operação ainda manda `indie`; a mudança não a aceita nem a grava.
     const ver = await version()
     const stale = await change({ kind: 'order-options', key: 'genre', names: ['indie', 'fps', 'rpg', 'ação'] }, ver)
     expect(stale.status).toBe(409)

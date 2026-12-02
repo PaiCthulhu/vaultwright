@@ -16,6 +16,7 @@ import { toPageProperty, type PropertyRenderContext } from '@/builder/plugins/pr
 import { LinkResolver } from '@/builder/link-resolver'
 import { EMPTY_PROPERTY_CONFIG, type PropertyConfig } from '@/builder/property-types'
 import { propertyColor } from '@/lib/property-color'
+import { customChipVars } from '@/lib/custom-color'
 
 const EDIT: PropertiesEditContext = { slug: 'my-vault', pagePath: 'Notes/My Note' }
 
@@ -377,5 +378,25 @@ describe('PropertiesBlock com edição: seleção única', () => {
       expect(calls).toHaveLength(1)
       expect(calls[0].body).toMatchObject({ key: 'status', value: 'novo', expected: 'todo' })
     })
+  })
+})
+
+describe('seleção única com cor personalizada', () => {
+  it('o chip do valor atual, as opções e a linha provisória levam as variáveis no style', async () => {
+    const vars = customChipVars('#22aa55', 60)!
+    const custom = { todo: { hex: '#22aa55', opacity: 60 }, done: { hex: '#22aa55', opacity: 60 } }
+    const { container } = render(view([{ ...STATUS, custom }]))
+    await open(container, 'status')
+    const hasVars = (c: HTMLElement) => {
+      expect(c.dataset.color).toBe('custom')
+      for (const [k, v] of Object.entries(vars)) expect(c.style.getPropertyValue(k)).toBe(v)
+    }
+    hasVars(editorChips(container)[0])
+    hasVars(optionByText(container, 'done').querySelector<HTMLElement>('.vault-prop-chip')!)
+    expect(optionByText(container, 'doing').querySelector<HTMLElement>('.vault-prop-chip')!.getAttribute('style')).toBeNull()
+    fireEvent.click(optionByText(container, 'done'))
+    await settle()
+    expect(calls).toHaveLength(1)
+    hasVars(shownChip(container, 'status')!)
   })
 })

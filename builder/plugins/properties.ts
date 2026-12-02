@@ -23,6 +23,7 @@ import {
 } from '../property-types'
 import type { PageMeta, PageProperty, PropertyJson, PropertyLock, PropertyType, PropertyValue } from '../types'
 import { chipColor, type ChosenColors } from '@/lib/property-color'
+import { customChipStyle, customFor } from '@/lib/custom-color'
 import { isNoteItem } from '@/lib/wikilink-label'
 import { findKey, nfc } from '@/lib/nfc'
 import { baseView, FORMAT_DISK_TYPE, type BaseView } from '../vaultwright'
@@ -161,12 +162,18 @@ function listItems(value: PropertyValue): string[] {
  * chip colorido.
  */
 function renderListItem(
-  key: string, item: string, ctx: PropertyRenderContext, opts: { colors?: ChosenColors; relation?: boolean },
+  key: string, item: string, ctx: PropertyRenderContext,
+  opts: { colors?: ChosenColors; relation?: boolean; custom?: PageProperty['custom'] },
 ): string {
   if (item.trim() === '') return ''
   const img = imageTarget(item)
   if (img !== null) return thumbnail(img, ctx)
   if (opts.relation && isNoteItem(item)) return `<span class="vault-prop-note">${renderText(item, ctx)}</span>`
+  // Cor personalizada: só as variáveis calculadas de um hex e uma opacidade válidos entram no
+  // style; inválida, o chip fica na cor com nome.
+  const custom = customFor(opts.custom, item.trim())
+  const style = custom ? customChipStyle(custom.hex, custom.opacity) : ''
+  if (style) return `<span class="vault-prop-chip" data-color="custom" style="${style}">${renderText(item, ctx)}</span>`
   return `<span class="vault-prop-chip" data-color="${chipColor(key, item.trim(), opts.colors)}">${renderText(item, ctx)}</span>`
 }
 
@@ -176,7 +183,9 @@ export function renderPropertyValue(
   type: PropertyType,
   value: PropertyValue,
   ctx: PropertyRenderContext,
-  opts: { select?: boolean; colors?: ChosenColors; relation?: boolean; format?: TextFormat } = {},
+  opts: {
+    select?: boolean; colors?: ChosenColors; relation?: boolean; format?: TextFormat; custom?: PageProperty['custom']
+  } = {},
 ): string {
   if (value === null || (Array.isArray(value) && value.length === 0)) return ''
   if (LIST_PROPERTY_TYPES.has(type)) {
@@ -184,7 +193,7 @@ export function renderPropertyValue(
   }
   // Seleção única: o valor de texto aparece como o chip de um item de lista.
   if (opts.select && type === 'text' && typeof value === 'string') {
-    return renderListItem(key, value.trim(), ctx, { colors: opts.colors })
+    return renderListItem(key, value.trim(), ctx, { colors: opts.colors, custom: opts.custom })
   }
   switch (type) {
     case 'checkbox':
@@ -271,14 +280,14 @@ function propertyRow(key: string, raw: unknown, type: PropertyType, ctx: Propert
   const colored = select || LIST_PROPERTY_TYPES.has(type)
   const chosenMap = colored ? view.colors(key) : undefined
   const chosen = chosenMap && Object.fromEntries(chosenMap)
-  // Cor personalizada das opções da base: aqui só vai junto da linha.
+  // Cor personalizada das opções da base: vai junto da linha e no style dos chips.
   const customList = colored ? (view.declared(key)?.options ?? []).filter(o => o.custom) : []
   const custom = customList.length > 0
     ? Object.fromEntries(customList.map(o => [o.name, { hex: o.custom!.hex, opacity: o.custom!.opacity }]))
     : undefined
   const row: PageProperty = {
     key, type, value,
-    html: renderPropertyValue(key, shown, value, ctx, { select, colors: chosen, relation, format: textFormat }),
+    html: renderPropertyValue(key, shown, value, ctx, { select, colors: chosen, relation, format: textFormat, custom }),
   }
   // Um valor de URL, e-mail ou telefone é texto puro: não cita imagem.
   const locked: PropertyLock | null = readonly ? 'readonly' : !textFormat && citesImage(shown, value) ? 'image' : null

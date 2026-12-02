@@ -2,7 +2,7 @@
 // campo mostra, valida o que o usuário digitou e monta a linha provisória exibida até o
 // build confirmar. Tudo puro, sem React nem Node (roda no navegador).
 import type { PageProperty, PropertyType, PropertyValue } from '@/builder/types'
-import { chipColor } from '@/lib/property-color'
+import { chipLook } from '@/lib/custom-color'
 import { normalizeForSearch } from '@/lib/gallery-search'
 import { decodeEntities } from '@/lib/preview'
 import { isNoteItem, itemLabel } from '@/lib/wikilink-label'
@@ -185,6 +185,8 @@ function formatDateTime(s: string): string {
   return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}` : escapeHtml(s)
 }
 
+// Um chip com cor personalizada sai só com `data-color="custom"`: as variáveis vão pelo DOM, no
+// `PropValue`, nunca concatenadas no HTML.
 function provisionalHtml(row: PageProperty, value: PropertyValue): string {
   if (value === null || (Array.isArray(value) && value.length === 0)) return ''
   if (Array.isArray(value)) {
@@ -193,14 +195,14 @@ function provisionalHtml(row: PageProperty, value: PropertyValue): string {
       .map(i => row.relation && isNoteItem(i)
         // Relação: a nota é o título dela, sem chip (como o builder escreve).
         ? `<span class="vault-prop-note"><span class="vault-prop-note-title">${escapeHtml(itemLabel(i))}</span></span>`
-        : `<span class="vault-prop-chip" data-color="${chipColor(row.key, i, row.colors)}">${escapeHtml(itemLabel(i))}</span>`)
+        : `<span class="vault-prop-chip" data-color="${chipLook(row.key, i, row.colors, row.custom).color}">${escapeHtml(itemLabel(i))}</span>`)
       .join('')
   }
   // Seleção única: um chip só, do valor aparado (como o builder).
   if (row.select && typeof value === 'string') {
     const v = value.trim()
     if (v === '') return ''
-    return `<span class="vault-prop-chip" data-color="${chipColor(row.key, v, row.colors)}">${escapeHtml(itemLabel(v))}</span>`
+    return `<span class="vault-prop-chip" data-color="${chipLook(row.key, v, row.colors, row.custom).color}">${escapeHtml(itemLabel(v))}</span>`
   }
   if (row.type === 'checkbox' && typeof value === 'boolean') {
     return `<input type="checkbox" class="vault-prop-checkbox"${value ? ' checked' : ''} disabled>`

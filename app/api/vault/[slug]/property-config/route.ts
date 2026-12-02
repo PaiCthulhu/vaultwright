@@ -7,6 +7,7 @@ import { yamlString } from '@/lib/frontmatter-edit'
 import { runRebuild } from '@/lib/rebuild'
 import { isValidOptionName } from '@/builder/vaultwright'
 import { isChipColor } from '@/lib/property-color'
+import { validCustom } from '@/lib/custom-color'
 import { nfc } from '@/lib/nfc'
 
 type Ctx = { params: Promise<{ slug: string }> }
@@ -33,6 +34,15 @@ function parseChange(raw: unknown): ConfigChange | null {
     return { kind: 'create-option', key: c.key, name: c.name }
   }
   if (c.kind === 'color-option') {
+    // Uma cor com nome (`color`) ou uma personalizada (`custom`), nunca as duas.
+    if (Object.hasOwn(c, 'custom')) {
+      if (!onlyFields(c, ['kind', 'key', 'name', 'custom']) || !keyText(c.key) || !optionText(c.name)) return null
+      const custom = c.custom
+      if (typeof custom !== 'object' || custom === null || Array.isArray(custom)) return null
+      if (!onlyFields(custom as Record<string, unknown>, ['hex', 'opacity'])) return null
+      const valid = validCustom(custom)
+      return valid && { kind: 'color-option', key: c.key, name: c.name, custom: valid }
+    }
     if (!onlyFields(c, ['kind', 'key', 'name', 'color']) || !keyText(c.key) || !optionText(c.name)) return null
     if (!isChipColor(c.color)) return null
     return { kind: 'color-option', key: c.key, name: c.name, color: c.color }
@@ -65,7 +75,9 @@ function describeChange(c: ConfigChange): string {
     case 'order-options':
       return `order-options ${yamlString(c.key)} ${c.names.map(yamlString).join(' ')}`
     case 'color-option':
-      return `color-option ${yamlString(c.key)} ${yamlString(c.name)} ${yamlString(c.color)}`
+      return c.custom
+        ? `color-option ${yamlString(c.key)} ${yamlString(c.name)} custom ${yamlString(c.custom.hex)} ${c.custom.opacity}`
+        : `color-option ${yamlString(c.key)} ${yamlString(c.name)} ${yamlString(c.color)}`
   }
 }
 

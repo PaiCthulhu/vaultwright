@@ -12,6 +12,7 @@ import { useI18n } from '@/components/i18n/I18nProvider'
 import type { PageProperty } from '@/builder/types'
 import type { CreatableFormat, PropertyOp } from '@/lib/property-ops'
 import type { ChipColor } from '@/lib/property-color'
+import type { CustomColor } from '@/lib/custom-color'
 import { previewOp, startOp } from '@/lib/property-ops-client'
 import {
   CREATABLE_FORMATS, OpConfirm, failureText, keyEntry, operationBlock, sameBase, useOpFlow, type BaseOps,
@@ -31,8 +32,8 @@ function rowFormat(p: PageProperty): string {
 
 // Foco do menu: os campos e os itens, na ordem da tela; de um grupo de cores, só a marcada (as
 // setas do lado andam dentro dele).
-const NAV = 'input.vault-prop-keymenu-name, input.vault-prop-keymenu-field, .vault-prop-keymenu-item, '
-  + '[role="radio"][tabindex="0"]'
+const NAV = 'input.vault-prop-keymenu-name, input.vault-prop-keymenu-field, input.vault-prop-picker-native, '
+  + '.vault-prop-keymenu-item, [role="radio"][tabindex="0"]'
 
 // Folga entre o menu e a borda da janela, e a altura mínima dele.
 const FIT_MARGIN = 8
@@ -89,7 +90,7 @@ export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure 
   /** Aplica a visibilidade na tela na hora (e a desfaz numa falha, com `row` nulo). */
   onVisibility: (key: string, visibility: Visibility, rowEl: HTMLElement | null) => void
   /** Mostra a cor nova de uma opção na página na hora; devolve como desfazê-la. */
-  onOptionColor: (key: string, name: string, color: ChipColor) => () => void
+  onOptionColor: (key: string, name: string, color: ChipColor, custom?: CustomColor) => () => void
   /** Falha que chega depois de o menu sumir (a linha foi para trás do "mais", o menu fechou). */
   onFailure: (key: string, errorKey: string) => void
 }) {
@@ -334,7 +335,7 @@ export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure 
           setPanel('main')
         }}
         onRun={(op, title) => run(op, title, true)}
-        onColor={(name, color) => onOptionColor(row.key, name, color)}
+        onColor={(name, color, custom) => onOptionColor(row.key, name, color, custom)}
         onFailure={errorKey => onFailure(row.key, errorKey)}
         configReason={optionConfigReason}
         opReason={optionReason}

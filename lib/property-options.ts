@@ -4,6 +4,8 @@
 import type { PageProperty } from '@/builder/types'
 import type { BaseConfigState, OptionItem } from '@/lib/property-config'
 import type { ChipColor, ChosenColors } from '@/lib/property-color'
+import { customChipVars, customFor, validCustom, type CustomChipVars, type CustomColor } from '@/lib/custom-color'
+import { itemLabel } from '@/lib/wikilink-label'
 import { visibleText } from '@/lib/dataview-text'
 import { findKey, nfc } from '@/lib/nfc'
 import { MAX_PROPERTY_TEXT } from '@/lib/property-edit'
@@ -52,15 +54,36 @@ export function movedNames(names: readonly string[], from: number, to: number): 
   return next
 }
 
-// Um chip de texto, como o build o escreve (com ou sem `data-color`); chip com link (`<a>`, link
-// morto) tem `<` dentro e fica de fora.
-const CHIP_RE = /<span class="vault-prop-chip"(?: data-color="[a-z]+")?>([^<]*)<\/span>/g
+// Um chip de texto, como o build o escreve (com ou sem `data-color`, e o `style` das variáveis
+// de uma cor personalizada); chip com link (`<a>`, link morto) tem `<` dentro e fica de fora.
+const CHIP_RE = /<span class="vault-prop-chip"(?: data-color="[a-z]+")?(?: style="[-a-z0-9#:;]*")?>([^<]*)<\/span>/g
 
-/** Troca a cor dos chips de texto do HTML de uma linha cujo texto (aparado, em NFC) é `name`. */
-export function recolorChips(html: string, name: string, color: ChipColor): string {
+/**
+ * Troca a cor dos chips de texto do HTML de uma linha cujo texto (aparado, em NFC) é `name`. Com
+ * `custom`, o chip fica só com `data-color="custom"`: as variáveis vão pelo DOM (`style`), nunca
+ * concatenadas no HTML. Sem ele, o `style` de uma cor personalizada anterior sai.
+ */
+export function recolorChips(html: string, name: string, color: ChipColor, custom?: CustomColor): string {
   const n = nfc(name.trim())
+  const attr = custom ? 'custom' : color
   return html.replace(CHIP_RE, (chip, text: string) =>
-    nfc(visibleText(text).trim()) === n ? `<span class="vault-prop-chip" data-color="${color}">${text}</span>` : chip)
+    nfc(visibleText(text).trim()) === n ? `<span class="vault-prop-chip" data-color="${attr}">${text}</span>` : chip)
+}
+
+/**
+ * As variáveis da cor personalizada de um chip pelo texto dele (aparado, em NFC): o nome da opção
+ * ou o rótulo que a leitura mostra de um wikilink. null sem cor personalizada válida.
+ */
+export function customVarsForText(custom: PageProperty['custom'], text: string): CustomChipVars | null {
+  if (!custom) return null
+  const t = nfc(text.trim())
+  for (const name of Object.keys(custom)) {
+    const n = name.trim()
+    if (nfc(n) !== t && nfc(itemLabel(n).trim()) !== t) continue
+    const c = validCustom(custom[name])
+    if (c) return customChipVars(c.hex, c.opacity)
+  }
+  return null
 }
 
 /** A cor escolhida do nome na linha (exata, depois em NFC), ou `''` sem cor escolhida. */
@@ -74,13 +97,29 @@ export function rowColor(row: PageProperty | undefined, name: string): string {
 }
 
 /**
- * A cor trocada de uma opção, enquanto o servidor não a traz. `stale`: as cores que o servidor
- * pode mostrar e que ela supera (a de quando foi trocada, `''` sem cor, e as trocas locais
- * anteriores ainda sem build); outra cor no servidor é mudança de outra pessoa, e ganha.
+ * A aparência do nome na linha, para comparar trocas: `custom:<hex>:<opacidade>` com uma cor
+ * personalizada válida, senão a cor escolhida (`rowColor`).
+ */
+export function rowLook(row: PageProperty | undefined, name: string): string {
+  const c = customFor(row?.custom, name)
+  return c ? lookOf('', c) : rowColor(row, name)
+}
+
+function lookOf(color: string, custom: CustomColor | undefined): string {
+  return custom ? `custom:${custom.hex}:${custom.opacity}` : color
+}
+
+/**
+ * A cor trocada de uma opção, enquanto o servidor não a traz. `to` é a cor com nome (com
+ * `custom`, a mais próxima, que o arquivo grava junto); sem `custom`, a troca tira a cor
+ * personalizada. `stale`: as aparências (`rowLook`) que o servidor pode mostrar e que ela supera
+ * (a de quando foi trocada, `''` sem cor, e as trocas locais anteriores ainda sem build); outra
+ * no servidor é mudança de outra pessoa, e ganha.
  */
 export interface LocalColor {
   name: string
   to: ChipColor
+  custom?: CustomColor
   stale: string[]
 }
 
@@ -88,14 +127,15 @@ export interface LocalColor {
 export type LocalColors = ReadonlyMap<string, ReadonlyMap<string, LocalColor>>
 
 export function setLocalColor(
-  map: LocalColors, row: PageProperty | undefined, key: string, name: string, to: ChipColor,
+  map: LocalColors, row: PageProperty | undefined, key: string, name: string, to: ChipColor, custom?: CustomColor,
 ): LocalColors {
   const n = nfc(name)
   const prev = map.get(key)?.get(n)
-  const stale = [...new Set([rowColor(row, name), ...(prev?.stale ?? []), ...(prev ? [prev.to] : [])])]
-    .filter(c => c !== to)
+  const look = lookOf(to, custom)
+  const stale = [...new Set([rowLook(row, name), ...(prev?.stale ?? []), ...(prev ? [lookOf(prev.to, prev.custom)] : [])])]
+    .filter(c => c !== look)
   const inner = new Map(map.get(key) ?? [])
-  inner.set(n, { name, to, stale })
+  inner.set(n, custom ? { name, to, custom, stale } : { name, to, stale })
   const next = new Map(map)
   next.set(key, inner)
   return next
@@ -123,7 +163,7 @@ export function pruneLocalColors(map: LocalColors, rows: readonly PageProperty[]
     const row = rows.find(r => r.key === key)
     const kept = new Map<string, LocalColor>()
     for (const [n, e] of entries) {
-      if (row && e.stale.includes(rowColor(row, e.name))) kept.set(n, e)
+      if (row && e.stale.includes(rowLook(row, e.name))) kept.set(n, e)
     }
     if (kept.size !== entries.size) changed = true
     if (kept.size > 0) next.set(key, kept)
@@ -131,7 +171,10 @@ export function pruneLocalColors(map: LocalColors, rows: readonly PageProperty[]
   return changed ? next : map
 }
 
-/** A linha com as cores trocadas: as `colors` (o nome em outra grafia sai) e os chips de texto. */
+/**
+ * A linha com as cores trocadas: as `colors` e o `custom` (o nome em outra grafia sai; uma troca
+ * sem cor personalizada tira a do nome) e os chips de texto.
+ */
 export function withLocalColors(row: PageProperty, entries: ReadonlyMap<string, LocalColor> | undefined): PageProperty {
   if (!entries || entries.size === 0) return row
   // `Object.fromEntries`, não atribuição: `__proto__` é um nome de opção possível.
@@ -139,7 +182,13 @@ export function withLocalColors(row: PageProperty, entries: ReadonlyMap<string, 
     ...Object.entries(row.colors ?? {}).filter(([k]) => !entries.has(nfc(k))),
     ...[...entries.values()].map(e => [e.name, e.to] as const),
   ])
+  const custom: Record<string, CustomColor> = Object.fromEntries([
+    ...Object.entries(row.custom ?? {}).filter(([k]) => !entries.has(nfc(k))),
+    ...[...entries.values()].flatMap(e => (e.custom ? [[e.name, e.custom] as const] : [])),
+  ])
   let html = row.html
-  for (const e of entries.values()) html = recolorChips(html, e.name, e.to)
-  return { ...row, colors, html }
+  for (const e of entries.values()) html = recolorChips(html, e.name, e.to, e.custom)
+  const out: PageProperty = { ...row, colors, custom, html }
+  if (Object.keys(custom).length === 0) delete out.custom
+  return out
 }

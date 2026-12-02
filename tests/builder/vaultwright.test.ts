@@ -13,6 +13,7 @@ import {
 } from '../../builder/vaultwright'
 import { toPageProperty, type PropertyRenderContext } from '../../builder/plugins/properties'
 import { propertyColor } from '../../lib/property-color'
+import { customChipStyle } from '../../lib/custom-color'
 
 const BASE = 'Notes/My Base.base'
 
@@ -403,13 +404,14 @@ describe('exibição com a visão da base', () => {
     }
   })
 
-  it('seleção com options da base usa as cores delas; sem cor, o hash', () => {
+  it('seleção com options da base usa as cores delas (a personalizada no chip); sem cor, o hash', () => {
     const ctx = ctxWith(v2({
       [BASE]: { properties: { s: { options: [{ name: 'Feito', color: 'green', custom: { hex: '#1f8f5f', opacity: 40 } }, { name: 'Outro' }] } } },
     }, { s: { select: ['Feito'], colors: { Feito: 'red' } } }))
     const row = toPageProperty('s', 'Feito', ctx)
     expect(row.select).toBe(true)
-    expect(row.html).toContain('data-color="green"')
+    // A cor personalizada vale na leitura: o chip leva só as variáveis calculadas dela.
+    expect(row.html).toBe(`<span class="vault-prop-chip" data-color="custom" style="${customChipStyle('#1f8f5f', 40)}">Feito</span>`)
     expect(row.colors).toEqual({ Feito: 'green' })
     expect(row.custom).toEqual({ Feito: { hex: '#1f8f5f', opacity: 40 } })
     expect(row.format).toBeUndefined()

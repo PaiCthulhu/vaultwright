@@ -11,6 +11,7 @@ import {
   vaultwrightHooks,
 } from '@/lib/vaultwright-store'
 import { PropertyError } from '@/lib/property-messages'
+import { CHIP_PURE, nearestChipColor } from '@/lib/custom-color'
 import { parseVaultwrightProperties } from '@/builder/property-types'
 
 const BASE = 'Notes/My Base.base'
@@ -833,16 +834,62 @@ describe('opções de uma chave', () => {
     expect(readText()).toBe(before)
   })
 
-  it('colorOption troca a cor e tira o custom; a mesma cor não grava; não declarada entra com a cor', async () => {
-    v2({ [BASE]: { order: [], properties: { status: { options: [{ name: 'a', color: 'red', custom: { hex: '#ff0000', opacity: 5 } }, { name: 'b' }] } } } })
+  it('colorOption troca a cor e tira o custom; a mesma cor sem custom não grava; não declarada entra com a cor', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { options: [{ name: 'a', color: 'red', custom: { hex: '#ff0000', opacity: 5 } }, { name: 'b', color: 'green' }] } } } })
     const before = readText()
-    await updateVaultwright(vault, BASE, b => b.colorOption('status', 'a', 'red'))
+    await updateVaultwright(vault, BASE, b => b.colorOption('status', 'b', 'green'))
     expect(readText()).toBe(before)
+    // A mesma cor com nome numa opção de cor personalizada tira o custom: a tela mostrava o custom.
+    await updateVaultwright(vault, BASE, b => b.colorOption('status', 'a', 'red'))
+    expect(status().options[0]).toEqual({ name: 'a', color: 'red' })
     await updateVaultwright(vault, BASE, b => {
       b.colorOption('status', 'a', 'blue')
       b.colorOption('status', 'b', 'default')
       b.colorOption('status', 'solta', 'yellow')
     })
     expect(status().options).toEqual([{ name: 'a', color: 'blue' }, { name: 'b', color: 'default' }, { name: 'solta', color: 'yellow' }])
+  })
+
+  it('customColorOption grava custom com hex minúsculo e, em color, a cor com nome mais próxima', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { options: [{ name: 'a', color: 'red', note: 'fica' }, { name: 'b' }] } } } })
+    await updateVaultwright(vault, BASE, b => {
+      b.customColorOption('status', 'a', { hex: '#1F8F5F', opacity: 40 })
+      b.customColorOption('status', 'b', { hex: CHIP_PURE.purple, opacity: 0 })
+      b.customColorOption('status', ' solta ', { hex: '#abcdef', opacity: 100 })
+    })
+    expect(status().options).toEqual([
+      { name: 'a', color: nearestChipColor('#1f8f5f'), note: 'fica', custom: { hex: '#1f8f5f', opacity: 40 } },
+      { name: 'b', color: 'purple', custom: { hex: CHIP_PURE.purple, opacity: 0 } },
+      { name: 'solta', color: nearestChipColor('#abcdef'), custom: { hex: '#abcdef', opacity: 100 } },
+    ])
+    // A opacidade é número no arquivo, e o mesmo custom não grava de novo.
+    expect(readText()).toContain('"opacity": 40')
+    const before = readText()
+    await updateVaultwright(vault, BASE, b => b.customColorOption('status', 'a', { hex: '#1f8f5f', opacity: 40 }))
+    expect(readText()).toBe(before)
+    // O formato v2 continua o mesmo: o build lê a opção com a cor e o custom.
+    const cfg = parseVaultwrightProperties(readText())!
+    expect(cfg.bases!.get(BASE)!.properties.get('status')!.options![0]).toMatchObject({ name: 'a', custom: { hex: '#1f8f5f', opacity: 40 } })
+  })
+
+  it('customColorOption troca só hex e opacidade de um custom que já existe, e guarda os outros campos dele', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { options: [
+      { name: 'a', color: 'red', custom: { hex: '#ff0000', extra: 'fica', opacity: 5 } },
+    ] } } } })
+    await updateVaultwright(vault, BASE, b => b.customColorOption('status', 'a', { hex: '#1F8F5F', opacity: 40 }))
+    expect(status().options).toEqual([
+      { name: 'a', color: nearestChipColor('#1f8f5f'), custom: { hex: '#1f8f5f', extra: 'fica', opacity: 40 } },
+    ])
+    expect(readText()).toMatch(/"hex": "#1f8f5f",\s*"extra": "fica",\s*"opacity": 40/)
+  })
+
+  it('customColorOption recusa hex ou opacidade inválidos sem gravar', async () => {
+    v2({ [BASE]: { order: [], properties: { status: { options: [{ name: 'a', color: 'red' }] } } } })
+    const before = readText()
+    for (const c of [{ hex: 'red', opacity: 5 }, { hex: '#12345', opacity: 5 }, { hex: '#123456', opacity: 101 }, { hex: '#123456', opacity: 2.5 }]) {
+      const e = await refused(updateVaultwright(vault, BASE, b => b.customColorOption('status', 'a', c)))
+      expect(e.status).toBe(400)
+    }
+    expect(readText()).toBe(before)
   })
 })

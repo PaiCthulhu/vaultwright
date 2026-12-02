@@ -366,6 +366,8 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
 
   const resume = () => void ask({
     title: t('propertyOps.confirm.continue'),
+    // A recusa de um renomear opção (o nome novo virou opção enquanto parada) fala da opção.
+    option: s.op !== undefined && isOptionOp(s.op),
     preview: () => previewResume(ops.slug),
     start: lost => resumeOp(ops.slug, 'continue', lost),
   })

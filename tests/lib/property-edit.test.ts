@@ -234,6 +234,14 @@ describe('provisionalRow', () => {
     expect('format' in provisionalRow(row('text', ''), 'x')).toBe(false)
   })
 
+  it('chip com cor personalizada válida: só data-color="custom", sem style no HTML', () => {
+    const custom = { a: { hex: '#112233', opacity: 40 }, b: { hex: 'x', opacity: 1 } }
+    const r = provisionalRow(row('multitext', [], { custom, colors: { b: 'red' } }), ['a', 'b'])
+    expect(r.html).toBe('<span class="vault-prop-chip" data-color="custom">a</span><span class="vault-prop-chip" data-color="red">b</span>')
+    const one = provisionalRow(row('text', '', { select: true, custom }), ' a ')
+    expect(one.html).toBe('<span class="vault-prop-chip" data-color="custom">a</span>')
+  })
+
   it('date e datetime saem em dd/MM/aaaa', () => {
     expect(provisionalRow(row('date', null), '2024-01-05').html).toBe('05/01/2024')
     expect(provisionalRow(row('datetime', null), '2024-01-05T10:30').html).toBe('05/01/2024 10:30')

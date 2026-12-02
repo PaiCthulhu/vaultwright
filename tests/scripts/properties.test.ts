@@ -13,6 +13,7 @@ const vaults = new Map<string, VaultConfig>()
 vi.mock('@/lib/vault-config', () => ({ getVaultBySlug: (slug: string) => vaults.get(slug) }))
 
 import { main } from '@/scripts/properties'
+import { opHooks, operationDone, startOperation } from '@/lib/property-ops'
 import { agePending, forgetOpsState, makeRoot, makeVault, note, tree, type TestVault } from '../lib/property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
@@ -147,6 +148,29 @@ describe('scripts/properties.ts', () => {
     expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(0)
     expect(output()).toContain('ficou sem a operação: Games/N4')
     expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(1)
+  })
+
+  it('continue de renomear opção com o nome novo já declarado: a recusa fala da opção e nada é gravado', async () => {
+    // A rodada cai logo depois da primeira nota: a configuração fica por gravar.
+    opHooks.afterNote = p => {
+      if (p === 'Games/N1') throw new Error('queda')
+    }
+    await startOperation(v.vault, BASE, { kind: 'rename-option', key: 'genre', option: 'rpg', to: 'indie' }, { confirmedLost: 0, username: 'ana' })
+    await operationDone('v').catch(() => undefined)
+    opHooks.afterNote = () => {}
+    forgetOpsState()
+    agePending(root, 'v')
+    v.write('.vaultwright/properties.json', JSON.stringify({
+      version: 2, properties: {}, bases: { [BASE]: { order: [], properties: { genre: { options: [{ name: 'rpg' }, { name: 'indie' }] } } } },
+    }))
+    const before = v.read('Games/N2.md')
+    lines = []
+    expect(await cli('continue', '--vault', 'v')).toBe(0)
+    expect(output()).toContain('  recusa: Já existe uma opção com esse nome nesta propriedade')
+    lines = []
+    expect(await cli('continue', '--vault', 'v', '--yes')).toBe(1)
+    expect(output()).toContain('Recusado: Já existe uma opção com esse nome nesta propriedade')
+    expect(v.read('Games/N2.md')).toBe(before)
   })
 
   it('continue e abandon põem o --user na linha de log, como o início (padrão script)', async () => {

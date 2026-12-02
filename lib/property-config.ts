@@ -13,9 +13,11 @@ import {
 } from '@/builder/vaultwright'
 import { baseKeyUses, type BaseKeyUses } from '@/lib/base-edit'
 import type { ChipColor } from '@/lib/property-color'
+import type { CustomColor } from '@/lib/custom-color'
 import { findKey, foldKey, nfc } from '@/lib/nfc'
 import {
-  OPTION_REFUSAL_MESSAGES, REFUSAL_MESSAGES, groupUsedOptions, keyLock, operationBlocksConfig, optionKeyLock, operationToken, readBases,
+  OPTION_REFUSAL_MESSAGES, REFUSAL_MESSAGES, groupUsedOptions, keyLock, operationBlocksConfig, opNotesWrittenAt, optionKeyLock,
+  operationToken, readBases,
   resolveBasePath, type RefusalCode, type VaultBases,
 } from '@/lib/property-ops'
 import { PropertyError } from '@/lib/property-messages'
@@ -34,7 +36,9 @@ export type ConfigChange =
   | { kind: 'order'; order: string[] }
   | { kind: 'create-option'; key: string; name: string }
   | { kind: 'order-options'; key: string; names: string[] }
-  | { kind: 'color-option'; key: string; name: string; color: ChipColor }
+  // Cor de uma opção: `color`, uma das 10 com nome, ou `custom`, a personalizada (`{ hex, opacity }`
+  // já validado), gravada com a cor com nome mais próxima em `color`. Uma das duas, nunca as duas.
+  | ({ kind: 'color-option'; key: string; name: string } & ({ color: ChipColor; custom?: undefined } | { custom: CustomColor; color?: undefined }))
 
 export type { OptionItem }
 
@@ -141,11 +145,16 @@ const INDEX_MARGIN_MS = 2000
 // e ele ainda é o que ela gravou (`ownWriteAt`), vale o build que começou depois dela: é o caso do
 // build que a própria mudança pede, que começa cerca de 1 s depois. Senão, vale só quando o build
 // começou depois da última mudança do arquivo (ou da pasta, que muda quando ele é criado ou
-// apagado), com folga. Sem `index.json` legível, não vale.
+// apagado), com folga. Sem `index.json` legível, não vale. E nunca vale antes de um build que
+// começou depois da última nota que uma operação deste processo gravou (`opNotesWrittenAt`):
+// excluir ou renomear um valor usado e não declarado muda só as notas, e o índice traria o valor
+// de volta.
 function indexIsCurrent(vault: VaultConfig): boolean {
   const index = getVaultIndex(vault.slug)
   const started = index ? Date.parse(index.startedAt ?? index.builtAt) : Number.NaN
   if (!Number.isFinite(started)) return false
+  const notes = opNotesWrittenAt(vault.path)
+  if (notes !== null && started <= notes) return false
   const own = ownWriteAt(vault.path)
   if (own !== null) return started > own
   let changed = -Infinity
@@ -302,7 +311,9 @@ export async function changeBaseConfig(
       } else if (change.kind === 'color-option') {
         const name = nfc(change.name.trim())
         if (!list.includes(name)) throw refused('option')
-        applied = { kind: 'color-option', key, name, color: change.color }
+        applied = change.custom
+          ? { kind: 'color-option', key, name, custom: change.custom }
+          : { kind: 'color-option', key, name, color: change.color }
       } else {
         // A lista inteira, sem repetir, com os mesmos nomes da que o cliente viu: senão ele
         // reordenou outra lista, e a resposta leva a atual.
@@ -332,6 +343,7 @@ export async function changeBaseConfig(
               return b.orderOptions(applied.key, applied.names)
             case 'color-option':
               b.fillOptions(applied.key, used)
+              if (applied.custom) return b.customColorOption(applied.key, applied.name, applied.custom)
               return b.colorOption(applied.key, applied.name, applied.color)
           }
         },

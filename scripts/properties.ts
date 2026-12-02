@@ -159,11 +159,12 @@ async function runCommand(command: string, vault: VaultConfig, values: Record<st
   }
 
   if (command === 'continue') {
-    printStatus(out, getOperation(vault.slug))
+    const status = getOperation(vault.slug)
+    printStatus(out, status)
     const p = await previewContinue(vault)
     if (p) {
       out('Prévia do que falta:')
-      printPreview(out, p)
+      printPreview(out, p, status.op)
     } else {
       out('Não há operação pendente legível.')
     }

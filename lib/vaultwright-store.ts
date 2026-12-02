@@ -22,8 +22,9 @@ import type { VaultConfig } from '@/types'
 import { parseVaultwrightProperties, type VaultwrightConfig } from '@/builder/property-types'
 import { isValidOptionName, matchBaseEntry, orphanEntries, type BaseView, type PropertyFormat, type Visibility } from '@/builder/vaultwright'
 import { isChipColor, type ChipColor } from '@/lib/property-color'
+import { nearestChipColor, validCustom, type CustomColor } from '@/lib/custom-color'
 import { findKey, foldKey, nfc } from '@/lib/nfc'
-import { CONFIG_UNREADABLE, PropertyError } from '@/lib/property-messages'
+import { CONFIG_UNREADABLE, CUSTOM_COLOR_INVALID, PropertyError } from '@/lib/property-messages'
 import { getBases } from '@/lib/vault'
 import { codeOf, overLocks, replaceFileIfUnchanged, writeNewFile } from '@/lib/vault-write'
 
@@ -121,10 +122,18 @@ export interface MutableBase {
    */
   orderOptions(key: string, names: readonly string[]): void
   /**
-   * Dá a cor à opção (em NFC). Trocar a cor tira o `custom`, que era da cor velha. Uma opção não
-   * declarada entra no fim com a cor. Precisa de `options`.
+   * Dá a cor com nome à opção (em NFC) e sempre tira o `custom`: escolher uma cor com nome, mesmo a
+   * que já estava em `color`, deixa de lado a cor personalizada. Uma opção não declarada entra no fim
+   * com a cor. Precisa de `options`.
    */
   colorOption(key: string, name: string, color: ChipColor): void
+  /**
+   * Dá a cor personalizada à opção (em NFC): `custom` `{ hex, opacity }`, com o hex minúsculo, e em
+   * `color` a cor com nome mais próxima do hex (`nearestChipColor`), já que `custom` só vale ao lado
+   * de `color`. Uma opção não declarada entra no fim com os dois. Hex ou opacidade inválidos são 400.
+   * Precisa de `options`.
+   */
+  customColorOption(key: string, name: string, custom: CustomColor): void
   /**
    * Toca a chave e a põe no fim da `order` quando ela não está lá. `order` ausente, vazia (sem item
    * de texto) ou que não é lista não se toca.
@@ -908,10 +917,46 @@ class Draft implements MutableBase {
     }
     const obj = item as JObject
     const now = getField(obj, 'color')
-    if (now?.kind === 'string' && now.value === color) return
+    if (now?.kind === 'string' && now.value === color && getField(obj, 'custom') === undefined) return
     this.prepare()
     setField(obj, 'color', jString(color))
     dropField(obj, 'custom')
+    this.changed = true
+  }
+
+  customColorOption(key: string, name: string, custom: CustomColor): void {
+    const valid = validCustom(custom)
+    if (!valid) throw new PropertyError(400, CUSTOM_COLOR_INVALID)
+    const items = this.optionItems(key)
+    const n = nfc(name.trim())
+    if (!isValidOptionName(n)) return
+    const color = nearestChipColor(valid.hex)
+    const customJ = jObject([['hex', jString(valid.hex)], ['opacity', { kind: 'raw', text: String(valid.opacity) }]])
+    const item = items.find((o) => optionName(o) === n)
+    if (!item) {
+      this.replaceItems(items, [...items, jObject([['name', jString(n)], ['color', jString(color)], ['custom', customJ]])])
+      return
+    }
+    const obj = item as JObject
+    const nowColor = getField(obj, 'color')
+    const nowCustom = getField(obj, 'custom')
+    const nowHex = isObject(nowCustom) ? getField(nowCustom, 'hex') : undefined
+    const nowOpacity = isObject(nowCustom) ? getField(nowCustom, 'opacity') : undefined
+    if (
+      nowColor?.kind === 'string' && nowColor.value === color &&
+      nowHex?.kind === 'string' && nowHex.value === valid.hex &&
+      nowOpacity?.kind === 'raw' && Number(nowOpacity.text) === valid.opacity
+    ) return
+    this.prepare()
+    setField(obj, 'color', jString(color))
+    // Um custom que já existe muda só no hex e na opacidade: um campo que outra ferramenta pôs
+    // nele fica, como em todo o arquivo.
+    if (isObject(nowCustom)) {
+      setField(nowCustom, 'hex', jString(valid.hex))
+      setField(nowCustom, 'opacity', { kind: 'raw', text: String(valid.opacity) })
+    } else {
+      setField(obj, 'custom', customJ)
+    }
     this.changed = true
   }
 

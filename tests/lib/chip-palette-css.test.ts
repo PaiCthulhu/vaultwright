@@ -48,4 +48,13 @@ describe('paleta dos chips por tema', () => {
       expect(val(b, 'default')).not.toBe(val(b, 'gray'))
     }
   })
+
+  it('a cor personalizada lê as variáveis do chip em cada tema', () => {
+    const light = block('.vault-prop-chip[data-color="custom"]')
+    expect(light).toContain('background: var(--chip-bg-light)')
+    expect(light).toContain('color: var(--chip-text-light)')
+    const dark = block('.dark .vault-prop-chip[data-color="custom"]')
+    expect(dark).toContain('background: var(--chip-bg-dark)')
+    expect(dark).toContain('color: var(--chip-text-dark)')
+  })
 })

@@ -16,6 +16,7 @@ import { toPageProperty, type PropertyRenderContext } from '@/builder/plugins/pr
 import { LinkResolver } from '@/builder/link-resolver'
 import { EMPTY_PROPERTY_CONFIG } from '@/builder/property-types'
 import { propertyColor } from '@/lib/property-color'
+import { customChipVars } from '@/lib/custom-color'
 
 const EDIT: PropertiesEditContext = { slug: 'my-vault', pagePath: 'Notes/My Note' }
 
@@ -1072,6 +1073,34 @@ describe('cor escolhida no editor de lista', () => {
     expect(calls).toHaveLength(1)
     const chips = Array.from(rowOf(container, 'genres').querySelectorAll<HTMLElement>('.vault-prop-val .vault-prop-chip'))
     expect(chips.map(c => [c.textContent, c.dataset.color])).toEqual([['RPG', 'purple'], ['Zed', 'green']])
+  })
+
+  it('cor personalizada: chip do editor, opção do menu, "Criar" e linha provisória com as variáveis no style', async () => {
+    const vars = customChipVars('#22aa55', 60)!
+    const custom = { RPG: { hex: '#22aa55', opacity: 60 }, Zed: { hex: '#22aa55', opacity: 60 }, Novo: { hex: '#22aa55', opacity: 60 } }
+    valuesReply = { status: 200, body: { values: ['RPG', 'Zed'] } }
+    const { container } = render(view([{ ...COLORED, custom }]))
+    await open(container, 'genres')
+    await settle()
+    const hasVars = (c: HTMLElement) => {
+      expect(c.dataset.color).toBe('custom')
+      for (const [k, v] of Object.entries(vars)) expect(c.style.getPropertyValue(k)).toBe(v)
+    }
+    hasVars(editorOf(container)!.querySelector<HTMLElement>(':scope > .vault-prop-chip')!)
+    hasVars(optionsOf(container)[0].querySelector<HTMLElement>('.vault-prop-chip')!)
+    typeIn(container, 'Novo')
+    hasVars(optionsOf(container).at(-1)!.querySelector<HTMLElement>('.vault-prop-chip')!)
+    // Sem cor personalizada, a cor com nome e nenhum style.
+    typeIn(container, 'Outro')
+    const other = optionsOf(container).at(-1)!.querySelector<HTMLElement>('.vault-prop-chip')!
+    expect(other.dataset.color).toBe(propertyColor('genres', 'Outro'))
+    expect(other.getAttribute('style')).toBeNull()
+    create(container, 'Zed')
+    press(container, 'Enter')
+    await settle()
+    const chips = Array.from(rowOf(container, 'genres').querySelectorAll<HTMLElement>('.vault-prop-val .vault-prop-chip'))
+    expect(chips.map(c => c.textContent)).toEqual(['RPG', 'Zed'])
+    chips.forEach(hasVars)
   })
 
   it('numa lista comum, itens de mesmo nome ganham × diferentes; os de nome único mantêm "Remover <nome>"', async () => {

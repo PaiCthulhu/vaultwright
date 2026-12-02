@@ -7,6 +7,9 @@ export const IMAGE_VALUE_ERROR = 'O valor não pode citar imagem do vault'
 // Configuração de propriedades do vault que não pôde ser lida (503).
 export const CONFIG_UNREADABLE = 'A configuração de propriedades do vault não pôde ser lida'
 
+// Cor personalizada de uma opção com hex que não é `#rrggbb` ou opacidade fora de 0 a 100 (400).
+export const CUSTOM_COLOR_INVALID = 'Cor personalizada inválida'
+
 // Erro com o status HTTP que a rota devolve. `extra` vai junto no corpo da resposta; `options.cause`
 // é o erro de origem (o de leitura ou o de gravação), só para quem chama no servidor.
 export class PropertyError extends Error {

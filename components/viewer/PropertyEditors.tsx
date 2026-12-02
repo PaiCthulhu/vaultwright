@@ -1,10 +1,13 @@
 'use client'
 
-import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode, type Ref } from 'react'
+import {
+  useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type Ref,
+} from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
-import type { RelationEntry } from '@/builder/types'
+import type { PageProperty, RelationEntry } from '@/builder/types'
 import { fetchPropertyOptions, fetchPropertyValues } from '@/lib/property-client'
-import { chipColor, type ChosenColors } from '@/lib/property-color'
+import type { ChosenColors } from '@/lib/property-color'
+import { chipLook } from '@/lib/custom-color'
 import {
   candidateOf, relationCreate, relationEnterPick, relationExclude, removeHints,
 } from '@/lib/property-relation'
@@ -117,24 +120,42 @@ const keepFocus = (e: MouseEvent) => e.preventDefault()
 // Um item como o bloco o mostra. Numa relação, a nota (o item que é, inteiro, um wikilink) é o
 // título dela, sem pílula nem cor, como na leitura; o resto é o chip na cor do valor. `children`
 // vem depois do nome (o ×).
-function ItemView({ value, label, note, propKey, colors, children }: {
+function ItemView({ value, label, note, propKey, colors, custom, children }: {
   value: string
   label: string
   note: boolean
   propKey: string
   colors?: ChosenColors
+  custom?: PageProperty['custom']
   children?: ReactNode
 }) {
   if (note) {
     return <span className="vault-prop-note"><span className="vault-prop-note-title">{label}</span>{children}</span>
   }
-  return <span className="vault-prop-chip" data-color={chipColor(propKey, value, colors)}>{label}{children}</span>
+  return <Chip propKey={propKey} value={value} colors={colors} custom={custom}>{label}{children}</Chip>
+}
+
+// O chip na cor do valor. Com cor personalizada, as variáveis calculadas vão no objeto de estilo
+// do React (nunca concatenadas em HTML), e o CSS de `data-color="custom"` as lê.
+function Chip({ propKey, value, colors, custom, children }: {
+  propKey: string
+  value: string
+  colors?: ChosenColors
+  custom?: PageProperty['custom']
+  children?: ReactNode
+}) {
+  const look = chipLook(propKey, value, colors, custom)
+  return (
+    <span className="vault-prop-chip" data-color={look.color} style={look.style as CSSProperties | undefined}>
+      {children}
+    </span>
+  )
 }
 
 // Menu de opções (lista e seleção única): "Carregando", as sugestões, a linha "Mais n" e o
 // "Criar". Só desenha: o estado (texto, opção ativa, itens) é de quem o usa. `active` é o
 // índice em [sugestões..., "Criar"], o mesmo das setas e do Enter; `onPick` recebe o valor.
-export function OptionMenu({ id, label, menuRef, loading, model, active, optionId, onPick, propKey, colors, relation }: {
+export function OptionMenu({ id, label, menuRef, loading, model, active, optionId, onPick, propKey, colors, custom, relation }: {
   id: string
   label: string
   menuRef?: Ref<HTMLUListElement>
@@ -145,6 +166,7 @@ export function OptionMenu({ id, label, menuRef, loading, model, active, optionI
   onPick(value: string): void
   propKey: string
   colors?: ChosenColors
+  custom?: PageProperty['custom']
   // Relação: as notas aparecem como título, sem chip, e o "Criar" é uma nota nova (`[[nome]]`),
   // mostrada pelo nome, não pelo `[[...]]`.
   relation?: boolean
@@ -155,7 +177,7 @@ export function OptionMenu({ id, label, menuRef, loading, model, active, optionI
     const shown = (
       <ItemView
         value={value} label={create && !relation ? value : itemLabel(value)}
-        note={relation === true && isNoteItem(value)} propKey={propKey} colors={colors}
+        note={relation === true && isNoteItem(value)} propKey={propKey} colors={colors} custom={custom}
       />
     )
     // O "Criar" mostra o texto digitado cru (o chip é o que ele vai ser; o nome só aparece
@@ -206,12 +228,13 @@ export function OptionMenu({ id, label, menuRef, loading, model, active, optionI
 // Fecha uma vez só, como o ScalarEditor. Sair (o foco vai para fora do editor) sem mudar os
 // itens cancela; o Enter com o campo vazio entrega os itens ao pai, que compara com os de
 // antes (fecha sem chamada, ou confirma a troca de um valor fora do tipo).
-export function ListEditor({ propKey, slug, base, initial, label, colors, relation, onCommit, onCancel }: {
+export function ListEditor({ propKey, slug, base, initial, label, colors, custom, relation, onCommit, onCancel }: {
   propKey: string
   slug: string
   // O `.base` da nota: as sugestões são as opções dela seguidas dos valores usados nela.
   base?: string
   colors?: ChosenColors
+  custom?: PageProperty['custom']
   // Linha de relação: as sugestões são as notas da pasta e criar é `[[nome]]`.
   relation?: boolean
   initial: string[]
@@ -335,7 +358,7 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, relati
       {items.map((item, i) => (
         <ItemView
           key={i + '\u0000' + item} value={item} label={itemLabel(item)}
-          note={relation === true && isNoteItem(item)} propKey={propKey} colors={colors}
+          note={relation === true && isNoteItem(item)} propKey={propKey} colors={colors} custom={custom}
         >
           <button
             type="button"
@@ -410,7 +433,7 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, relati
       {open ? (
         <OptionMenu
           id={menuId} label={label} menuRef={menuRef} loading={loading} model={model}
-          active={current} optionId={optionId} onPick={add} propKey={propKey} colors={colors}
+          active={current} optionId={optionId} onPick={add} propKey={propKey} colors={colors} custom={custom}
           relation={relation}
         />
       ) : null}
@@ -427,13 +450,14 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, relati
 // Fecha uma vez só, como o ListEditor. O valor atual fica entre as opções (escolhê-lo só
 // fecha, o pai compara), mas não pode ser "criado" de novo. Sair sem escolher cancela; o
 // Enter com o campo vazio entrega o valor de antes (o pai fecha sem chamada).
-export function SelectEditor({ propKey, slug, base, initial, colors, label, onCommit, onCancel }: {
+export function SelectEditor({ propKey, slug, base, initial, colors, custom, label, onCommit, onCancel }: {
   propKey: string
   slug: string
   // O `.base` da nota: as opções são as dela seguidas dos valores usados nela.
   base?: string
   initial: string | null
   colors?: ChosenColors
+  custom?: PageProperty['custom']
   label: string
   onCommit(value: string | null): void
   onCancel(): void
@@ -515,7 +539,7 @@ export function SelectEditor({ propKey, slug, base, initial, colors, label, onCo
       }}
     >
       {initial ? (
-        <span className="vault-prop-chip" data-color={chipColor(propKey, initial, colors)}>
+        <Chip propKey={propKey} value={initial} colors={colors} custom={custom}>
           {itemLabel(initial)}
           <button
             type="button"
@@ -528,7 +552,7 @@ export function SelectEditor({ propKey, slug, base, initial, colors, label, onCo
           >
             ×
           </button>
-        </span>
+        </Chip>
       ) : null}
       <input
         ref={inputRef}
@@ -567,7 +591,7 @@ export function SelectEditor({ propKey, slug, base, initial, colors, label, onCo
       {open ? (
         <OptionMenu
           id={menuId} label={label} menuRef={menuRef} loading={loading} model={model}
-          active={current} optionId={optionId} onPick={pick} propKey={propKey} colors={colors}
+          active={current} optionId={optionId} onPick={pick} propKey={propKey} colors={colors} custom={custom}
         />
       ) : null}
     </div>

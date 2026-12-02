@@ -245,6 +245,10 @@
 /* `default` é a cor mais apagada (a "Default" do Notion), mais perto do fundo que o gray nos dois temas:
    só existe como cor escolhida no .vaultwright, nunca sai do hash. */
 .vault-prop-chip[data-color="default"] { background: var(--vault-chip-default); }
+/* Cor personalizada (`custom` de uma opção): o build e o cliente põem no chip só as variáveis
+   calculadas do hex e da opacidade validados (lib/custom-color.ts), fundo e texto de cada tema. */
+.vault-prop-chip[data-color="custom"] { background: var(--chip-bg-light); color: var(--chip-text-light); }
+.dark .vault-prop-chip[data-color="custom"] { background: var(--chip-bg-dark); color: var(--chip-text-dark); }
 
 /* Numa relação, a nota (o item que é, inteiro, um wikilink) aparece como o título dela, à
    Notion: sem pílula nem cor, na cor do texto, peso médio e um sublinhado mais apagado que o
@@ -1023,6 +1027,66 @@ details.vault-callout:not([open]) .vault-callout-fold {
 .vault-properties .vault-prop-option-color:focus-visible { outline: 2px solid var(--link); }
 .vault-properties .vault-prop-option-color[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .vault-properties .vault-prop-option-colors-why { padding: 0 0.45rem; }
+
+/* A cor personalizada: o botão do painel da opção (com uma amostra, quando a opção tem uma) e o
+   seletor, que abre no lugar do painel. As cores da prévia e do chip vêm por objeto de estilo,
+   calculadas de valores validados (lib/custom-color.ts); aqui só variáveis do tema. */
+.vault-properties .vault-prop-option-custom .vault-prop-chip { margin-left: 0.4rem; font-size: 0.75rem; }
+.vault-properties .vault-prop-picker-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.15rem 0.45rem;
+}
+.vault-properties .vault-prop-picker-native {
+  flex: none;
+  width: 2.25rem;
+  height: 1.85rem;
+  margin: 0;
+  padding: 1px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  cursor: pointer;
+}
+.vault-properties .vault-prop-picker-native:focus-visible { outline: 2px solid var(--link); }
+.vault-properties .vault-prop-picker-hex {
+  flex: 1 1 6rem;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.vault-properties .vault-prop-picker-opacity-label { font-size: 0.82rem; color: var(--text-muted); }
+.vault-properties .vault-prop-picker-opacity { flex: 1 1 6rem; min-width: 0; margin: 0; accent-color: var(--accent); }
+.vault-properties .vault-prop-picker-value {
+  flex: none;
+  min-width: 2.6rem;
+  text-align: right;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+.vault-properties .vault-prop-picker-previews {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.3rem;
+  padding: 0.3rem 0.45rem;
+}
+.vault-properties .vault-prop-picker-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.3rem;
+  min-width: 0;
+  padding: 0.4rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.vault-properties .vault-prop-picker-preview .vault-prop-chip { max-width: 100%; }
+.vault-properties .vault-prop-picker-theme { font-size: 0.7rem; }
+.vault-properties .vault-prop-picker-actions { display: flex; gap: 0.25rem; padding-top: 0.1rem; }
+.vault-properties .vault-prop-picker-actions .vault-prop-keymenu-item { flex: 1 1 0; width: auto; text-align: center; }
 .vault-properties .vault-prop-option-problem,
 .vault-properties .vault-prop-option-error { margin: 0.15rem 0.45rem 0.3rem; }
 

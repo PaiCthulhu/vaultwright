@@ -10,6 +10,7 @@ vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'dark' }) }))
 import { I18nProvider } from '@/components/i18n/I18nProvider'
 import { PropertiesBlock, type PropertiesEditContext } from '@/components/viewer/PropertiesBlock'
 import { chipColor } from '@/lib/property-color'
+import { CHIP_PURE, DEFAULT_CUSTOM_OPACITY, customChipVars } from '@/lib/custom-color'
 import { isUserBusy } from '@/lib/page-watch'
 import type { PageProperty } from '@/builder/types'
 import type { OpStatus } from '@/lib/property-ops'
@@ -331,7 +332,7 @@ describe('o painel da opção', () => {
       ?.querySelector('.vault-prop-chip')?.getAttribute('data-color')).toBe(hash)
   })
 
-  it('setas esquerda e direita andam pelas cores sem marcar; para baixo sai do grupo', async () => {
+  it('setas esquerda e direita andam pelas cores sem marcar; para baixo sai do grupo, para a cor personalizada', async () => {
     const { container } = render(view())
     await openOption(container, 'todo')
     radio(container, 'Verde').focus()
@@ -342,6 +343,8 @@ describe('o painel da opção', () => {
     expect(document.activeElement).toBe(radio(container, 'Amarelo'))
     expect(radio(container, 'Verde').getAttribute('aria-checked')).toBe('true')
     fireEvent.keyDown(radio(container, 'Amarelo'), { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(menuButton(container, 'Cor personalizada…'))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     expect(document.activeElement).toBe(menuButton(container, 'Excluir opção'))
     expect(calls).toHaveLength(1)
   })
@@ -498,6 +501,162 @@ describe('a cor de uma opção', () => {
     expect(radio(container, 'Azul').getAttribute('aria-checked')).toBe('true')
     answer.resolve({ status: 200, body: CONFIG })
     await flush()
+  })
+})
+
+describe('a cor personalizada de uma opção', () => {
+  const CUSTOM = { hex: '#22aa55', opacity: 60 }
+  const withCustom = () => withOptions([{ ...OPTIONS.status[0], custom: CUSTOM }, ...OPTIONS.status.slice(1)])
+  const customButton = (el: HTMLElement) => menuButton(el, 'Cor personalizada…')!
+  const picker = (el: HTMLElement) => el.querySelector<HTMLElement>('.vault-prop-picker')
+  const hexField = (el: HTMLElement) => el.querySelector<HTMLInputElement>('input.vault-prop-picker-hex')!
+  const range = (el: HTMLElement) => el.querySelector<HTMLInputElement>('.vault-prop-picker input[type="range"]')!
+  const save = (el: HTMLElement) => button(el, 'Salvar')!
+  const bgLight = (chip: HTMLElement) => chip.style.getPropertyValue('--chip-bg-light')
+
+  it('o botão fica depois das cores e abre o seletor no lugar, a partir da cor atual', async () => {
+    const { container } = render(view())
+    await openOption(container, 'todo')
+    const items = menuButtons(container).map(b => b.textContent)
+    expect(items.indexOf('Cor personalizada…')).toBeGreaterThan(-1)
+    expect(items.indexOf('Cor personalizada…')).toBeLessThan(items.indexOf('Excluir opção'))
+    fireEvent.click(customButton(container))
+    expect(picker(container)).not.toBeNull()
+    expect(container.querySelector('.vault-prop-option-colors')).toBeNull()
+    // A cor atual é verde (escolhida): o seletor parte da cor pura dela, na opacidade inicial.
+    expect(hexField(container).value).toBe(CHIP_PURE.green)
+    expect(range(container).value).toBe(String(DEFAULT_CUSTOM_OPACITY))
+    expect(document.activeElement).toBe(hexField(container))
+    expect(calls).toHaveLength(1)
+  })
+
+  it('as setas do menu passam pelo seletor nativo e pelo campo hex', async () => {
+    const { container } = render(view())
+    await openOption(container, 'todo')
+    fireEvent.click(customButton(container))
+    const native = container.querySelector<HTMLInputElement>('.vault-prop-picker input[type="color"]')!
+    fireEvent.keyDown(hexField(container), { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(native)
+    fireEvent.keyDown(native, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(hexField(container))
+  })
+
+  it('uma operação que começa com o seletor aberto desliga o Salvar, que cita o motivo', async () => {
+    const { container, rerender } = render(view())
+    await openOption(container, 'todo')
+    fireEvent.click(customButton(container))
+    rerender(view(edit({ ...RUNNING, base: 'Notes/Other.base' })))
+    const b = save(container)
+    expect(b.getAttribute('aria-disabled')).toBe('true')
+    expect(document.getElementById(b.getAttribute('aria-describedby')!)?.textContent).toBe('Há uma operação em andamento neste vault')
+  })
+
+  it('Salvar manda color-option com custom, e a página e o painel mostram a cor já', async () => {
+    const { container } = render(view())
+    await openOption(container, 'todo')
+    fireEvent.click(customButton(container))
+    type(hexField(container), '22AA55')
+    fireEvent.change(range(container), { target: { value: '60' } })
+    const answer = defer()
+    replies.push(answer.promise)
+    fireEvent.click(save(container))
+    // O seletor fecha, nenhuma cor com nome fica marcada e o foco volta ao botão.
+    expect(picker(container)).toBeNull()
+    expect(radios(container).some(r => r.getAttribute('aria-checked') === 'true')).toBe(false)
+    expect(radios(container)[0].tabIndex).toBe(0)
+    expect(document.activeElement).toBe(customButton(container))
+    const vars = customChipVars('#22aa55', 60)!
+    const [page] = rowChips(container, 'status')
+    expect(page.getAttribute('data-color')).toBe('custom')
+    expect(bgLight(page)).toBe(vars['--chip-bg-light'])
+    await flush()
+    expect(calls[1].body).toEqual({
+      base: BASE, version: 'v1',
+      change: { kind: 'color-option', key: 'status', name: 'todo', custom: { hex: '#22aa55', opacity: 60 } },
+    })
+    answer.resolve({ status: 200, body: withCustom() })
+    await flush()
+    expect(rowChips(container, 'status')[0].getAttribute('data-color')).toBe('custom')
+    fireEvent.click(menuButton(container, 'Voltar')!)
+    const listChip = optionOpen(container, 'todo').querySelector<HTMLElement>('.vault-prop-chip')!
+    expect(listChip.getAttribute('data-color')).toBe('custom')
+    expect(bgLight(listChip)).toBe(vars['--chip-bg-light'])
+  })
+
+  it('opção com cor personalizada: nenhuma cor marcada, e o seletor parte dela', async () => {
+    const { container } = render(view())
+    await openOption(container, 'todo', withCustom())
+    expect(radios(container).some(r => r.getAttribute('aria-checked') === 'true')).toBe(false)
+    expect(radios(container)[0].tabIndex).toBe(0)
+    expect(radios(container).slice(1).every(r => r.tabIndex === -1)).toBe(true)
+    const swatch = customButton(container).querySelector<HTMLElement>('.vault-prop-chip[data-color="custom"]')!
+    expect(bgLight(swatch)).toBe(customChipVars('#22aa55', 60)!['--chip-bg-light'])
+    fireEvent.click(customButton(container))
+    expect(hexField(container).value).toBe('#22aa55')
+    expect(range(container).value).toBe('60')
+    // A mesma cor de antes não manda nada.
+    fireEvent.click(save(container))
+    await flush()
+    expect(calls).toHaveLength(1)
+    expect(picker(container)).toBeNull()
+  })
+
+  it('escolher uma cor com nome tira a personalizada, mesmo a cor com nome que ela já tinha', async () => {
+    const { container } = render(view())
+    await openOption(container, 'todo', withCustom())
+    replies.push({ status: 200, body: CONFIG })
+    fireEvent.click(radio(container, 'Verde'))
+    expect(radio(container, 'Verde').getAttribute('aria-checked')).toBe('true')
+    expect(rowChips(container, 'status')[0].getAttribute('data-color')).toBe('green')
+    await flush()
+    expect(calls[1].body).toEqual({
+      base: BASE, version: 'v2', change: { kind: 'color-option', key: 'status', name: 'todo', color: 'green' },
+    })
+  })
+
+  it('Cancelar e Esc voltam ao painel sem mandar nada, com o foco no botão e o menu aberto', async () => {
+    const { container } = render(view())
+    await openOption(container, 'todo')
+    fireEvent.click(customButton(container))
+    type(hexField(container), '123456')
+    fireEvent.click(button(container, 'Cancelar')!)
+    expect(picker(container)).toBeNull()
+    expect(document.activeElement).toBe(customButton(container))
+    fireEvent.click(customButton(container))
+    // O seletor começa de novo da cor atual, não do que se digitou antes.
+    expect(hexField(container).value).toBe(CHIP_PURE.green)
+    fireEvent.keyDown(hexField(container), { key: 'Escape' })
+    expect(picker(container)).toBeNull()
+    expect(popup(container)).not.toBeNull()
+    expect(document.activeElement).toBe(customButton(container))
+    await flush()
+    expect(calls).toHaveLength(1)
+  })
+
+  it('uma falha desfaz a cor na página e no painel e diz por quê', async () => {
+    const { container } = render(view())
+    await openOption(container, 'todo')
+    fireEvent.click(customButton(container))
+    type(hexField(container), '#22aa55')
+    replies.push({ status: 409, body: { error: 'x', version: 'v2', base: CONFIG.base } })
+    fireEvent.click(save(container))
+    await flush()
+    expect(rowChips(container, 'status')[0].getAttribute('data-color')).toBe('gray')
+    expect(radio(container, 'Verde').getAttribute('aria-checked')).toBe('true')
+    expect(container.querySelector('.vault-prop-option-error')?.textContent).toBe(
+      'A cor nova não foi gravada e foi desfeita: A configuração mudou nesse meio-tempo; confira e tente de novo',
+    )
+  })
+
+  it('bloqueado: o botão fica desligado com o motivo e não abre o seletor', async () => {
+    const { container } = render(view(edit({ ...RUNNING, base: 'Notes/Other.base' })))
+    await openOption(container, 'todo')
+    const b = customButton(container)
+    expect(b.getAttribute('aria-disabled')).toBe('true')
+    // O motivo é o das cores, logo embaixo do botão, que o cita.
+    expect(document.getElementById(b.getAttribute('aria-describedby')!)?.textContent).toBe('Há uma operação em andamento neste vault')
+    fireEvent.click(b)
+    expect(picker(container)).toBeNull()
   })
 })
 

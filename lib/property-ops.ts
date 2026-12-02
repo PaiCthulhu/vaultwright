@@ -1050,9 +1050,11 @@ function planEdit(text: string, plan: OpPlan, done?: Done): NotePlan {
 // Renomear ou excluir a opção numa nota. Um valor solto igual à opção (`scalarText`) vira o nome
 // novo ou fica vazio. Numa lista, só o item da opção (`itemText`) muda: vira o nome novo (ou sai, se
 // a nota já tem o nome novo ou se a opção se repete) ou sai, e os outros itens ficam como estão
-// escritos (`editListItems`). Quando a lista não se reescreve item por item (lista em flow, item em
-// várias linhas), ela se regrava inteira só se os outros itens forem textos, que perdem no máximo
-// aspas e espaços nas pontas; senão a nota é falha prevista. Só excluir perde valor.
+// escritos (`editListItems`); o item trocado é escrito de novo e perde o comentário de fim de linha.
+// Quando a lista não se reescreve item por item (lista em flow, item em várias linhas), ela se
+// regrava inteira, em bloco, só se os outros itens forem textos: saem as aspas originais, os
+// comentários de dentro da lista (e o da linha da chave) e os espaços nas pontas dos itens, e
+// nenhum outro texto muda; senão a nota é falha prevista. Só excluir perde valor.
 function planOptionEdit(text: string, data: Record<string, unknown>, from: string[], plan: OpPlan): NotePlan {
   const option = plan.option!
   const to = plan.kind === 'rename-option' ? plan.to! : null
@@ -1077,7 +1079,8 @@ function planOptionEdit(text: string, data: Record<string, unknown>, from: strin
   })
   const r = editListItems(text, key, edits)
   if (r.ok || r.reason !== 'unsupported') return fromEdit(r, to === null)
-  // A lista inteira de novo: só quando os outros itens são textos (perdem só aspas e espaços).
+  // A lista inteira de novo, em bloco: só quando os outros itens são textos. Saem as aspas, os
+  // comentários de dentro da lista e os espaços nas pontas; o texto dos itens não muda.
   if (!raw.every((item, i) => edits.has(i) || (typeof item === 'string' && item.trim() !== ''))) {
     return fail(LIST_NOT_REWRITABLE)
   }
@@ -1129,6 +1132,7 @@ async function applyToNote(ctx: NoteContext, p: string): Promise<NoteOutcome> {
       }
       const content = Buffer.from(r.text, 'utf8')
       if (await replaceFileIfUnchanged(note.abs, content, note.bytes, () => opHooks.beforeCommit(p))) {
+        state().noteWrites.set(path.resolve(ctx.vault.path), Date.now())
         return { kind: 'written' }
       }
     }
@@ -1286,6 +1290,8 @@ interface OpsState {
   /** Esta instância do processo; vai na pendência como dona. */
   id: string
   slots: Map<string, Slot>
+  /** Por vault (caminho resolvido), o momento da última nota que uma operação gravou. */
+  noteWrites: Map<string, number>
 }
 
 // Em `globalThis` pelo mesmo motivo do estado do build (`lib/rebuild.ts`).
@@ -1294,7 +1300,19 @@ type GlobalWithOps = typeof globalThis & { [STATE_KEY]?: OpsState }
 
 function state(): OpsState {
   const g = globalThis as GlobalWithOps
-  return (g[STATE_KEY] ??= { id: randomUUID(), slots: new Map() })
+  const s = (g[STATE_KEY] ??= { id: randomUUID(), slots: new Map(), noteWrites: new Map() })
+  // Um estado criado por uma versão anterior do módulo (recarga no dev) não tem o campo.
+  s.noteWrites ??= new Map()
+  return s
+}
+
+/**
+ * O momento da última nota que uma operação deste processo gravou no vault, ou null. Um build que
+ * começou antes dele (ou no mesmo instante) não viu a nota: o índice de valores dele ainda traz o
+ * valor que a operação tirou (uma opção excluída ou renomeada).
+ */
+export function opNotesWrittenAt(vaultPath: string): number | null {
+  return state().noteWrites.get(path.resolve(vaultPath)) ?? null
 }
 
 const IDLE: OpStatus = { state: 'idle', done: 0, written: 0, total: 0, failures: [] }
@@ -2075,7 +2093,29 @@ export async function previewContinue(vault: VaultConfig): Promise<OpPreview | n
   if (read.kind !== 'ok') return null
   const preview = await remainingPreview(vault, read.pending)
   const busy = await busyRefusal(vault.slug)
-  return busy?.code === 'running' ? { ...preview, refusal: { code: 'running' } } : preview
+  if (busy?.code === 'running') return { ...preview, refusal: { code: 'running' } }
+  return (await renameTargetTaken(vault, read.pending)) ? { ...preview, refusal: { code: 'exists' } } : preview
+}
+
+// Renomear uma opção com a configuração ainda por gravar, quando o nome novo virou opção da base
+// enquanto a operação estava parada: Continuar gravaria as notas e o passo do `.vaultwright`
+// falharia sempre (duas opções nunca se fundem). Confere na lista que esse passo veria (as opções
+// declaradas, ou a semente que `fillOptions` gravaria, sem os valores usados: o nome novo nunca
+// entra por eles). Sem plano legível ou sem a configuração lida, não recusa: o passo falha sozinho.
+async function renameTargetTaken(vault: VaultConfig, p: PendingOperation): Promise<boolean> {
+  if (p.preparing || p.configDone) return false
+  try {
+    const plan = parsePlan(p.plan)
+    if (plan.kind !== 'rename-option') return false
+    const config = await readPropertyConfig(vault.path)
+    const ig = loadVaultIgnore(vault.path)
+    const all = readBases(vault.path, ig).all
+    const view = baseView(config, p.base, all.includes(p.base) ? all : [...all, p.base])
+    const to = nfc(plan.to!.trim())
+    return optionList(config, view, plan.key, []).some(o => nfc(o.name.trim()) === to)
+  } catch {
+    return false
+  }
 }
 
 // A conta das notas que faltam: as que mudariam, as que perderiam valor, as que falhariam e as que
@@ -2136,6 +2176,8 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
   return launch(vault, async (slot, started) => {
     const pending = (await takeOver(vault.slug, 'throw', async p => {
       if (p.preparing) return
+      // A pendência fica como estava, para o Abandonar.
+      if (await renameTargetTaken(vault, p)) throw new OperationRefused('exists', undefined, undefined, { kind: 'rename-option' })
       const preview = await remainingPreview(vault, p)
       if (preview.lost > opts.confirmedLost) throw new OperationLostChanged(preview)
     }))!

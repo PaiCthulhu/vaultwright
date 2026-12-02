@@ -1,6 +1,6 @@
 'use client'
 
-import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import type { PageProperty, PropertyType, PropertyValue } from '@/builder/types'
 import { ConfirmReplace, ListEditor, ScalarEditor, SelectEditor } from '@/components/viewer/PropertyEditors'
@@ -22,9 +22,10 @@ import {
   type LocalProperties, type LocalProperty,
 } from '@/lib/property-local'
 import {
-  pruneLocalColors, setLocalColor, undoLocalColor, withLocalColors, type LocalColors,
+  customVarsForText, pruneLocalColors, setLocalColor, undoLocalColor, withLocalColors, type LocalColors,
 } from '@/lib/property-options'
 import type { ChipColor } from '@/lib/property-color'
+import type { CustomColor } from '@/lib/custom-color'
 
 // Bloco Propriedades, montado no segmento `properties` (o slot que o builder deixa no HTML).
 // Usa a mesma marcação e as mesmas classes do <details> que o builder gravava no HTML, para
@@ -34,7 +35,11 @@ import type { ChipColor } from '@/lib/property-color'
 
 // O valor vem escapado pelo builder. Memoizado pelo `html`: um refresh com o mesmo valor
 // não reaplica o innerHTML, e o nó fica como estava.
-const PropValue = memo(function PropValue({ html, className }: { html: string; className?: string }) {
+const PropValue = memo(function PropValue({ html, className, custom }: {
+  html: string
+  className?: string
+  custom?: PageProperty['custom']
+}) {
   const inner = useMemo(() => ({ __html: html }), [html])
   const ref = useRef<HTMLSpanElement>(null)
   // Link externo abre em nova aba, como os da nota. O efeito do ContentPanel só roda quando
@@ -45,6 +50,22 @@ const PropValue = memo(function PropValue({ html, className }: { html: string; c
       a.setAttribute('rel', 'noopener noreferrer')
     })
   }, [html])
+  // Um chip de cor personalizada que veio sem `style` (cor trocada aqui, linha provisória): as
+  // variáveis calculadas de um hex e uma opacidade válidos vão pelo DOM, nunca pelo HTML. O chip
+  // que o build já pintou fica como veio: o texto visível não diz de que opção ele é (um wikilink
+  // mostra o rótulo). Os que este efeito pintou ficam marcados, para uma cor nova com o mesmo HTML
+  // os repintar.
+  const painted = useRef(new WeakSet<HTMLElement>())
+  useLayoutEffect(() => {
+    if (!custom) return
+    ref.current?.querySelectorAll<HTMLElement>('.vault-prop-chip[data-color="custom"]').forEach(chip => {
+      if (chip.hasAttribute('style') && !painted.current.has(chip)) return
+      const vars = customVarsForText(custom, chip.textContent ?? '')
+      if (!vars) return
+      for (const [k, v] of Object.entries(vars)) chip.style.setProperty(k, v)
+      painted.current.add(chip)
+    })
+  }, [html, custom])
   return <span ref={ref} className={className} dangerouslySetInnerHTML={inner} />
 })
 
@@ -395,11 +416,11 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     if (rowEl && row && !showHidden && isHidden(withVisibility(row, v))) focusRow.current = rowEl
   }
 
-  // Cor de uma opção escolhida no menu: vale na página já (as `colors` da linha e os chips de texto
-  // com aquele nome). Devolve como desfazê-la, se a gravação falhar.
-  function optionColor(key: string, name: string, color: ChipColor): () => void {
+  // Cor de uma opção escolhida no menu: vale na página já (as `colors` e o `custom` da linha e os
+  // chips de texto com aquele nome). Devolve como desfazê-la, se a gravação falhar.
+  function optionColor(key: string, name: string, color: ChipColor, custom?: CustomColor): () => void {
     const prev = colorLocal.get(key)?.get(nfc(name))
-    const next = setLocalColor(colorLocal, serverRef.current.find(p => p.key === key), key, name, color)
+    const next = setLocalColor(colorLocal, serverRef.current.find(p => p.key === key), key, name, color, custom)
     const entry = next.get(key)!.get(nfc(name))!
     setColorLocal(next)
     return () => setColorLocal(m => undoLocalColor(m, key, entry, prev))
@@ -562,7 +583,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     if (!editable) {
       const value = isEmpty(p)
         ? <span className="vault-prop-val vault-prop-empty">{t('properties.empty')}</span>
-        : <PropValue html={p.html} className="vault-prop-val" />
+        : <PropValue html={p.html} className="vault-prop-val" custom={p.custom} />
       return (
         <div key={'p:' + p.key} className={'vault-prop' + drag.className} {...drag.attrs}>
           {keyCell}
@@ -576,7 +597,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     const scalar = scalarType(p.type)
     const shown = isEmpty(p)
       ? <span className="vault-prop-empty">{t('properties.empty')}</span>
-      : <PropValue html={p.html} />
+      : <PropValue html={p.html} custom={p.custom} />
 
     let value: ReactNode
     if (p.type === 'checkbox') {
@@ -597,7 +618,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
       const base = mine.base
       value = (
         <SelectEditor
-          propKey={p.key} slug={edit.slug} base={edit.base} initial={selectInitial(base)} colors={p.colors}
+          propKey={p.key} slug={edit.slug} base={edit.base} initial={selectInitial(base)} colors={p.colors} custom={p.custom}
           label={t('properties.edit.label', { key: p.key })}
           onCommit={v => commitSelect(base, v)} onCancel={cancel}
         />
@@ -614,7 +635,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
       const base = mine.base
       value = (
         <ListEditor
-          propKey={p.key} slug={edit.slug} base={edit.base} initial={initialItems(base)} colors={p.colors} relation={p.relation}
+          propKey={p.key} slug={edit.slug} base={edit.base} initial={initialItems(base)} colors={p.colors} custom={p.custom} relation={p.relation}
           label={t('properties.edit.label', { key: p.key })}
           onCommit={items => commitList(base, items)} onCancel={cancel}
         />

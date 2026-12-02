@@ -346,7 +346,8 @@ function readItemLine(line: string): unknown[] | null {
 /**
  * Troca ou tira itens da lista de `key` (exata), linha por linha: `edits` leva a posição do item
  * na lista ao texto novo (gravado como `yamlString`) ou a null, que o tira. Os outros itens ficam
- * como estão escritos (aspas, números, datas, comentários). Só sabe reescrever a lista em bloco
+ * como estão escritos (aspas, números, datas, comentários); a linha do item trocado é escrita de
+ * novo, e o comentário de fim de linha dela sai junto. Só sabe reescrever a lista em bloco
  * com um item por linha (`  - x`): outra forma (lista em flow, item em várias linhas, linha que
  * não é item nem comentário) é `unsupported`, e o valor que não é lista também. A lista que fica
  * vazia vira `key: []`, como na edição de valor.

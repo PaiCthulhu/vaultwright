@@ -367,6 +367,18 @@ describe('lista: só o item da opção muda', () => {
     expect(v.read('Games/L2.md')).toBe(before)
   })
 
+  it('o comentário de fim de linha do item trocado sai com ele; o dos outros fica', async () => {
+    v.write('Games/L4.md', note('genre:\n  - rpg # minha\n  - indie # outra\n'))
+    await run(v, { kind: 'rename-option', key: 'genre', option: 'rpg', to: 'role' })
+    expect(v.read('Games/L4.md')).toBe(note('genre:\n  - "role"\n  - indie # outra\n'))
+  })
+
+  it('a lista inteira de novo sai em bloco: perde as aspas originais e os comentários de dentro dela', async () => {
+    v.write('Games/L5.md', note("genre: [rpg, 'indie'] # gêneros\nstatus: todo\n"))
+    await run(v, { kind: 'rename-option', key: 'genre', option: 'rpg', to: 'role' })
+    expect(v.read('Games/L5.md')).toBe(note('genre:\n  - "role"\n  - "indie"\nstatus: todo\n'))
+  })
+
   it('lista em fluxo só de textos: reescreve inteira (só perde aspas e espaços das pontas)', async () => {
     v.write('Games/L3.md', note('genre: [rpg, " indie "]\n'))
     const s = await run(v, { kind: 'rename-option', key: 'genre', option: 'rpg', to: 'role' })
@@ -525,5 +537,36 @@ describe('semente ao Continuar e ao Abandonar', () => {
     await continueOperation(v.vault, { confirmedLost: 0, username: 'ana' })
     expect(await operationDone('v')).toMatchObject({ state: 'done' })
     expect(names()).toEqual(['kelp', 'sea', 'space', 'zoo'])
+  })
+})
+
+describe('Continuar renomear quando o nome novo virou opção', () => {
+  // A rodada cai depois da primeira nota; enquanto a operação está parada, alguém declara o nome
+  // novo como opção da base. Continuar gravaria as notas e travaria no `.vaultwright` (as duas
+  // opções nunca se fundem): recusa antes de gravar nota, e a pendência fica para o Abandonar.
+  beforeEach(async () => {
+    await crashAfter({ kind: 'rename-option', key: 'status', option: 'todo', to: 'pending' }, 'Games/G01')
+    const cfg = JSON.parse(v.read('.vaultwright/properties.json'))
+    cfg.bases[BASE].properties.status.options.push({ name: 'pending', color: 'blue' })
+    v.write('.vaultwright/properties.json', `${JSON.stringify(cfg, null, 2)}\n`)
+  })
+
+  it('a prévia do que falta já traz a recusa exists, com o texto da opção', async () => {
+    const p = await previewContinue(v.vault)
+    expect(p?.refusal).toEqual({ code: 'exists' })
+    expect(refusalMessage('exists', { kind: 'rename-option' })).toBe('Já existe uma opção com esse nome nesta propriedade')
+  })
+
+  it('Continuar recusa exists sem gravar nota, e Abandonar resolve sem fundir as opções', async () => {
+    const before = v.read('Games/G03.md')
+    const err = await continueOperation(v.vault, { confirmedLost: 1000, username: 'bia' }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(OperationRefused)
+    expect(err).toMatchObject({ code: 'exists', message: 'Já existe uma opção com esse nome nesta propriedade' })
+    expect(v.read('Games/G03.md')).toBe(before)
+    expect(fs.existsSync(pendingFile())).toBe(true)
+    const s = await abandonOperation(v.vault, { username: 'bia' })
+    expect(s.state).toBe('done')
+    expect(fs.existsSync(pendingFile())).toBe(false)
+    expect(props(v).status.options.map((o: { name: string }) => o.name)).toEqual(['todo', 'done', 'pending'])
   })
 })
