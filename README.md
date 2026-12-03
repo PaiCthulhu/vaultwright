@@ -205,7 +205,7 @@ npx tsx builder/index.ts --all            # all vaults
 
 ### Managing users
 
-In `/admin` → **Users**: create user/admin accounts, set passwords and display names, and grant per-vault access: each vault has a three-way control (no access, reader, editor), and the users table marks the vaults where someone is an editor. Grant `editor` only to someone you already trust as much as whoever writes the vault's files: Dataview output trusts the frontmatter, so an editor can put markup into pages that every reader opens. The level is read from the database on every edit, so a change applies right away, without the user logging in again. An existing `users.db` gets the level on first start, and grants made before it become reader. The first admin is created with the seed script above.
+In `/admin` → **Users**: create user/admin accounts, set passwords and display names, and grant per-vault access: each vault has a three-way control (no access, reader, editor), and the users table marks the vaults where someone is an editor. An `editor` changes values, not code: the property row, the banner and Dataview show a saved value escaped or sanitized. The vault's own DataviewJS is the exception: a block that writes a value with `innerHTML` (or into a `class` or `style`) writes it raw, so in a vault with such code grant `editor` only to someone you already trust as much as whoever writes the vault's files. The level is read from the database on every edit, so a change applies right away, without the user logging in again. An existing `users.db` gets the level on first start, and grants made before it become reader. The first admin is created with the seed script above.
 
 ---
 

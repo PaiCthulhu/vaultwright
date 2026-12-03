@@ -1,7 +1,7 @@
 import { findKey, nfc } from '../lib/nfc'
 
 // Filtro de um `.base` do Obsidian: só o subconjunto que o app entende (a tabela do contrato
-// em CLAUDE.md, seção Bases). Leitor próprio, sem eval: o texto vem do vault. Tudo o mais é
+// em docs/build-output.md, seção Bases). Leitor próprio, sem eval: o texto vem do vault. Tudo o mais é
 // recusado com um motivo, e a base fica "não suportada".
 
 /** Uma nota vista pelo filtro. `path` sem `.md`; `name` sem extensão; `folder` é `/` na raiz. */

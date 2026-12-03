@@ -5,7 +5,7 @@ import { compareText } from './plugins/properties'
 import type { BaseSummary } from './types'
 
 // Bases do Obsidian (`.base`): o grupo de cada uma são as notas que o filtro global aceita.
-// Só lê; nada aqui grava no vault. As regras estão no contrato do build (CLAUDE.md, Bases).
+// Só lê; nada aqui grava no vault. As regras estão no contrato do build (docs/build-output.md, Bases).
 
 export interface BaseGroup {
   /** Caminho do `.base` no vault, com a extensão. */

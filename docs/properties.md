@@ -4,6 +4,8 @@ An Obsidian base (a `.base` file) groups notes the way a Notion database does. V
 
 This document is for whoever runs the app, writes a tool that reads the same files, or changes this code. It covers the settings file (a contract with outside tools), how a note falls into a base, the operations and their refusals, and the known limits.
 
+How the code implements all this (the builder's property rows, the Properties block and its editors, the Property API and the engine of the structure operations) is in [properties-internals.md](properties-internals.md).
+
 Everything here is written to plain files inside the vault, so Obsidian keeps working: the notes' frontmatter, the `.base` files, Obsidian's own `.obsidian/types.json`, and the settings Obsidian has no place for, in `.vaultwright/properties.json`.
 
 ## Turning it on
