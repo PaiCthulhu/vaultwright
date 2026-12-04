@@ -73,6 +73,7 @@ import { PropertyError } from '@/lib/property-messages'
 import { chipColor, isChipColor, type ChipColor } from '@/lib/property-color'
 import {
   STAMP_EVERY_MS,
+  STOPPED_STAMP,
   claimPending,
   createPending,
   isStale,
@@ -1872,7 +1873,8 @@ async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
       pending.remaining = noteFailures.map(f => f.path)
       pending.failures = failures
       pending.configDone ||= configFailures.length === 0
-      pending.stamp = Date.now()
+      // A rodada terminou: a pendência fica sem dono vivo, e qualquer processo a lê parada na hora.
+      pending.stamp = STOPPED_STAMP
       await writePending(vault.slug, pending)
     }
     finishRun(vault, slot, pending, ctx.plan, what, failures.length, ctx.by)
@@ -2174,21 +2176,24 @@ async function remainingPreview(vault: VaultConfig, p: PendingOperation): Promis
  */
 export function continueOperation(vault: VaultConfig, opts: { username?: string; confirmedLost: number }): Promise<OpStatus> {
   return launch(vault, async (slot, started) => {
+    let context: Awaited<ReturnType<typeof runContext>> | undefined
     const pending = (await takeOver(vault.slug, 'throw', async p => {
       if (p.preparing) return
       // A pendência fica como estava, para o Abandonar.
       if (await renameTargetTaken(vault, p)) throw new OperationRefused('exists', undefined, undefined, { kind: 'rename-option' })
       const preview = await remainingPreview(vault, p)
       if (preview.lost > opts.confirmedLost) throw new OperationLostChanged(preview)
+      // Antes de assumir também: um plano que não se lê ou a configuração ilegível (503) deixam a
+      // pendência parada, sem dono novo.
+      context = await runContext(vault, p.base, parsePlan(p.plan))
     }))!
-    if (pending.preparing) {
+    if (pending.preparing || !context) {
       // Interrompida ainda no início: não há plano para retomar nem nada gravado no vault.
       await removePending(vault.slug)
       throw new PropertyError(409, 'A operação parou antes de começar e nada foi gravado; comece de novo')
     }
-    const plan = parsePlan(pending.plan)
     pending.failures = []
-    const ctx: RunContext = { vault, ...(await runContext(vault, pending.base, plan)), pending, slot, by: opts.username }
+    const ctx: RunContext = { vault, ...context, pending, slot, by: opts.username }
     started(statusOf(pending, 'running'))
     return execute(ctx, 'continue')
   })
@@ -2230,35 +2235,58 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string }
     const ig = loadVaultIgnore(vault.path)
     const done = doneNotes(pending)
     const left: { path: string; reason: string }[] = []
-    await settleUnread(vault, pending)
-    for (const p of pending.remaining) {
-      // A nota gravada logo antes de uma queda ainda está em `remaining`, mas já tem a operação.
-      const note = await readNote(vault.path, p, ig).catch(() => null)
-      if (note !== null && typeof note !== 'string' && planNote(note.text, plan, done.get(p)).kind === 'same') continue
-      left.push({ path: p, reason: pending.failures.find(f => f.path === p)?.reason ?? 'Não tratada' })
+    // Como a rodada, o Abandonar renova o carimbo enquanto trabalha: demorado e sem carimbo novo, ele
+    // pareceria parado, e outro processo assumiria a pendência e rodaria a mesma operação junto. E
+    // confere o dono antes de gravar a configuração e antes de mexer na pendência: perdida, responde
+    // 409 sem gravar mais nada.
+    const persist = persistQueue(vault.slug, pending)
+    const stillMine = async () => {
+      if (persist.lost || !(await stillOwner(vault.slug, pending.owner))) throw new PropertyError(409, OWNERSHIP_LOST)
     }
-    const context = async () => ({ vault, ...(await runContext(vault, pending.base, plan, true)), base: pending.base })
-    // Com a configuração gravada, nem o que se lê para decidir a declaração velha segura a pendência.
-    const configFailures = !pending.configDone
-      ? await applyConfig(await context(), true)
-      : leavesKey(plan)
-        ? await finishConfig(vault, context)
-        : []
-    const failures = [...left, ...publicFailures(configFailures)]
-    if (configFailures.some(f => f.transient)) {
-      // A pendência fica, parada, com o motivo; Abandonar (ou Continuar) de novo tenta outra vez.
-      const leftPaths = new Set(left.map(l => l.path))
-      pending.remaining = [...leftPaths]
-      if (pending.writing) pending.writing = pending.writing.filter(w => leftPaths.has(w.path))
-      pending.failures = failures
-      pending.stamp = Date.now()
-      await writePending(vault.slug, pending)
-      finishRun(vault, slot, pending, plan, 'abandon', pending.failures.length, opts.username)
-      return statusOf(pending, 'incomplete')
+    try {
+      await settleUnread(vault, pending)
+      for (const p of pending.remaining) {
+        if (persist.lost) throw new PropertyError(409, OWNERSHIP_LOST)
+        // A nota gravada logo antes de uma queda ainda está em `remaining`, mas já tem a operação.
+        const note = await readNote(vault.path, p, ig).catch(() => null)
+        if (note !== null && typeof note !== 'string' && planNote(note.text, plan, done.get(p)).kind === 'same') continue
+        left.push({ path: p, reason: pending.failures.find(f => f.path === p)?.reason ?? 'Não tratada' })
+      }
+      await stillMine()
+      // Ler a configuração é o último passo antes de gravá-la: o dono se confere de novo depois da leitura,
+      // ou um Abandonar congelado ali gravaria a configuração com outro processo já dono da pendência.
+      const context = async () => {
+        const read = await runContext(vault, pending.base, plan, true)
+        await stillMine()
+        return { vault, ...read, base: pending.base }
+      }
+      // Com a configuração gravada, nem o que se lê para decidir a declaração velha segura a pendência.
+      const configFailures = !pending.configDone
+        ? await applyConfig(await context(), true)
+        : leavesKey(plan)
+          ? await finishConfig(vault, context)
+          : []
+      const failures = [...left, ...publicFailures(configFailures)]
+      // O carimbo para antes da gravação final da pendência, que não volta a ganhar um novo.
+      await persist.close()
+      await stillMine()
+      if (configFailures.some(f => f.transient)) {
+        // A pendência fica, parada, com o motivo; Abandonar (ou Continuar) de novo tenta outra vez.
+        const leftPaths = new Set(left.map(l => l.path))
+        pending.remaining = [...leftPaths]
+        if (pending.writing) pending.writing = pending.writing.filter(w => leftPaths.has(w.path))
+        pending.failures = failures
+        pending.stamp = STOPPED_STAMP
+        await writePending(vault.slug, pending)
+        finishRun(vault, slot, pending, plan, 'abandon', pending.failures.length, opts.username)
+        return statusOf(pending, 'incomplete')
+      }
+      await removePending(vault.slug)
+      finishRun(vault, slot, pending, plan, 'abandon', failures.length, opts.username)
+      return { ...statusOf(pending, 'done'), failures }
+    } finally {
+      await persist.close()
     }
-    await removePending(vault.slug)
-    finishRun(vault, slot, pending, plan, 'abandon', failures.length, opts.username)
-    return { ...statusOf(pending, 'done'), failures }
   })
 }
 

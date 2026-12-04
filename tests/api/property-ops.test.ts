@@ -53,6 +53,7 @@ import { GET as getState, POST as start } from '@/app/api/vault/[slug]/property-
 import { POST as preview } from '@/app/api/vault/[slug]/property-ops/preview/route'
 import { POST as resume } from '@/app/api/vault/[slug]/property-ops/resume/route'
 import { opHooks, operationDone } from '@/lib/property-ops'
+import { main as script } from '@/scripts/properties'
 
 const BASE = 'Notes/My Base.base'
 const MY_BASE = 'filters:\n  and:\n    - file.inFolder("Games")\n'
@@ -350,6 +351,21 @@ describe('retomada', () => {
     vi.mocked(console.log).mockClear()
     runRebuild.mockClear()
   }
+
+  it('pendência que o script deixou com falhas: o servidor a lê parada na hora, sem recusa, e Continua', async () => {
+    v.write('Games/N3.md', note('status: todo\nrating: &r 3\n'))
+    expect(await script(['delete', '--vault', 'v', '--base', BASE, '--key', 'rating', '--yes'], () => {})).toBe(1)
+    // O servidor é outro processo.
+    forgetOpsState()
+    expect((await call(getState, 'GET')).json).toMatchObject({ state: 'incomplete', failures: [{ path: 'Games/N3' }] })
+    const pv = await call(preview, 'POST', { resume: true })
+    expect(pv.status).toBe(200)
+    expect(pv.json.refusal).toBeUndefined()
+    v.write('Games/N3.md', note('status: todo\nrating: 3\n'))
+    expect((await call(resume, 'POST', { action: 'continue', confirmedLost: 1 })).status).toBe(202)
+    expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
+    expect(v.read('Games/N3.md')).toBe(note('status: todo\n'))
+  })
 
   it('parada: estado incomplete, prévia do que falta, Continuar 202 e loga quem pediu', async () => {
     await interrupted()

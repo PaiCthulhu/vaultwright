@@ -71,17 +71,27 @@ export function recolorChips(html: string, name: string, color: ChipColor, custo
 }
 
 /**
- * As variáveis da cor personalizada de um chip pelo texto dele (aparado, em NFC): o nome da opção
- * ou o rótulo que a leitura mostra de um wikilink. null sem cor personalizada válida.
+ * As variáveis da cor personalizada de um chip pelo texto dele (aparado): primeiro o nome da
+ * opção (exato, depois em NFC), depois o rótulo que a leitura mostra de um wikilink. O texto solto
+ * `X` fica com a cor da opção `X`, nunca com a de `[[A|X]]`; com `X` em `custom`, o custom dela
+ * decide (inválido: sem cor personalizada). Pelo texto só, o chip de `[[A|X]]` com `X` também em
+ * `custom` sai com a cor de `X` (limite conhecido). null sem cor personalizada válida.
  */
 export function customVarsForText(custom: PageProperty['custom'], text: string): CustomChipVars | null {
   if (!custom) return null
-  const t = nfc(text.trim())
-  for (const name of Object.keys(custom)) {
-    const n = name.trim()
-    if (nfc(n) !== t && nfc(itemLabel(n).trim()) !== t) continue
+  const trimmed = text.trim()
+  const t = nfc(trimmed)
+  const names = Object.keys(custom)
+  const vars = (name: string) => {
     const c = validCustom(custom[name])
-    if (c) return customChipVars(c.hex, c.opacity)
+    return c ? customChipVars(c.hex, c.opacity) : null
+  }
+  const byName = Object.hasOwn(custom, trimmed) ? trimmed : names.find(name => nfc(name.trim()) === t)
+  if (byName !== undefined) return vars(byName)
+  for (const name of names) {
+    if (nfc(itemLabel(name.trim()).trim()) !== t) continue
+    const v = vars(name)
+    if (v) return v
   }
   return null
 }

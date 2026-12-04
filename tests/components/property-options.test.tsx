@@ -756,9 +756,13 @@ describe('o menu cabe na janela', () => {
   })
 
   // A linha da propriedade em `top`..`top + 30`; o menu com a altura que o painel à mostra pede.
-  function layout(top: number, height: (popup: HTMLElement) => number, viewport = 800) {
+  // `bar`: a altura da barra presa no alto da janela, quando o teste põe uma.
+  function layout(top: number, height: (popup: HTMLElement) => number, viewport = 800, bar = 0) {
     Object.defineProperty(window, 'innerHeight', { value: viewport, configurable: true })
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.tagName === 'HEADER') {
+        return { top: 0, bottom: bar, left: 0, right: 600, width: 600, height: bar, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+      }
       if (this.classList.contains('vault-prop-keymenu')) {
         const h = height(this)
         return { top: 0, bottom: h, left: 0, right: 300, width: 300, height: h, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
@@ -802,5 +806,51 @@ describe('o menu cabe na janela', () => {
     fireEvent.click(menuButton(container, 'Opções')!)
     expect(popup(container)!.classList.contains('is-up')).toBe(true)
     expect(popup(container)!.style.maxHeight).toBe('442px')
+  })
+
+  describe('com a barra do app presa no alto da janela', () => {
+    // A barra do app (`sticky`, por cima do conteúdo) cobre o alto da janela: o menu que subisse
+    // até a borda ficaria com o topo, e o campo que recebe o foco, atrás dela.
+    let bar: HTMLElement
+    beforeEach(() => {
+      bar = document.createElement('header')
+      bar.style.position = 'sticky'
+      document.body.prepend(bar)
+    })
+    afterEach(() => {
+      bar.remove()
+    })
+
+    it('o espaço de cima começa embaixo da barra', async () => {
+      // Em cima, 500 - 8 = 492 sem a barra; com os 70 px dela, 422.
+      layout(500, () => 500, 800, 70)
+      const { container } = render(view())
+      replies.push({ status: 200, body: CONFIG })
+      fireEvent.click(keyButton(container, 'status'))
+      await flush()
+      expect(popup(container)!.classList.contains('is-up')).toBe(true)
+      expect(popup(container)!.style.maxHeight).toBe('422px')
+    })
+
+    it('a barra pode virar o lado: embaixo passa a ter mais espaço', async () => {
+      // Embaixo, 800 - 430 - 8 = 362; em cima, 392 sem a barra (subiria) e 322 com ela.
+      layout(400, () => 500, 800, 70)
+      const { container } = render(view())
+      replies.push({ status: 200, body: CONFIG })
+      fireEvent.click(keyButton(container, 'status'))
+      await flush()
+      expect(popup(container)!.classList.contains('is-up')).toBe(false)
+      expect(popup(container)!.style.maxHeight).toBe('362px')
+    })
+
+    it('uma barra que não está presa (rolou para fora) não conta', async () => {
+      bar.style.position = 'static'
+      layout(500, () => 500, 800, 70)
+      const { container } = render(view())
+      replies.push({ status: 200, body: CONFIG })
+      fireEvent.click(keyButton(container, 'status'))
+      await flush()
+      expect(popup(container)!.style.maxHeight).toBe('492px')
+    })
   })
 })

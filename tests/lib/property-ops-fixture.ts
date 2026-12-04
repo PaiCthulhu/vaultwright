@@ -67,6 +67,15 @@ export function forgetOpsState(): void {
   delete (globalThis as Record<symbol, unknown>)[Symbol.for('vault-viewer.property-ops')]
 }
 
+/** Dá a pendência do vault a um dono vivo de outro processo (carimbo de agora). */
+export function livePending(root: string, slug: string, owner = 'outro-processo'): void {
+  const file = path.join(root, 'data', slug, 'pending-operation.json')
+  const p = JSON.parse(fs.readFileSync(file, 'utf8'))
+  p.owner = owner
+  p.stamp = Date.now()
+  fs.writeFileSync(file, JSON.stringify(p, null, 2))
+}
+
 /** Envelhece o carimbo da pendência do vault (operação interrompida há mais de 30 s). */
 export function agePending(root: string, slug: string, ms = 31_000): void {
   const file = path.join(root, 'data', slug, 'pending-operation.json')

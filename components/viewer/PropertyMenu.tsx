@@ -40,9 +40,26 @@ const FIT_MARGIN = 8
 const FIT_MIN = 120
 
 /**
+ * Onde começa, de cima, a parte da janela que o menu pode ocupar: embaixo da barra presa no alto
+ * (a do app é um `header` `sticky`, por cima do conteúdo), que cobriria o topo do menu que sobe e o
+ * campo que recebe o foco. Uma barra que não está presa não conta.
+ */
+function topInset(): number {
+  let inset = 0
+  for (const bar of document.querySelectorAll<HTMLElement>('header')) {
+    const position = getComputedStyle(bar).position
+    if (position !== 'sticky' && position !== 'fixed') continue
+    const r = bar.getBoundingClientRect()
+    if (r.top <= 0 && r.bottom > inset) inset = r.bottom
+  }
+  return inset
+}
+
+/**
  * Faz o menu caber na janela: abre para cima (`is-up`) quando não cabe embaixo da linha e há mais
- * espaço em cima, e limita a altura ao espaço do lado escolhido (e a 70% da janela). A altura
- * natural vem do `scrollHeight`, que não depende do limite já posto.
+ * espaço em cima (o que fica embaixo da barra presa no alto), e limita a altura ao espaço do lado
+ * escolhido (e a 70% da janela). A altura natural vem do `scrollHeight`, que não depende do limite
+ * já posto.
  */
 function fitPopup(el: HTMLElement) {
   const anchor = el.parentElement?.closest<HTMLElement>('.vault-prop') ?? el.parentElement
@@ -50,7 +67,7 @@ function fitPopup(el: HTMLElement) {
   const a = anchor.getBoundingClientRect()
   const natural = Math.max(el.getBoundingClientRect().height, el.scrollHeight + el.offsetHeight - el.clientHeight)
   const below = window.innerHeight - a.bottom - FIT_MARGIN
-  const above = a.top - FIT_MARGIN
+  const above = a.top - topInset() - FIT_MARGIN
   const up = natural > below && above > below
   el.classList.toggle('is-up', up)
   el.style.maxHeight = Math.round(Math.max(FIT_MIN, Math.min(up ? above : below, window.innerHeight * 0.7))) + 'px'

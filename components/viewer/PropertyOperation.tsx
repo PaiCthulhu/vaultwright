@@ -338,8 +338,19 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
   const { flow, ask, confirm, cancel } = useOpFlow(ops, () => stripRef.current?.focus())
   // Cancelar devolve o foco ao botão que abriu a confirmação, que só volta à tela no render seguinte.
   const opener = useRef<'resume' | 'abandon' | null>(null)
+  // A confirmação que fechou sozinha (abaixo) com o foco nela: ele vai para a faixa, ou para o título
+  // do bloco quando a faixa sumiu junto.
+  const refocus = useRef(false)
+  const titleRef = useRef<HTMLElement | null>(null)
   useEffect(() => {
-    if (flow || !opener.current) return
+    if (flow) return
+    if (refocus.current) {
+      refocus.current = false
+      const now = document.activeElement
+      if (!now || now === document.body) (stripRef.current ?? titleRef.current)?.focus()
+      return
+    }
+    if (!opener.current) return
     const target = opener.current === 'resume' ? resumeRef.current : abandonRef.current
     opener.current = null
     target?.focus()
@@ -349,8 +360,23 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
   const phase = flow?.phase ?? null
   useEffect(() => {
     if (!phase) return
+    titleRef.current = stripRef.current?.closest('details.vault-properties')?.querySelector<HTMLElement>('summary.vault-properties-summary') ?? null
     stripRef.current?.querySelector<HTMLElement>('.vault-prop-op-actions .vault-prop-btn:not(.is-primary)')?.focus()
   }, [phase])
+  // A confirmação de Continuar ou Abandonar vale para a operação parada que a faixa mostrava ao
+  // abrir: o pedido não diz qual operação é, e o servidor age sobre a que estiver pendente no vault.
+  // Quando ela deixa de estar parada (outro processo a assumiu, ou terminou) ou outra toma o lugar,
+  // a confirmação fecha; confirmá-la agiria sobre outra coisa.
+  const shownKey = ops.shown?.state === 'incomplete' ? JSON.stringify([ops.shown.base ?? null, ops.shown.op ?? null]) : null
+  const openedFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (!flow || flow.phase === 'starting' || openedFor.current === null || openedFor.current === shownKey) return
+    openedFor.current = null
+    opener.current = null
+    const now = document.activeElement
+    refocus.current = !now || now === document.body || (stripRef.current?.contains(now) ?? false)
+    cancel()
+  }, [flow, shownKey, cancel])
   const s = ops.shown
   if (!s) return null
   const failed = s.failures.length
@@ -412,6 +438,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
                 ref={resumeRef} type="button" className="vault-prop-btn is-primary"
                 onClick={() => {
                   opener.current = 'resume'
+                  openedFor.current = shownKey
                   resume()
                 }}
               >
@@ -421,6 +448,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
                 ref={abandonRef} type="button" className="vault-prop-btn"
                 onClick={() => {
                   opener.current = 'abandon'
+                  openedFor.current = shownKey
                   abandon()
                 }}
               >

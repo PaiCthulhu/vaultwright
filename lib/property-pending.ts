@@ -7,7 +7,8 @@
 //   - retomada: guarda a operação, o plano decidido no início, a lista congelada de notas e as
 //     que faltam, então Continuar refaz só as que faltam;
 //   - vida: o dono renova o carimbo a cada `STAMP_EVERY_MS`; um carimbo mais velho que
-//     `STALE_AFTER_MS` é de uma operação interrompida (processo morto, máquina desligada).
+//     `STALE_AFTER_MS` é de uma operação interrompida (processo morto, máquina desligada). Uma
+//     rodada que termina e deixa a pendência grava `STOPPED_STAMP`, lido como velho na hora.
 // Para assumir uma pendência parada (Continuar, Abandonar), o processo cria antes um
 // `pending-operation.claim`, também com criação exclusiva, para dois processos não assumirem a
 // mesma ao mesmo tempo.
@@ -19,6 +20,10 @@ import { codeOf, overLocks, replaceFile, writeNewFile } from '@/lib/vault-write'
 
 export const STAMP_EVERY_MS = 5_000
 export const STALE_AFTER_MS = 30_000
+// Carimbo de uma rodada que terminou e deixou a pendência (com falhas, ou o Abandonar que a mantém
+// por falha passageira): ela não tem mais dono vivo, e o `isStale` a lê como parada na hora, em
+// qualquer processo.
+export const STOPPED_STAMP = 0
 // Espera antes de reler uma pendência que não se lê: o instante em que o plano B do
 // `writeNewFile` (disco sem hard link) deixa o nome vazio.
 const REREAD_MS = 100

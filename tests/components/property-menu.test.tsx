@@ -741,3 +741,119 @@ describe('faixa da operação', () => {
     expect(calls[0].body).toEqual({ resume: true })
   })
 })
+
+// A linha com o foco some quando a página traz as propriedades novas: renomeada ou excluída, por uma
+// operação desta aba (o foco volta ao nome quando o menu fecha) ou de fora. O foco não cai no body.
+describe('a linha com o foco que some numa atualização', () => {
+  const renamed = (rows: PageProperty[], from: string, to: string) => rows.map(r => r.key === from ? { ...r, key: to } : r)
+
+  it('renomeada: o foco vai para o nome da linha que ficou no lugar dela', () => {
+    const { container, rerender } = render(view(edit()))
+    keyButton(container, 'rating').focus()
+    rerender(view(edit(), renamed(ROWS, 'rating', 'score')))
+    expect(document.activeElement).toBe(keyButton(container, 'score'))
+  })
+
+  it('excluída: o foco vai para a linha que ficou na posição dela, e a última para a anterior', () => {
+    const { container, rerender } = render(view(edit()))
+    keyButton(container, 'rating').focus()
+    const noRating = ROWS.filter(r => r.key !== 'rating')
+    rerender(view(edit(), noRating))
+    expect(document.activeElement).toBe(keyButton(container, 'ID'))
+    rerender(view(edit(), noRating.filter(r => r.key !== 'ID')))
+    expect(document.activeElement).toBe(keyButton(container, 'status'))
+  })
+
+  it('sem nenhuma linha no lugar: o foco vai para o título do bloco', () => {
+    const { container, rerender } = render(view(edit(), [ROWS[1]]))
+    keyButton(container, 'rating').focus()
+    rerender(view(edit(), []))
+    expect(document.activeElement).toBe(container.querySelector('summary.vault-properties-summary'))
+  })
+
+  it('a janela que perde o foco não tira a linha do resgate: o elemento segue sendo o foco da página', () => {
+    const { container, rerender } = render(view(edit()))
+    const rating = keyButton(container, 'rating')
+    rating.focus()
+    // Ao trocar de janela ou de aba, o navegador manda o focusout com o elemento ainda no
+    // `activeElement`; a outra aba renomeia a linha, e esta atualiza ao fundo.
+    fireEvent.focusOut(rating)
+    expect(document.activeElement).toBe(rating)
+    rerender(view(edit(), renamed(ROWS, 'rating', 'score')))
+    expect(document.activeElement).toBe(keyButton(container, 'score'))
+  })
+
+  it('o foco que já tinha saído da linha fica onde está', () => {
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    try {
+      const { container, rerender } = render(view(edit()))
+      keyButton(container, 'rating').focus()
+      outside.focus()
+      rerender(view(edit(), renamed(ROWS, 'rating', 'score')))
+      expect(document.activeElement).toBe(outside)
+      // Um clique num lugar sem nada focável: o foco vai para o body por escolha do usuário.
+      keyButton(container, 'score').focus()
+      keyButton(container, 'score').blur()
+      rerender(view(edit(), renamed(ROWS, 'rating', 'grade')))
+      expect(document.activeElement).toBe(document.body)
+    } finally {
+      outside.remove()
+    }
+  })
+})
+
+// A confirmação de Continuar ou Abandonar vale para a operação parada que a faixa mostrava ao abrir:
+// o pedido não diz qual operação é, e o servidor age sobre a que estiver pendente no vault.
+describe('a confirmação da faixa e a operação que muda enquanto ela está aberta', () => {
+  async function openAbandon(container: HTMLElement) {
+    replies.push({ status: 200, body: { ...PREVIEW, total: 1, changed: 1, left: 1 } })
+    fireEvent.click(button(container, 'Abandonar')!)
+    await flush()
+    expect(container.querySelector('.vault-prop-op.is-confirming')).not.toBeNull()
+    expect(document.activeElement?.textContent).toBe('Cancelar')
+  }
+
+  it('recusada porque outro processo assumiu (409 running): fecha, sem Confirmar, e o foco vai para a faixa', async () => {
+    const { container } = render(view(edit(STOPPED)))
+    await openAbandon(container)
+    replies.push({ status: 409, body: { error: 'Há uma operação em andamento neste vault', code: 'running' } })
+    replies.push({ status: 200, body: { ...STOPPED, state: 'running' } })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    await flush()
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando as notas')
+    expect(container.querySelector('.vault-prop-op.is-confirming')).toBeNull()
+    expect(button(container, 'Confirmar')).toBeUndefined()
+    expect(document.activeElement).toBe(container.querySelector('.vault-prop-op'))
+  })
+
+  it('outra operação parada no lugar da que abriu a confirmação: fecha, e o foco vai para a faixa', async () => {
+    const { container, rerender } = render(view(edit(STOPPED)))
+    await openAbandon(container)
+    rerender(view(edit({ ...STOPPED, op: { kind: 'rename', key: 'rating', to: 'score' } })))
+    await flush()
+    expect(container.querySelector('.vault-prop-op.is-confirming')).toBeNull()
+    expect(button(container, 'Confirmar')).toBeUndefined()
+    expect(document.activeElement).toBe(container.querySelector('.vault-prop-op'))
+  })
+
+  it('a operação terminou noutro lugar e a faixa some: o foco vai para o título do bloco', async () => {
+    const { container, rerender } = render(view(edit(STOPPED)))
+    await openAbandon(container)
+    rerender(view(edit({ ...STOPPED, state: 'done' })))
+    await flush()
+    expect(container.querySelector('.vault-prop-op')).toBeNull()
+    expect(document.activeElement).toBe(container.querySelector('summary.vault-properties-summary'))
+  })
+
+  it('a mesma operação, ainda parada (outra contagem): a confirmação segue aberta', async () => {
+    const { container, rerender } = render(view(edit(STOPPED)))
+    await openAbandon(container)
+    rerender(view(edit({ ...STOPPED, done: 2, written: 1 })))
+    await flush()
+    expect(container.querySelector('.vault-prop-op.is-confirming')).not.toBeNull()
+    expect(button(container, 'Confirmar')).toBeDefined()
+    expect(document.activeElement?.textContent).toBe('Cancelar')
+  })
+})

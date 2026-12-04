@@ -13,9 +13,11 @@
 //   npx tsx scripts/properties.ts continue  --vault <slug> [--yes]
 //   npx tsx scripts/properties.ts abandon   --vault <slug> [--yes]
 //
-// Sem `--yes` (ou com `--dry-run`) só lê: imprime a prévia e sai 0. Com `--yes` grava, espera o
-// fim e roda o build do vault. Sai 1 numa recusa, num erro, com falhas ou com a gestão de
-// propriedades desligada no vault. `--user <nome>` é o nome que vai no log (padrão `script`).
+// Sem `--yes` (ou com `--dry-run`) só lê: imprime a prévia e sai 0, ou 1 com a prévia com recusa,
+// o `abandon` com a operação viva em outro processo ou o `continue` sem pendência legível. Com
+// `--yes` grava, espera o fim e roda o build do vault. Sai 1 numa recusa, num erro, com falhas ou
+// com a gestão de propriedades desligada no vault. `--user <nome>` é o nome que vai no log (padrão
+// `script`).
 import { parseArgs } from 'node:util'
 import { getVaultBySlug } from '@/lib/vault-config'
 import { PropertyError } from '@/lib/property-messages'
@@ -170,7 +172,9 @@ async function runCommand(command: string, vault: VaultConfig, values: Record<st
     }
     if (!write) {
       if (p) out('Nada foi gravado (use --yes para continuar).')
-      return 0
+      // Uma recusa na prévia do que falta (`running`, `exists`) sai 1, como a de uma operação nova;
+      // sem pendência legível também, como o `continue --yes`.
+      return !p || p.refusal ? 1 : 0
     }
     // Confirma a perda que esta mesma rodada mostrou; reconferida maior, recusa com a prévia nova.
     await continueOperation(vault, { confirmedLost: p?.lost ?? 0, username })
@@ -179,9 +183,13 @@ async function runCommand(command: string, vault: VaultConfig, values: Record<st
 
   if (command === 'abandon') {
     if (!write) {
-      printStatus(out, getOperation(vault.slug))
+      const status = getOperation(vault.slug)
+      printStatus(out, status)
+      // A operação viva em outro processo recusaria o `--yes`: sai 1, como a recusa do `continue`.
+      const busy = status.state === 'running'
+      if (busy) out(`  recusa: ${refusalText('running')}`)
       out('Nada foi gravado (use --yes para abandonar as notas que faltam).')
-      return 0
+      return busy ? 1 : 0
     }
     const s = await abandonOperation(vault, { username })
     if (s.state === 'incomplete') {

@@ -31,7 +31,8 @@ import {
   type PropertyOp,
 } from '@/lib/property-ops'
 import { editProperty } from '@/lib/property-store'
-import { agePending, forgetOpsState, makeRoot, makeVault, note, tree, type TestVault } from './property-ops-fixture'
+import { STAMP_EVERY_MS, isStale } from '@/lib/property-pending'
+import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, tree, type TestVault } from './property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
 /** Continuar que aceita qualquer perda (os testes que não tratam da perda). */
@@ -122,6 +123,24 @@ const fm = (t: TestVault, rel: string): Record<string, unknown> => {
 const types = (t: TestVault) => JSON.parse(t.read('.obsidian/types.json')).types
 const entry = (t: TestVault) => JSON.parse(t.read('.vaultwright/properties.json')).bases[BASE]
 const pendingPath = (slug = 'v') => path.join(root, 'data', slug, 'pending-operation.json')
+
+/** Pausa de verdade (o relógio falso dos testes só cobre o `setInterval`): dá tempo à E/S do disco. */
+const realPause = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
+/** Espera `cond` se cumprir, conferindo a cada 10 ms por até `ms`; um erro na conferência conta como não. */
+async function until(cond: () => boolean, ms = 3000): Promise<void> {
+  const end = Date.now() + ms
+  for (;;) {
+    let ok = false
+    try {
+      ok = cond()
+    } catch {
+      ok = false
+    }
+    if (ok) return
+    if (Date.now() > end) throw new Error('a condição não se cumpriu a tempo')
+    await realPause(10)
+  }
+}
 
 describe('as cinco operações', () => {
   it('criar: todas as notas, o types.json e o .vaultwright; o .base não muda; um build', async () => {
@@ -861,6 +880,117 @@ describe('segunda rodada de correção', () => {
       expect(v.read(BASE)).toContain('note.nota')
     })
 
+    it('arquivo preso: a pendência que o Abandonar mantém é lida parada na hora por outro processo, que abandona de novo', async () => {
+      await crashAt(rename)
+      const off = onRead(abs('.obsidian/types.json'), () => {
+        throw errno('EBUSY')
+      })
+      const s = await abandonOperation(v.vault)
+      off()
+      expect(s.state).toBe('incomplete')
+      forgetOpsState()
+      expect(getOperation('v').state).toBe('incomplete')
+      expect(await abandonOperation(v.vault)).toMatchObject({ state: 'done' })
+      expect(fs.existsSync(pendingPath())).toBe(false)
+    })
+
+    it('arquivo preso: um Abandonar que perdeu a pendência para outro processo não grava a sua por cima', async () => {
+      await crashAt(rename)
+      // Enquanto este Abandonar lê a configuração, outro processo assume a pendência e roda.
+      const off = onRead(abs('.obsidian/types.json'), () => {
+        livePending(root, 'v')
+        throw errno('EBUSY')
+      })
+      await expect(abandonOperation(v.vault)).rejects.toMatchObject({ status: 409 })
+      off()
+      const p = JSON.parse(fs.readFileSync(pendingPath(), 'utf8'))
+      expect(p.owner).toBe('outro-processo')
+      expect(p.stamp).not.toBe(0)
+      forgetOpsState()
+      expect(getOperation('v').state).toBe('running')
+    })
+
+    describe('o Abandonar demorado não divide a operação com outro processo', () => {
+      // Dá a pendência a um dono vivo de outro processo na primeira leitura de `file`, e guarda o
+      // texto que ele deixou nela.
+      function takenOnRead(file: string): { theirs: () => string | undefined; off: () => void } {
+        let theirs: string | undefined
+        const off = onRead(abs(file), () => {
+          if (theirs !== undefined) return
+          livePending(root, 'v')
+          theirs = fs.readFileSync(pendingPath(), 'utf8')
+        })
+        return { theirs: () => theirs, off }
+      }
+
+      it('perdeu a pendência enquanto lia as notas: 409, sem gravar a configuração nem apagar a do outro', async () => {
+        await crashAt(rename)
+        const before = tree(v.dir)
+        // Preso numa nota, este Abandonar parece parado; outro processo assume a pendência e roda.
+        const taken = takenOnRead('Games/N20.md')
+        await expect(abandonOperation(v.vault)).rejects.toMatchObject({ status: 409 })
+        taken.off()
+        expect(taken.theirs()).toBeDefined()
+        expect(tree(v.dir)).toEqual(before)
+        expect(fs.readFileSync(pendingPath(), 'utf8')).toBe(taken.theirs())
+        forgetOpsState()
+        expect(getOperation('v').state).toBe('running')
+      })
+
+      it('perdeu a pendência ao ler a configuração: 409, sem gravá-la, e a pendência do outro fica', async () => {
+        await crashAt(rename)
+        const before = tree(v.dir)
+        // A leitura da configuração é o último passo antes de gravá-la: congelado ali por mais de 30 s,
+        // este Abandonar perde a pendência, e a configuração fica para o dono novo.
+        const taken = takenOnRead('.obsidian/types.json')
+        await expect(abandonOperation(v.vault)).rejects.toMatchObject({ status: 409 })
+        taken.off()
+        expect(taken.theirs()).toBeDefined()
+        expect(tree(v.dir)).toEqual(before)
+        expect(fs.readFileSync(pendingPath(), 'utf8')).toBe(taken.theirs())
+        forgetOpsState()
+        expect(getOperation('v').state).toBe('running')
+      })
+
+      it('enquanto lê as notas, o Abandonar renova o carimbo: os outros processos o veem vivo', async () => {
+        await crashAt(rename)
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+        let release = () => {}
+        let abandoning: Promise<OpStatus> | undefined
+        try {
+          let reached = () => {}
+          const atNote = new Promise<void>(r => (reached = r))
+          const gate = new Promise<void>(r => (release = r))
+          const held = path.resolve(abs('Games/N20.md'))
+          const readFile = fsp.readFile as (...x: unknown[]) => Promise<unknown>
+          vi.spyOn(fsp, 'readFile').mockImplementation((async (f: unknown, ...r: unknown[]) => {
+            if (typeof f === 'string' && path.resolve(f) === held) {
+              reached()
+              await gate
+            }
+            return readFile(f, ...r)
+          }) as typeof fsp.readFile)
+          abandoning = abandonOperation(v.vault)
+          await atNote
+          const mine = pending().owner
+          // Preso na nota por mais de 30 s: o carimbo que o `takeOver` gravou já envelheceu.
+          agePending(root, 'v')
+          expect(isStale(pending())).toBe(true)
+          await vi.advanceTimersByTimeAsync(STAMP_EVERY_MS)
+          await until(() => !isStale(pending()))
+          expect(pending().owner).toBe(mine)
+          release()
+          expect(await abandoning).toMatchObject({ state: 'done' })
+          expect(fs.existsSync(pendingPath())).toBe(false)
+        } finally {
+          // Solto sempre: um Abandonar preso seguraria a fila de gravação do vault nos testes seguintes.
+          release()
+          await abandoning?.catch(() => undefined)
+          vi.useRealTimers()
+        }
+      })
+    })
+
     // Falhas do sistema que passam sozinhas (disco cheio, descritores esgotados, rede): a pendência
     // fica, porque sem ela a configuração não tem mais quem a grave.
     describe.each(['ENOSPC', 'EMFILE', 'ENFILE', 'EIO', 'EAGAIN', 'ETIMEDOUT', 'UNKNOWN'])('%s', code => {
@@ -1311,5 +1441,72 @@ describe('ordem da base nas notas que a operação grava', () => {
     fs.writeFileSync(pendingPath(), JSON.stringify(p, null, 2))
     const s = await abandonOperation(v.vault)
     expect(s.failures[0]).toEqual({ path: BASE, reason: expect.stringMatching(/plano da operação não pôde ser lido/) })
+  })
+})
+
+describe('fim da rodada: a pendência que fica é lida parada na hora por qualquer processo', () => {
+  const anchored = note('status: todo\nrating: 8\ngenre: &g\n  - rpg\n')
+  const fixed = note('status: todo\nrating: 8\ngenre:\n  - rpg\n')
+  const DELETE: PropertyOp = { kind: 'delete', key: 'genre' }
+
+  it('início e Continuar com falhas: outro processo lê incomplete na hora, sem recusa, e Continua', async () => {
+    v.write('Games/N08.md', anchored)
+    expect((await run(v, DELETE, 30)).state).toBe('incomplete')
+    forgetOpsState()
+    expect(getOperation('v')).toMatchObject({ state: 'incomplete', failures: [{ path: 'Games/N08' }] })
+    expect((await previewContinue(v.vault))?.refusal).toBeUndefined()
+
+    // O Continuar deste processo também termina com falhas: o próximo processo não espera.
+    await continueOperation(v.vault, ALL_LOST)
+    expect((await operationDone('v')).state).toBe('incomplete')
+    forgetOpsState()
+    expect(getOperation('v').state).toBe('incomplete')
+
+    v.write('Games/N08.md', fixed)
+    await continueOperation(v.vault, ALL_LOST)
+    expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
+    expect(fs.existsSync(pendingPath())).toBe(false)
+  })
+
+  it('o temporizador do carimbo não grava depois do fim da rodada', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      v.write('Games/N08.md', anchored)
+      expect((await run(v, DELETE, 30)).state).toBe('incomplete')
+      const ended = fs.readFileSync(pendingPath(), 'utf8')
+      await vi.advanceTimersByTimeAsync(STAMP_EVERY_MS * 3)
+      // O avanço dispara o temporizador, mas não espera a leitura e a gravação reais da pendência:
+      // sem a pausa, um temporizador que seguisse gravando passaria despercebido.
+      await realPause(500)
+      expect(fs.readFileSync(pendingPath(), 'utf8')).toBe(ended)
+      forgetOpsState()
+      expect(getOperation('v').state).toBe('incomplete')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Continuar recusado pela configuração ilegível (503) deixa a pendência como estava', async () => {
+    v.write('Games/N08.md', anchored)
+    expect((await run(v, DELETE, 30)).state).toBe('incomplete')
+    forgetOpsState()
+    v.write('.obsidian/types.json', '{')
+    const before = fs.readFileSync(pendingPath(), 'utf8')
+    await expect(continueOperation(v.vault, ALL_LOST)).rejects.toMatchObject({ status: 503 })
+    expect(fs.readFileSync(pendingPath(), 'utf8')).toBe(before)
+    forgetOpsState()
+    expect(getOperation('v').state).toBe('incomplete')
+  })
+
+  it('a pendência de um dono vivo de outro processo segue running, e Continuar a recusa sem tocá-la', async () => {
+    v.write('Games/N08.md', anchored)
+    expect((await run(v, DELETE, 30)).state).toBe('incomplete')
+    livePending(root, 'v')
+    forgetOpsState()
+    const live = fs.readFileSync(pendingPath(), 'utf8')
+    expect(getOperation('v').state).toBe('running')
+    await expect(continueOperation(v.vault, ALL_LOST)).rejects.toMatchObject({ code: 'running' })
+    await expect(abandonOperation(v.vault)).rejects.toMatchObject({ code: 'running' })
+    expect(fs.readFileSync(pendingPath(), 'utf8')).toBe(live)
   })
 })

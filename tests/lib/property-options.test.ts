@@ -2,10 +2,10 @@ import { describe, it, expect } from 'vitest'
 import type { PageProperty } from '@/builder/types'
 import type { BaseConfigState } from '@/lib/property-config'
 import {
-  movedNames, optionColors, optionNameProblem, optionsOf, pruneLocalColors, recolorChips, rowColor,
-  setLocalColor, undoLocalColor, withLocalColors, type LocalColors,
+  customVarsForText, movedNames, optionColors, optionNameProblem, optionsOf, pruneLocalColors, recolorChips,
+  rowColor, setLocalColor, undoLocalColor, withLocalColors, type LocalColors,
 } from '@/lib/property-options'
-import { customChipStyle, nearestChipColor } from '@/lib/custom-color'
+import { customChipStyle, customChipVars, nearestChipColor } from '@/lib/custom-color'
 
 const NFD = 'Ação' // "Ação" decomposto
 const NFC = 'Ação'
@@ -255,5 +255,28 @@ describe('cor personalizada local', () => {
     const r = { ...withCustom(), custom: { todo: CUSTOM, done: { hex: '#000000', opacity: 5 } } } as PageProperty
     const map = setLocalColor(empty, r, 'status', 'todo', 'blue')
     expect(withLocalColors(r, map.get('status')).custom).toEqual({ done: { hex: '#000000', opacity: 5 } })
+  })
+})
+
+describe('customVarsForText', () => {
+  const C1 = { hex: '#aa0000', opacity: 50 }
+  const C2 = { hex: '#00aa00', opacity: 70 }
+  const vars = (c: { hex: string; opacity: number }) => customChipVars(c.hex, c.opacity)
+
+  it('o nome da opção ganha do rótulo de um wikilink com o mesmo texto visível, em qualquer ordem', () => {
+    expect(customVarsForText({ '[[Notes/A|X]]': C1, X: C2 }, 'X')).toEqual(vars(C2))
+    expect(customVarsForText({ X: C2, '[[Notes/A|X]]': C1 }, 'X')).toEqual(vars(C2))
+  })
+
+  it('o nome em NFC também ganha do rótulo', () => {
+    expect(customVarsForText({ [`[[Notes/A|${NFC}]]`]: C1, [NFD]: C2 }, NFC)).toEqual(vars(C2))
+  })
+
+  it('sem opção com esse nome, vale o rótulo do wikilink', () => {
+    expect(customVarsForText({ '[[Notes/A|X]]': C1, Y: C2 }, ' X ')).toEqual(vars(C1))
+  })
+
+  it('a opção com esse nome e custom inválido fica sem cor personalizada (não pega a do rótulo)', () => {
+    expect(customVarsForText({ '[[Notes/A|X]]': C1, X: { hex: 'red', opacity: 50 } }, 'X')).toBeNull()
   })
 })

@@ -248,7 +248,7 @@ Each run logs one line, `[properties] <op|continue|abandon> "<user>" "<vault>" "
 Before the first note, the operation writes `data/<slug>/pending-operation.json`: the operation, its plan, the frozen notes and the ones remaining. It lives in `data/` and not in the vault because it is the state of this machine, while the vault may be synced elsewhere. The file is also the lock between the server and the script, and the process running the operation renews a time stamp in it every 5 seconds.
 
 - A run that ends without failures deletes it.
-- A run that ends with failures keeps it, with the failed notes as the ones remaining.
+- A run that ends with failures keeps it, with the failed notes as the ones remaining, and marks it stopped: from then on any process (the server, the script, a server restarted in the meantime) reads the operation as stopped at once. An Abandon that keeps the operation does the same.
 - A server restart in the middle leaves it as it was; once its stamp is 30 seconds old, the operation counts as stopped.
 
 A stopped operation shows on its base with:
@@ -334,7 +334,7 @@ npx tsx scripts/properties.ts rename-option --vault my-vault --base "Notes/My Ba
 - With `--yes` it confirms the loss its own preview showed, writes, waits for the end and then for the vault's build.
 - Writing needs `manageProperties` on; `bases` and the preview work without it.
 - `--user <name>` is the name written to the log (default `script`).
-- The exit code is 1 on a refusal, an error, a failed note, a failed build, an operation of another process and an `abandon` that couldn't write some settings (it lists them); otherwise 0.
+- The exit code is 1 on a refusal, an error, a failed note, a failed build, an operation of another process and an `abandon` that couldn't write some settings (it lists them); otherwise 0. Without `--yes` it is also 1 on a preview with a refusal, an `abandon` while the operation runs in another process and a `continue` with no readable pending file.
 
 The script runs outside the server, so it doesn't share the server's write queue: it relies on the pending file (it refuses while an operation is running or stopped) and on the byte comparison before each write.
 
@@ -357,7 +357,9 @@ The script runs outside the server, so it doesn't share the server's write queue
 - **Suggestions lag behind an edit.** A value saved in the browser shows at once, but the suggestions (the values index) only include it after the vault's build ends.
 - **Renaming or deleting an option rewrites list items.** In a list, only the items of that option change, but a comment at the end of a changed item's line goes with it. A list that can't be rewritten item by item (a `[a, b]` list, an item spread over several lines) is written again whole, as a block list, only when all its other items are texts; it then loses its original quotes and the comments inside it (no value changes). Otherwise the note is a failure.
 - **Custom colors and readers that only know names.** The `color` written next to a `custom` is the palette color nearest to the hex, and the palette's `red` is a soft salmon, so a pure red (`#ff0000`) shows as `orange` to a reader that only reads `color`. Saving a custom color also replaces a `color` written by hand next to it with the nearest one; the picker sends nothing when the hex and the opacity didn't change, but a request with the same values made straight to the settings route still does.
+- **A link option and a text option with the same label.** In a select, or a list without a relation, when an option `[[Notes/A|X]]` and an option `X` both have a custom color, the row shown right after a value edit, before the Property API answers, gives the link's chip the color of `X`, since it tells chips apart by their text; the row the API returns, like the build, gives each chip its own color.
 - **Obsidian may rewrite `types.json`.** With Obsidian open, it may write `.obsidian/types.json` back from what it holds in memory, undoing a type the app declared. The next operation on that key fixes it.
 - **The last check before replacing a note leaves a small window.** A change made outside the app between the last byte comparison and the moment the note is replaced is overwritten, as with value edits.
 - **Builds during an operation.** A build that runs in the middle of an operation (started by something else, such as the external sync service) can show part of the notes in the new state.
+- **Continue and Abandon don't name the operation.** The server continues or abandons the vault's pending operation, whichever it is. The strip closes its confirmation as soon as it sees the operation change, but it only sees what reaches it: when the stopped operation is finished elsewhere and another one stops in its place while this tab hasn't read the state again, confirming acts on the new one.
 - **Not atomic across notes.** An operation is resumable, not atomic: until it ends, some notes have the new state and some the old one.

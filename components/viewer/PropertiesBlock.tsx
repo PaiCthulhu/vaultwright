@@ -1,6 +1,6 @@
 'use client'
 
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import type { PageProperty, PropertyType, PropertyValue } from '@/builder/types'
 import { ConfirmReplace, ListEditor, ScalarEditor, SelectEditor } from '@/components/viewer/PropertyEditors'
@@ -343,6 +343,35 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     const buttons = bodyRef.current?.querySelectorAll<HTMLElement>('.vault-prop-keybtn') ?? []
     Array.from(buttons).find(b => b.textContent === key)?.focus()
   })
+
+  // A linha com o foco que some quando a página traz as propriedades novas (renomeada ou excluída
+  // por uma operação, desta aba ou de fora; o menu, ao fechar, devolve o foco ao nome da linha): o
+  // foco, que cairia no body, vai para a linha que ficou na posição dela (a anterior, se era a
+  // última), senão para o título do bloco. Um blur com o elemento ainda na tela é o foco saindo por
+  // vontade do usuário, e não volta; menos quando ele segue no `activeElement`: é a janela que perdeu
+  // o foco (outra aba, outra janela), e a página pode atualizar ao fundo.
+  const lastFocus = useRef<{ el: HTMLElement; index: number } | null>(null)
+  const propRows = () => Array.from(bodyRef.current?.children ?? []).filter(c => c.classList.contains('vault-prop'))
+  useEffect(() => {
+    const last = lastFocus.current
+    if (!last || last.el.isConnected) return
+    lastFocus.current = null
+    const now = document.activeElement
+    if (now && now !== document.body) return
+    const rows = propRows()
+    const row = rows[Math.min(last.index, rows.length - 1)]
+    const target = row?.querySelector<HTMLElement>('.vault-prop-keybtn') ?? row?.querySelector<HTMLElement>(FOCUS_CONTROL) ??
+      bodyRef.current?.parentElement?.querySelector<HTMLElement>('summary.vault-properties-summary')
+    target?.focus()
+  })
+  function trackFocus(e: FocusEvent) {
+    const row = e.target instanceof HTMLElement ? e.target.closest('.vault-prop') : null
+    const index = row ? propRows().indexOf(row) : -1
+    lastFocus.current = index >= 0 ? { el: e.target as HTMLElement, index } : null
+  }
+  function untrackFocus(e: FocusEvent) {
+    if (e.target.isConnected && document.activeElement !== e.target) lastFocus.current = null
+  }
 
   function rememberFocus() {
     const el = document.activeElement
@@ -706,7 +735,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   }
 
   return (
-    <details className="vault-properties">
+    <details className="vault-properties" onFocus={trackFocus} onBlur={untrackFocus}>
       <summary className="vault-properties-summary">
         <span className="vault-properties-chevron">▸</span>
         <span>{t('properties.title')}</span>

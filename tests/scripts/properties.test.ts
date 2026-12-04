@@ -1,4 +1,5 @@
 import fs from 'fs'
+import fsp from 'fs/promises'
 import path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RebuildResult } from '@/lib/rebuild'
@@ -14,7 +15,7 @@ vi.mock('@/lib/vault-config', () => ({ getVaultBySlug: (slug: string) => vaults.
 
 import { main } from '@/scripts/properties'
 import { opHooks, operationDone, startOperation } from '@/lib/property-ops'
-import { agePending, forgetOpsState, makeRoot, makeVault, note, tree, type TestVault } from '../lib/property-ops-fixture'
+import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, tree, type TestVault } from '../lib/property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
 let root: string
@@ -27,6 +28,27 @@ function seed(t: TestVault): void {
 }
 
 const cli = (...argv: string[]) => main(argv, line => lines.push(line))
+
+// Toda leitura de `file` lança `EBUSY` (preso por outro programa, falha que passa sozinha) até a
+// função devolvida rodar.
+function hold(file: string): () => void {
+  const same = (f: unknown) => typeof f === 'string' && path.resolve(f) === path.resolve(file)
+  const busy = () => Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+  const readFile = fsp.readFile as (...x: unknown[]) => Promise<unknown>
+  const readFileSync = fs.readFileSync as (...x: unknown[]) => unknown
+  const a = vi.spyOn(fsp, 'readFile').mockImplementation((async (f: unknown, ...r: unknown[]) => {
+    if (same(f)) throw busy()
+    return readFile(f, ...r)
+  }) as typeof fsp.readFile)
+  const b = vi.spyOn(fs, 'readFileSync').mockImplementation(((f: unknown, ...r: unknown[]) => {
+    if (same(f)) throw busy()
+    return readFileSync(f, ...r)
+  }) as typeof fs.readFileSync)
+  return () => {
+    a.mockRestore()
+    b.mockRestore()
+  }
+}
 const output = () => lines.join('\n')
 
 beforeEach(() => {
@@ -113,15 +135,80 @@ describe('scripts/properties.ts', () => {
     expect(tree(off.dir)).toEqual(before)
   })
 
-  it('pendência de outro processo sai 1', async () => {
+  it('operação viva em outro processo sai 1', async () => {
     v.write('Games/N3.md', note('status: todo\nrating: 3\ngenre: &g\n  - rpg\n'))
     expect(await cli('delete', '--vault', 'v', '--base', BASE, '--key', 'genre', '--yes')).toBe(1)
     expect(output()).toContain('ficou pendente')
+    // Outro processo assume a pendência e segue vivo, renovando o carimbo.
+    livePending(root, 'v')
     forgetOpsState()
+    const before = tree(root)
+    lines = []
+    // Sem --yes, a prévia do que falta traz a recusa `running`: sai 1, como a prévia de uma operação nova.
+    expect(await cli('continue', '--vault', 'v')).toBe(1)
+    expect(output()).toContain('  recusa: Há uma operação em andamento neste vault')
+    lines = []
+    // O abandon sem --yes também: o --yes seria recusado.
+    expect(await cli('abandon', '--vault', 'v')).toBe(1)
+    expect(output()).toContain('Estado: running')
+    expect(output()).toContain('  recusa: Há uma operação em andamento neste vault')
     lines = []
     expect(await cli('continue', '--vault', 'v', '--yes')).toBe(1)
     expect(output()).toContain('Há uma operação em andamento neste vault')
+    expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(1)
     expect(await cli('create', '--vault', 'v', '--base', BASE, '--key', 'x', '--format', 'text', '--yes')).toBe(1)
+    expect(tree(root)).toEqual(before)
+  })
+
+  it('continue logo depois de um rename-option --yes com nota que falha: outro processo vê incomplete e conclui', async () => {
+    v.write('Games/N3.md', note('status: todo\nrating: 3\ngenre: [rpg, 1.50]\n'))
+    expect(await cli('rename-option', '--vault', 'v', '--base', BASE, '--key', 'genre', '--option', 'rpg', '--to', 'indie', '--yes')).toBe(1)
+    expect(output()).toContain('rode `continue`')
+    // A próxima chamada do script é outro processo, logo em seguida.
+    forgetOpsState()
+    lines = []
+    expect(await cli('continue', '--vault', 'v')).toBe(0)
+    expect(output()).toContain('Estado: incomplete')
+    expect(output()).not.toContain('recusa')
+    v.write('Games/N3.md', note('status: todo\nrating: 3\ngenre:\n  - rpg\n'))
+    forgetOpsState()
+    lines = []
+    expect(await cli('continue', '--vault', 'v', '--yes')).toBe(0)
+    expect(v.read('Games/N3.md')).toBe(note('status: todo\nrating: 3\ngenre:\n  - "indie"\n'))
+    expect(fs.existsSync(path.join(root, 'data', 'v', 'pending-operation.json'))).toBe(false)
+  })
+
+  it('abandon --yes logo depois de um Abandonar que manteve a operação: outro processo abandona', async () => {
+    v.write('.obsidian/types.json', '{"types":{"x":"number"}}')
+    v.write('Games/N4.md', note('status: todo\nrating: 4\nx: 1\nX: 2\n'))
+    expect(await cli('rename', '--vault', 'v', '--base', BASE, '--key', 'x', '--to', 'y', '--yes')).toBe(1)
+    forgetOpsState()
+    // O carimbo envelhecido isola o caso: o que se confere é a pendência que o Abandonar mantém.
+    agePending(root, 'v')
+    // Sem nota com a chave velha, o Abandonar lê o types.json para tirar a declaração dela.
+    v.write('Games/N4.md', note('status: todo\nrating: 4\n'))
+    const release = hold(path.join(v.dir, '.obsidian', 'types.json'))
+    lines = []
+    expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(1)
+    release()
+    expect(output()).toContain('a operação continua pendente. Rode `abandon` de novo.')
+    forgetOpsState()
+    lines = []
+    expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(0)
+    expect(output()).toContain('Operação abandonada.')
+    expect(fs.existsSync(path.join(root, 'data', 'v', 'pending-operation.json'))).toBe(false)
+  })
+
+  it('continue sem --yes e sem pendência legível sai 1, sem gravar', async () => {
+    const before = tree(root)
+    expect(await cli('continue', '--vault', 'v')).toBe(1)
+    expect(output()).toContain('Não há operação pendente legível.')
+    expect(tree(root)).toEqual(before)
+    fs.mkdirSync(path.join(root, 'data', 'v'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'data', 'v', 'pending-operation.json'), '{')
+    lines = []
+    expect(await cli('continue', '--vault', 'v')).toBe(1)
+    expect(output()).toContain('Não há operação pendente legível.')
   })
 
   it('continue e abandon', async () => {
@@ -165,7 +252,7 @@ describe('scripts/properties.ts', () => {
     }))
     const before = v.read('Games/N2.md')
     lines = []
-    expect(await cli('continue', '--vault', 'v')).toBe(0)
+    expect(await cli('continue', '--vault', 'v')).toBe(1)
     expect(output()).toContain('  recusa: Já existe uma opção com esse nome nesta propriedade')
     lines = []
     expect(await cli('continue', '--vault', 'v', '--yes')).toBe(1)
