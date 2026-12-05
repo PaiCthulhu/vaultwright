@@ -719,9 +719,15 @@ describe('opções', () => {
   })
 
   it('chave protegida: criar, reordenar e colorir passam', async () => {
-    expect((await change({ kind: 'create-option', key: 'guarded', name: 'b' })).status).toBe(200)
-    expect((await change({ kind: 'order-options', key: 'guarded', names: ['b', 'a'] })).status).toBe(200)
-    expect((await change({ kind: 'color-option', key: 'guarded', name: 'a', color: 'yellow' })).status).toBe(200)
+    // Cada mudança vai com a versão que a anterior devolveu, como faz o cliente. Um GET antes de
+    // cada uma refaria o estado inteiro (o arquivo recém-gravado, as bases, as notas do grupo) só
+    // para ler a versão: com a máquina carregada, quase metade do tempo das requisições.
+    let r = await change({ kind: 'create-option', key: 'guarded', name: 'b' })
+    expect(r.status).toBe(200)
+    r = await change({ kind: 'order-options', key: 'guarded', names: ['b', 'a'] }, r.json.version)
+    expect(r.status).toBe(200)
+    r = await change({ kind: 'color-option', key: 'guarded', name: 'a', color: 'yellow' }, r.json.version)
+    expect(r.status).toBe(200)
     expect(baseProps().guarded).toEqual({ format: 'select', options: [{ name: 'b' }, { name: 'a', color: 'yellow' }], protected: true })
   })
 

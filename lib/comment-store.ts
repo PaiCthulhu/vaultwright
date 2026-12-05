@@ -26,7 +26,7 @@ import { isScannedPath } from '@/builder/scanner'
 import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
 import { commentVersion } from '@/lib/comment-version'
 import { yamlString } from '@/lib/frontmatter-edit'
-import { safePagePath, scannedVaultFile } from '@/lib/pending-page'
+import { safePagePath, scannedVaultFile, type VaultFile } from '@/lib/pending-page'
 import { pageFilePath } from '@/lib/vault'
 import {
   codeOf, markWrote, overLocks, replaceFile, vaultLinkResolver, withVaultLock, writeNewFile, wroteFirst,
@@ -180,28 +180,40 @@ interface Note {
   body: string
 }
 
-// Nota `.md` do vault pelo caminho sem extensão; `null` se o caminho é inseguro, não
-// existe, o scanner não a visitaria ou não é o caminho canônico do arquivo.
-function findNote(vault: VaultConfig, ig: VaultIgnore, ref: string): Note | null {
+// Arquivo `.md` de uma nota do vault pelo caminho sem extensão, sem ler o conteúdo; `null`
+// se o caminho é inseguro, não existe, o scanner não a visitaria ou não é o caminho canônico
+// do arquivo.
+function locateNote(vault: VaultConfig, ig: VaultIgnore, ref: string): VaultFile | null {
   if (!safePagePath(ref)) return null
   const file = scannedVaultFile(vault.path, `${ref}.md`, ig)
   // Extensão em minúsculas, como o scanner exige: um `x.MD` o build não vê.
   if (!file || !file.rel.endsWith('.md')) return null
-  return readNote(file.abs, file.rel.slice(0, -3))
+  return file
 }
 
-// Lê como o builder lê (CRLF → LF, frontmatter só em YAML pelo `parseYamlFrontmatter`,
-// corpo com trim). Frontmatter ilegível (YAML quebrado, outro motor) ou que não é um mapa
-// vira `{}` com o arquivo inteiro como corpo, como no `extractFrontmatter`. `null` se o
-// arquivo sumiu.
+// Nota `.md` do vault pelo caminho sem extensão, lida do disco (`locateNote` + `readNote`).
+function findNote(vault: VaultConfig, ig: VaultIgnore, ref: string): Note | null {
+  const file = locateNote(vault, ig, ref)
+  return file && readNote(file.abs, file.rel.slice(0, -3))
+}
+
+// `parseNote` do arquivo; `null` se ele sumiu.
 function readNote(abs: string, notePath: string): Note | null {
-  let raw: string
+  let text: string
   try {
-    raw = fs.readFileSync(abs, 'utf-8').replace(/\r\n/g, '\n')
+    text = fs.readFileSync(abs, 'utf-8')
   } catch (e) {
     if (codeOf(e) === 'ENOENT') return null
     throw e
   }
+  return parseNote(text, abs, notePath)
+}
+
+// Lê como o builder lê (CRLF → LF, frontmatter só em YAML pelo `parseYamlFrontmatter`,
+// corpo com trim). Frontmatter ilegível (YAML quebrado, outro motor) ou que não é um mapa
+// vira `{}` com o arquivo inteiro como corpo, como no `extractFrontmatter`.
+function parseNote(text: string, abs: string, notePath: string): Note {
+  const raw = text.replace(/\r\n/g, '\n')
   try {
     const parsed = parseYamlFrontmatter(raw)
     const data: unknown = parsed.data
@@ -344,9 +356,9 @@ export function createComment(
     }
 
     // Renderizado antes de criar pasta ou gravar: um render que lança sai daqui com o disco
-    // intacto (500 sem build). As mesmas opções servem para ler de volta depois de gravar: o
-    // arquivo novo entra no conjunto do build, mas o nome dele (com sufixo sorteado) não é
-    // alvo de link nenhum do corpo.
+    // intacto (500 sem build). As mesmas opções servem para o comentário devolvido depois de
+    // gravar: o arquivo novo entra no conjunto do build, mas o nome dele (com sufixo sorteado)
+    // não é alvo de link nenhum do corpo.
     const opts = renderOptions(vault, ig)
     renderComment(input.body, opts)
 
@@ -354,12 +366,17 @@ export function createComment(
     for (const name of names) {
       const abs = path.join(dir, `${name}.md`)
       if (!(await writeNewFile(abs, content))) continue
-      const note = findNote(vault, ig, `${relDir}/${name}`)
-      if (!note || !isInCommentsFolder(note.path)) {
+      // Confere onde o arquivo ficou (sem ler o conteúdo) e monta o comentário com os bytes que
+      // acabaram de ser gravados. Reler o arquivo recém-criado esperaria o antivírus: no
+      // Windows, a primeira leitura de um arquivo novo aguarda a varredura dele, e com a máquina
+      // carregada isso passa de segundos.
+      const file = locateNote(vault, ig, `${relDir}/${name}`)
+      if (!file || !isInCommentsFolder(file.rel)) {
         // O arquivo não ficou onde devia (apelido de caminho do Windows): desfaz.
         await fsp.unlink(abs).catch(() => undefined)
         throw new CommentError(400, 'Caminho de nota não suportado')
       }
+      const note = parseNote(content, file.abs, file.rel.slice(0, -3))
       try {
         return { comment: toComment(note, opts), replyTo, mother }
       } catch (e) {

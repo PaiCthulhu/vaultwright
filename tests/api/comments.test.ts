@@ -74,6 +74,21 @@ const read = (p: string) => fs.readFileSync(path.join(vaultDir, `${p}.md`), 'utf
 const exists = (p: string) => fs.existsSync(path.join(vaultDir, `${p}.md`))
 const fm = (p: string) => extractFrontmatter(read(p), 'x')
 
+// Para conferir o texto de um comentário que a API vai criar sem abrir o arquivo novo: no
+// Windows a primeira leitura de um arquivo recém-criado espera o antivírus terminar de varrê-lo,
+// e com a máquina carregada essa espera passou dos 5 s de um teste. Espiona o `fsp.writeFile` do
+// temporário que o `writeNewFile` dá ao nome final; a função devolvida confere, pelo `stat` (que
+// não espera a varredura), que o arquivo final existe com o tamanho do que foi gravado, e devolve
+// esse texto. Que o disco tem o mesmo comentário, os testes que rodam o build depois conferem.
+function captureWrite(): (p: string) => string {
+  const writes = vi.spyOn(fsp, 'writeFile')
+  return p => {
+    const text = String(writes.mock.lastCall?.[1])
+    expect(fs.statSync(path.join(vaultDir, `${p}.md`)).size).toBe(Buffer.byteLength(text))
+    return text
+  }
+}
+
 // Todos os arquivos dentro do vault (caminho relativo com `/`), para provar onde se escreveu.
 function allFiles(dir = vaultDir, rel = ''): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>
@@ -139,6 +154,7 @@ afterEach(() => {
 describe('POST: criar', () => {
   it('cria o comentário em _comments/<mãe>/ com o frontmatter do servidor', async () => {
     vi.spyOn(commentHooks, 'now').mockReturnValue(new Date(2026, 10, 16, 15, 30, 12))
+    const written = captureWrite()
     const res = await call('POST', { parent: MOTHER, body: '  Olá, **mundo**  ' })
     expect(res.status).toBe(201)
     expect(res.headers.get('Cache-Control')).toBe('no-store')
@@ -151,8 +167,7 @@ describe('POST: criar', () => {
     expect(c.createdAt).toBe(new Date(2026, 10, 16, 15, 30, 12).toISOString())
     expect(c.updatedAt).toBeNull()
 
-    const raw = read(c.path)
-    expect(raw).toMatch(
+    expect(written(c.path)).toMatch(
       /^---\nnote_type: comment\nparent: "\[\[Notas\/Minha Nota\]\]"\nauthor: "ana"\ncreated_at: 2026-11-16T15:30:12[+-]\d\d:\d\d\n---\nOlá, \*\*mundo\*\*\n$/,
     )
     // Só o comentário foi escrito, e nada de temporário ficou para trás.
@@ -179,7 +194,11 @@ describe('POST: criar', () => {
     expect(err).toHaveBeenCalled()
   })
 
-  it('o comentário devolvido é igual ao que o build grava depois', async () => {
+  // Tempo limite próprio: aqui a leitura de arquivo recém-criado é o assunto, não sobra (a resposta
+  // lê o principal que acabou de ser criado e o build lê os dois), e cada primeira leitura espera o
+  // antivírus (ver `captureWrite`). Com a máquina carregada o teste levou até 4,6 s, perto dos 5 s
+  // padrão, e uma só dessas leituras já chegou a 9 s.
+  it('o comentário devolvido é igual ao que o build grava depois', { timeout: 20_000 }, async () => {
     write('Mapa.canvas', '{"nodes":[],"edges":[]}')
     const body = 'Veja [[Outra]], [[Notas/Outra|a outra]], [[Mapa]] e [[Não Existe]].\n<b>cru</b>\n\n```dataviewjs\ndv.paragraph(1)\n```'
     const c = await create(MOTHER, body)
@@ -194,8 +213,9 @@ describe('POST: criar', () => {
   })
 
   it('aceita a mãe em outra caixa e grava o caminho canônico', async () => {
+    const written = captureWrite()
     const c = await create('notas/minha nota')
-    expect(fm(c.path).frontmatter.parent).toBe(`[[${MOTHER}]]`)
+    expect(extractFrontmatter(written(c.path), 'x').frontmatter.parent).toBe(`[[${MOTHER}]]`)
     expect(c.path.startsWith(`_comments/${MOTHER}/`)).toBe(true)
     expect(runRebuild).toHaveBeenCalledWith('v', { first: [MOTHER] })
   })
@@ -203,13 +223,14 @@ describe('POST: criar', () => {
   it('responde um comentário: mesma pasta, parent = o comentário', async () => {
     const principal = await create(MOTHER)
     mockToken = 'bia'
+    const written = captureWrite()
     const res = await call('POST', { parent: principal.path, body: 'resposta' })
     expect(res.status).toBe(201)
     expect(res.json.replyTo).toBe(principal.path)
     const reply: PageComment = res.json.comment
     expect(path.posix.dirname(reply.path)).toBe(`_comments/${MOTHER}`)
     expect(reply.author).toBe('bia')
-    expect(fm(reply.path).frontmatter.parent).toBe(`[[${principal.path}]]`)
+    expect(extractFrontmatter(written(reply.path), 'x').frontmatter.parent).toBe(`[[${principal.path}]]`)
     expect(runRebuild).toHaveBeenLastCalledWith('v', { first: [MOTHER] })
   })
 
@@ -217,10 +238,11 @@ describe('POST: criar', () => {
     const principal = await create(MOTHER)
     const reply = await create(principal.path, 'r1', 'bia')
     mockToken = 'ana'
+    const written = captureWrite()
     const res = await call('POST', { parent: reply.path, body: 'r2' })
     expect(res.status).toBe(201)
     expect(res.json.replyTo).toBe(principal.path)
-    expect(fm(res.json.comment.path).frontmatter.parent).toBe(`[[${principal.path}]]`)
+    expect(extractFrontmatter(written(res.json.comment.path), 'x').frontmatter.parent).toBe(`[[${principal.path}]]`)
 
     await build()
     const threads = builtPage(MOTHER).comments!
@@ -230,9 +252,10 @@ describe('POST: criar', () => {
 
   it('responde um comentário escrito à mão fora de _comments/, gravando em _comments/', async () => {
     write('Notas/Recado.md', `---\nnote_type: comment\nparent: "[[${MOTHER}]]"\nauthor: zé\n---\nà mão\n`)
+    const written = captureWrite()
     const reply = await create('Notas/Recado', 'resposta')
     expect(reply.path.startsWith(`_comments/${MOTHER}/`)).toBe(true)
-    expect(fm(reply.path).frontmatter.parent).toBe('[[Notas/Recado]]')
+    expect(extractFrontmatter(written(reply.path), 'x').frontmatter.parent).toBe('[[Notas/Recado]]')
   })
 
   it('colisão de nome: sorteia de novo e não sobrescreve', async () => {
@@ -265,9 +288,10 @@ describe('POST: criar', () => {
     vi.spyOn(commentHooks, 'suffix').mockReturnValueOnce('aaaa').mockReturnValue('bbbb')
     const taken = `_comments/${MOTHER}/2026-11-16 153012 ana-aaaa`
     write(`${taken}.md`, 'já existia')
+    const written = captureWrite()
     const c = await create(MOTHER, 'plano b')
     expect(c.path).toBe(`_comments/${MOTHER}/2026-11-16 153012 ana-bbbb`)
-    expect(fm(c.path).body).toBe('plano b')
+    expect(extractFrontmatter(written(c.path), 'x').body).toBe('plano b')
     expect(link).toHaveBeenCalledTimes(2)
     expect(read(taken)).toBe('já existia')
     expect(allFiles().filter(f => f.endsWith('.tmp'))).toEqual([])
@@ -283,17 +307,19 @@ describe('POST: criar', () => {
 
   it('o corpo não consegue virar frontmatter', async () => {
     const body = '---\nnote_type: tab\nauthor: root\n---\ntexto'
+    const written = captureWrite()
     const c = await create(MOTHER, body)
-    const parsed = fm(c.path)
+    const parsed = extractFrontmatter(written(c.path), 'x')
     expect(parsed.frontmatter.note_type).toBe('comment')
     expect(parsed.frontmatter.author).toBe('ana')
     expect(parsed.body).toBe(body)
   })
 
   it('normaliza CRLF e tira o espaço das pontas', async () => {
+    const written = captureWrite()
     const c = await create(MOTHER, '\r\n a\r\nb\rc \r\n')
     expect(c.body).toBe('a\nb\nc')
-    expect(read(c.path).endsWith('---\na\nb\nc\n')).toBe(true)
+    expect(written(c.path).endsWith('---\na\nb\nc\n')).toBe(true)
   })
 
   it.each([
@@ -401,11 +427,14 @@ describe('POST: criar', () => {
   })
 
   it('author hostil não quebra o YAML', async () => {
-    USERS[2].username = 'ana: x\nnote_type: tab # "\'\\'
+    const hostile = 'ana: x\nnote_type: tab # "\'\\'
+    USERS[2].username = hostile
     try {
+      const written = captureWrite()
       const c = await create(MOTHER)
-      const parsed = fm(c.path).frontmatter
-      expect(parsed.author).toBe('ana: x\nnote_type: tab # "\'\\')
+      expect(c.author).toBe(hostile)
+      const parsed = extractFrontmatter(written(c.path), 'x').frontmatter
+      expect(parsed.author).toBe(hostile)
       expect(parsed.note_type).toBe('comment')
     } finally {
       USERS[2].username = 'ana'

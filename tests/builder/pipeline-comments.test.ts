@@ -162,8 +162,13 @@ describe('buildVault — comentários', () => {
     const ref = path.join(TMP, 'ref')
     await buildVault(vault, { dataRoot: ref })
 
+    // O build anterior ao do `--first` é uma cópia da referência, não um segundo build igual. Da
+    // saída anterior o build só lê conteúdo: o `startedAt` de `index.json`, o `assets.json` e a
+    // lista de páginas para a poda. A cópia tem o mesmo conteúdo, com o `startedAt` da referência,
+    // que também é posterior a toda nota escrita no `beforeEach`. Um build a menos: com a máquina
+    // carregada os três builds chegaram a passar dos 5 s do teste (até 6,6 s).
     const out = path.join(TMP, 'out')
-    await buildVault(vault, { dataRoot: out })
+    fs.cpSync(ref, out, { recursive: true })
     const futuro = new Date(Date.now() + 60_000)
     fs.utimesSync(path.join(TMP, 'vault', `${RESPOSTA_DE_RESPOSTA}.md`), futuro, futuro)
 
