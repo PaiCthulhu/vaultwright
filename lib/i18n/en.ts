@@ -4,6 +4,7 @@ export const en: Record<string, string> = {
   // ── Common ──
   'common.save': 'Save',
   'common.saving': 'Saving…',
+  'common.deleting': 'Deleting…',
   'common.cancel': 'Cancel',
   'common.clear': 'Clear',
   'common.never': 'Never',
@@ -394,6 +395,8 @@ export const en: Record<string, string> = {
   'admin.userDetail.required': 'Username and password are required',
   'admin.userDetail.deleteConfirm': 'Delete user "{name}"?',
   'admin.userDetail.delete': '🗑 Delete user',
+  'admin.userDetail.deleteFailed': 'Delete failed',
+  'admin.userDetail.deleteNetworkError': 'Network error while deleting',
   'admin.userDetail.levelNone': 'No access',
   'admin.userDetail.levelReader': 'Reader',
   'admin.userDetail.levelEditor': 'Editor',

@@ -636,8 +636,13 @@
 .vault-article blockquote mark, .vault-blockquote mark { color: var(--text); }
 
 /* ── Callouts ───────────────────────────────────────────────────────────── */
+/* Duas cores por tipo: --callout-accent pinta a borda, igual nos dois temas; --callout-title pinta o
+   título (e o ícone de dobrar), num tom do mesmo tipo que passa em 4,5:1 sobre o --bg-secondary do
+   tema. A cor da borda como texto dava de 1,5 a 4,2:1 no claro e 4,1:1 no índigo do escuro. Sem
+   tom próprio, o tipo usa o índigo do padrão (o tipo desconhecido também). */
 .vault-callout {
   --callout-accent: #6366f1;
+  --callout-title: #4f46e5;
   margin: 1rem 0;
   padding: 0.75rem 1rem;
   border: 1px solid var(--border);
@@ -650,7 +655,7 @@
   font-weight: 700;
   font-size: 0.9rem;
   margin-bottom: 0.4rem;
-  color: var(--callout-accent);
+  color: var(--callout-title);
   display: flex;
   align-items: center;
   gap: 0.4rem;
@@ -693,7 +698,8 @@ details.vault-callout:not([open]) .vault-callout-fold {
   margin-bottom: 0;
 }
 
-/* Per-type accent colors */
+/* Cores por tipo: a borda e, no tema claro, o título (a medida é sobre o #f8f8f8). Os tipos índigo
+   ficam com o título do padrão. */
 .vault-callout[data-callout="note"],
 .vault-callout[data-callout="info"],
 .vault-callout[data-callout="tip"],
@@ -704,22 +710,26 @@ details.vault-callout:not([open]) .vault-callout-fold {
 .vault-callout[data-callout="warning"],
 .vault-callout[data-callout="caution"] {
   --callout-accent: #e9973f;
+  --callout-title: #b45309; /* 4,7:1 */
 }
 
 .vault-callout[data-callout="danger"],
 .vault-callout[data-callout="error"] {
   --callout-accent: #fb464c;
+  --callout-title: #c81e1e; /* 5,4:1 */
 }
 
 .vault-callout[data-callout="success"],
 .vault-callout[data-callout="check"],
 .vault-callout[data-callout="done"] {
   --callout-accent: #44cf6e;
+  --callout-title: #15803d; /* 4,7:1 */
 }
 
 .vault-callout[data-callout="quote"],
 .vault-callout[data-callout="cite"] {
   --callout-accent: #8b8b8b;
+  --callout-title: #696969; /* 5,2:1 */
 }
 
 .vault-callout[data-callout="question"],
@@ -727,6 +737,31 @@ details.vault-callout:not([open]) .vault-callout-fold {
 .vault-callout[data-callout="faq"],
 .vault-callout[data-callout="example"] {
   --callout-accent: #53dfdd;
+  --callout-title: #0e7490; /* 5,0:1 */
+}
+
+/* No escuro (sobre o #13132a), o índigo da borda dava 4,1:1: o padrão, e com ele os tipos índigo,
+   clareia o título (6,1:1). Os outros tipos passam com a cor da borda (de 5,3 a 11,2:1) e voltam a
+   ela. Os seletores `.dark` com o tipo pesam mais que os do claro acima; o `.dark .vault-callout`
+   empata com eles e vence só por vir depois, então fica aqui embaixo. */
+.dark .vault-callout {
+  --callout-title: #818cf8;
+}
+
+.dark .vault-callout[data-callout="warning"],
+.dark .vault-callout[data-callout="caution"],
+.dark .vault-callout[data-callout="danger"],
+.dark .vault-callout[data-callout="error"],
+.dark .vault-callout[data-callout="success"],
+.dark .vault-callout[data-callout="check"],
+.dark .vault-callout[data-callout="done"],
+.dark .vault-callout[data-callout="quote"],
+.dark .vault-callout[data-callout="cite"],
+.dark .vault-callout[data-callout="question"],
+.dark .vault-callout[data-callout="help"],
+.dark .vault-callout[data-callout="faq"],
+.dark .vault-callout[data-callout="example"] {
+  --callout-title: var(--callout-accent);
 }
 
 /* userinput: caixa azulada, título só com ícone (texto oculto) */

@@ -179,7 +179,8 @@ describe('fechar o painel devolve o foco à linha que o abriu', () => {
   })
 
   it('a linha sumiu (o item foi excluído): o foco vai ao primeiro botão do main', async () => {
-    vi.stubGlobal('confirm', vi.fn(() => true))
+    const confirmSpy = vi.fn(() => true)
+    vi.stubGlobal('confirm', confirmSpy)
     vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
       ok: true, status: 200, json: async () => (url === '/api/admin/users' ? { users: [users[0]] } : {}),
     })))
@@ -187,7 +188,10 @@ describe('fechar o painel devolve o foco à linha que o abriu', () => {
     const row = bodyRows(container)[1]
     row.focus()
     await key(row, 'Enter')
+    // A confirmação é a do painel (tests/components/admin-delete-confirm.test.tsx), não o confirm().
     await press(screen.getByRole('button', { name: /Excluir usuário/ }))
+    await press(within(screen.getByRole('alertdialog')).getByRole('button', { name: /Excluir usuário/ }))
+    expect(confirmSpy).not.toHaveBeenCalled()
     expect(screen.queryByRole('heading', { level: 3 })).toBeNull()
     expect(bodyRows(container)).toHaveLength(1)
     expect(document.activeElement).toBe(within(container.querySelector('main')!).getAllByRole('button')[0])

@@ -188,4 +188,16 @@ describe('mensagens longas abaixo do md', () => {
     fireEvent.click(within(document.body).getByRole('button', { name: 'Confirmar' }))
     hasAll(await screen.findByText(`my-vault: ${LONG}`), WRAP)
   })
+
+  it('a confirmação do Excluir quebra linha, e a pergunta e o erro dela quebram', async () => {
+    failWith({ error: LONG })
+    const vault = { slug: LONG, name: 'my-vault', path: 'vault' } as VaultRow
+    render(<VaultDetailPanel vault={vault} onClose={() => {}} onSaved={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /Excluir vault/ }))
+    const dialog = screen.getByRole('alertdialog')
+    hasAll(dialog, ['flex-wrap', 'md:flex-nowrap', 'min-w-0'])
+    hasAll(within(dialog).getByText(new RegExp(`data/${LONG}`)), WRAP)
+    fireEvent.click(within(dialog).getByRole('button', { name: /Excluir vault/ }))
+    hasAll(await within(dialog).findByText(LONG), WRAP)
+  })
 })

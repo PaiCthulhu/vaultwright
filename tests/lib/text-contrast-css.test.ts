@@ -117,6 +117,97 @@ describe('marca-texto numa citação', () => {
   }
 })
 
+// O título do callout é texto na cor do tipo, sobre o fundo do próprio callout. A cor da borda não
+// serve ao texto (no claro, de 1,5 a 4,2:1; no escuro, o índigo dava 4,1:1): o título lê
+// --callout-title, com um tom por tipo e por tema, e a borda segue em --callout-accent. A conta
+// resolve a cascata das variáveis como o navegador, a partir do próprio CSS, então um tom fraco
+// escrito em hex falha aqui. O `userinput` esconde o texto do título (só o ícone fica) e não entra.
+describe('título dos callouts', () => {
+  type Rule = { selectors: string[]; body: string; order: number }
+  // As regras do CSS do conteúdo, na ordem do arquivo (a de dentro de um @media sai sem o @media,
+  // e nenhuma regra de callout mora num).
+  const RULES: Rule[] = [...content.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m, order) => ({
+    selectors: m[1].split(',').map((s) => s.trim()),
+    body: m[2],
+    order,
+  }))
+
+  // Os seletores que alcançam um callout do tipo, com a especificidade de cada um (classes e
+  // atributos): o do tipo empata com o `.dark` do padrão, e o empate vai para o que vem depois.
+  function matching(type: string, dark: boolean): [string, number][] {
+    const own = `.vault-callout[data-callout="${type}"]`
+    const sel: [string, number][] = [['.vault-callout', 1], [own, 2]]
+    if (dark) sel.push(['.dark .vault-callout', 2], [`.dark ${own}`, 3])
+    return sel
+  }
+
+  // O valor de uma variável num callout do tipo: a declaração do seletor mais específico, a última
+  // no empate; um `var()` é resolvido no mesmo callout.
+  function custom(name: string, type: string, dark: boolean): string {
+    let best: { spec: number; order: number; value: string } | null = null
+    for (const r of RULES) {
+      const value = prop(r.body, name)
+      if (!value) continue
+      for (const [s, spec] of matching(type, dark)) {
+        if (!r.selectors.includes(s)) continue
+        if (!best || spec > best.spec || (spec === best.spec && r.order > best.order)) best = { spec, order: r.order, value }
+      }
+    }
+    if (!best) throw new Error(`${name} sem valor no callout "${type}"`)
+    const ref = /^var\((--[\w-]+)\)$/.exec(best.value)
+    return ref ? custom(ref[1], type, dark) : best.value
+  }
+
+  // A cor do título: a da regra do título, com a variável resolvida no callout.
+  function titleColor(type: string, dark: boolean): RGB {
+    const raw = prop(block(content, '.vault-callout-title'), 'color')
+    const ref = /^var\((--[\w-]+)\)$/.exec(raw)
+    return paint(ref ? custom(ref[1], type, dark) : raw).rgb
+  }
+
+  // Os tipos com regra no CSS, mais um sem regra (o padrão, que vale para um tipo desconhecido).
+  const TYPES = [
+    ...new Set([...content.matchAll(/data-callout="([\w-]+)"/g)].map((m) => m[1])),
+  ].filter((t) => t !== 'userinput')
+  const UNKNOWN = 'tipo-sem-regra'
+
+  it('o título lê --callout-title; a borda segue em --callout-accent; nenhuma outra regra pinta o título', () => {
+    expect(TYPES.length).toBeGreaterThan(0)
+    expect(TYPES).not.toContain(UNKNOWN)
+    expect(prop(block(content, '.vault-callout-title'), 'color')).toBe('var(--callout-title)')
+    expect(prop(block(content, '.vault-callout'), 'border-left')).toBe('4px solid var(--callout-accent)')
+    const painters = RULES.filter((r) => prop(r.body, 'color') && r.selectors.some((s) => /\.vault-callout-title(?![-\w])/.test(s)))
+    expect(painters.map((r) => r.selectors.join(', '))).toEqual(['.vault-callout-title'])
+  })
+
+  // O callout pinta o próprio fundo, opaco: dentro de uma citação, de uma coluna ou de uma aba o
+  // fundo dele é o mesmo. Só o `userinput` troca o fundo, e ele não tem texto no título.
+  it('o fundo do callout é o --bg-secondary do tema, em qualquer contexto', () => {
+    expect(prop(block(content, '.vault-callout'), 'background')).toBe('var(--bg-secondary)')
+    const paintsCallout = (s: string) => /\.vault-callout(?:\[[^\]]*\])*$/.test(s)
+    const grounds = [...RULES, ...[...globals.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+      selectors: m[1].split(',').map((s) => s.trim()), body: m[2], order: -1,
+    }))]
+      .filter((r) => /(?:^|[;\s])background(?:-color)?:/.test(r.body) && r.selectors.some(paintsCallout))
+      .map((r) => r.selectors.filter(paintsCallout).join(', '))
+    expect(grounds).toEqual(['.vault-callout', '.vault-callout[data-callout="userinput"]'])
+    expect([...(globals + content).matchAll(/--bg-secondary\s*:/g)]).toHaveLength(2)
+  })
+
+  for (const [name, body] of Object.entries(themes)) {
+    it(`no tema ${name}, o título de cada tipo passa em 4,5:1 sobre o callout`, () => {
+      const dark = name === 'escuro'
+      const bg = token(body, 'bg-secondary').rgb
+      // Todos de uma vez, para a falha listar cada tipo fraco com a medida.
+      const weak = [...TYPES, UNKNOWN]
+        .map((type) => [type, contrast(titleColor(type, dark), bg)] as const)
+        .filter(([, ratio]) => ratio < 4.5)
+        .map(([type, ratio]) => `${type}: ${ratio.toFixed(2)}:1`)
+      expect(weak).toEqual([])
+    })
+  }
+})
+
 // O texto colorido do admin e do login: uma classe por cor, com um tom por tema (o `dark:` do
 // Tailwind segue a mídia, não a classe `.dark`). No claro, os tons 300 e 400 davam de 1,3 a 2,9:1;
 // no escuro, cada classe repete o tom do Tailwind que estava lá.

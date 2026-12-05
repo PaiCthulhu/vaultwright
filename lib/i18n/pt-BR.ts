@@ -3,6 +3,7 @@ export const ptBR: Record<string, string> = {
   // ── Common ──
   'common.save': 'Salvar',
   'common.saving': 'Salvando…',
+  'common.deleting': 'Excluindo…',
   'common.cancel': 'Cancelar',
   'common.clear': 'Limpar',
   'common.never': 'Nunca',
@@ -393,6 +394,8 @@ export const ptBR: Record<string, string> = {
   'admin.userDetail.required': 'Username e senha são obrigatórios',
   'admin.userDetail.deleteConfirm': 'Deletar usuário "{name}"?',
   'admin.userDetail.delete': '🗑 Excluir usuário',
+  'admin.userDetail.deleteFailed': 'Falha ao excluir',
+  'admin.userDetail.deleteNetworkError': 'Erro de rede ao excluir',
   'admin.userDetail.levelNone': 'Sem acesso',
   'admin.userDetail.levelReader': 'Leitor',
   'admin.userDetail.levelEditor': 'Editor',
