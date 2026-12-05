@@ -571,3 +571,175 @@ describe('CommentStrip: apagar', () => {
     expect(order(container)).toEqual([['p']])
   })
 })
+
+// O controle que tinha o foco sai da tela (o campo, a confirmação): o foco vai para um vizinho que
+// faça sentido, nunca para o body. Volta a quem abriu; depois de apagar, ao Responder do principal
+// (era resposta) ou ao "Escrever comentário".
+describe('CommentStrip: o foco depois de fechar', () => {
+  const cancelBtn = (el: HTMLElement) =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === 'Cancelar')!
+  const confirmBtn = (el: HTMLElement) =>
+    el.querySelector<HTMLButtonElement>('.vault-comment-confirm .vault-comment-btn.is-danger')!
+  // Como no navegador: o clique foca o botão antes de agir.
+  const press = (b: HTMLElement) => {
+    b.focus()
+    fireEvent.click(b)
+  }
+  const pressAsync = async (b: HTMLElement) => {
+    b.focus()
+    await act(async () => { fireEvent.click(b) })
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('confirm', vi.fn(() => { throw new Error('confirm() do navegador não pode ser usado') }))
+  })
+
+  it('Cancelar o comentário novo: o foco volta ao "Escrever comentário"', () => {
+    const { container } = render(strip({ threads: convs(1) }))
+    press(writeBtn(container))
+    expect(document.activeElement).toBe(textarea(container))
+    press(cancelBtn(container))
+    expect(textarea(container)).toBeNull()
+    expect(document.activeElement).toBe(writeBtn(container))
+  })
+
+  it('enviar o comentário novo: o foco volta ao "Escrever comentário"', async () => {
+    mockApi(() => ({ status: 201, body: { comment: c('novo', D(20)), replyTo: null } }))
+    const { container } = render(strip({ threads: convs(1) }))
+    press(writeBtn(container))
+    await type(container, 'x')
+    await pressAsync(submitBtn(container))
+    expect(textarea(container)).toBeNull()
+    expect(document.activeElement).toBe(writeBtn(container))
+  })
+
+  it('Cancelar e enviar a resposta: o foco volta ao Responder do comentário', async () => {
+    const threads = [th(c('p', D(5)))]
+    mockApi(() => ({ status: 201, body: { comment: c('r', D(20)), replyTo: threads[0].comment.path } }))
+    const { container } = render(strip({ threads }))
+    press(action(container, 'p', 'reply'))
+    press(cancelBtn(container))
+    expect(document.activeElement).toBe(action(container, 'p', 'reply'))
+    press(action(container, 'p', 'reply'))
+    await type(container, 'x')
+    await pressAsync(submitBtn(container))
+    expect(textarea(container)).toBeNull()
+    expect(document.activeElement).toBe(action(container, 'p', 'reply'))
+  })
+
+  it('Cancelar e salvar a edição: o foco volta ao Editar do comentário', async () => {
+    const original = c('meu', D(2), { body: 'antes', html: '<p>antes</p>' })
+    mockApi(() => ({ status: 200, body: { comment: { ...original, body: 'depois', html: '<p>depois</p>', updatedAt: D(22) } } }))
+    const { container } = render(strip({ threads: [th(original)] }))
+    press(action(container, 'meu', 'edit'))
+    press(cancelBtn(container))
+    expect(document.activeElement).toBe(action(container, 'meu', 'edit'))
+    press(action(container, 'meu', 'edit'))
+    await type(container, 'depois')
+    await pressAsync(submitBtn(container))
+    expect(textarea(container)).toBeNull()
+    expect(document.activeElement).toBe(action(container, 'meu', 'edit'))
+  })
+
+  it('Cancelar e Esc na confirmação de apagar: o foco volta ao Apagar do comentário', () => {
+    const { container } = render(strip({ threads: [th(c('p', D(5)))] }))
+    press(action(container, 'p', 'delete'))
+    press(cancelBtn(container))
+    expect(document.activeElement).toBe(action(container, 'p', 'delete'))
+    press(action(container, 'p', 'delete'))
+    fireEvent.keyDown(container.querySelector('.vault-comment-confirm')!, { key: 'Escape' })
+    expect(container.querySelector('.vault-comment-confirm')).toBeNull()
+    expect(document.activeElement).toBe(action(container, 'p', 'delete'))
+  })
+
+  it('apagar uma resposta: o foco vai ao Responder do principal', async () => {
+    const threads = [th(c('p', D(5)), c('r1', D(6)))]
+    mockApi(() => ({ status: 200, body: { deleted: 1 } }))
+    const { container } = render(strip({ threads }))
+    press(action(container, 'r1', 'delete'))
+    await pressAsync(confirmBtn(container))
+    expect(order(container)).toEqual([['p']])
+    expect(document.activeElement).toBe(action(container, 'p', 'reply'))
+  })
+
+  it('apagar um principal (ou 404): o foco vai ao "Escrever comentário"', async () => {
+    let n = 0
+    mockApi(() => (n++ === 0 ? { status: 200, body: { deleted: 1 } } : { status: 404, body: { error: 'x' } }))
+    const { container } = render(strip({ threads: [th(c('p', D(5))), th(c('q', D(4)))] }))
+    press(action(container, 'p', 'delete'))
+    await pressAsync(confirmBtn(container))
+    expect(document.activeElement).toBe(writeBtn(container))
+    press(action(container, 'q', 'delete'))
+    await pressAsync(confirmBtn(container))
+    expect(order(container)).toEqual([])
+    expect(document.activeElement).toBe(writeBtn(container))
+  })
+
+  // O Enviar e o Excluir ficam desligados durante o pedido, e o Chrome tira o foco de um botão
+  // desligado. O jsdom não tira, nem com `blur()`: o teste passa o foco a um botão de fora e o remove,
+  // o que o deixa no body. Numa falha o campo e a confirmação ficam na tela, sem
+  // `close`: o foco volta ao campo, ou ao Excluir, e o Esc da confirmação segue funcionando.
+  const dropFocus = () => {
+    const tmp = document.createElement('button')
+    document.body.appendChild(tmp)
+    tmp.focus()
+    tmp.remove()
+    expect(document.activeElement).toBe(document.body)
+  }
+  it('uma falha com o foco no body: volta ao campo; na exclusão, ao Excluir, e o Esc segue fechando', async () => {
+    let answer!: (v: { status: number; body: unknown }) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(r => {
+      answer = ({ status, body }) => r({ status, type: 'basic', json: async () => body } as unknown as Response)
+    })))
+    const { container } = render(strip({ threads: [th(c('p', D(5)))] }))
+    press(writeBtn(container))
+    await type(container, 'x')
+    await pressAsync(submitBtn(container))
+    dropFocus()
+    await act(async () => { answer({ status: 500, body: { error: 'x' } }) })
+    expect(container.querySelector('.vault-comment-error')).not.toBeNull()
+    expect(document.activeElement).toBe(textarea(container))
+    press(cancelBtn(container))
+
+    press(action(container, 'p', 'delete'))
+    await pressAsync(confirmBtn(container))
+    dropFocus()
+    await act(async () => { answer({ status: 500, body: { error: 'x' } }) })
+    expect(container.querySelector('.vault-comment-confirm .vault-comment-error')).not.toBeNull()
+    expect(document.activeElement).toBe(confirmBtn(container))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(container.querySelector('.vault-comment-confirm')).toBeNull()
+    expect(document.activeElement).toBe(action(container, 'p', 'delete'))
+  })
+
+  it('"Ver todos" sai da tela: o foco vai para a primeira conversa que apareceu', () => {
+    const { container } = render(strip({ threads: convs(5) }))
+    press(more(container)!)
+    expect(more(container)).toBeNull()
+    const shown = container.querySelectorAll<HTMLElement>('.vault-comment-thread')
+    expect(shown).toHaveLength(5)
+    expect(document.activeElement).toBe(shown[3])
+    expect(shown[3].tabIndex).toBe(-1)
+  })
+
+  it('o foco que saiu da faixa enquanto a resposta não chegava fica onde está', async () => {
+    let answer!: (v: { status: number; body: unknown }) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(r => {
+      answer = ({ status, body }) => r({ status, type: 'basic', json: async () => body } as unknown as Response)
+    })))
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    try {
+      const { container } = render(strip({ threads: convs(1) }))
+      press(writeBtn(container))
+      await type(container, 'x')
+      await pressAsync(submitBtn(container))
+      outside.focus()
+      await act(async () => { answer({ status: 201, body: { comment: c('novo', D(20)), replyTo: null } }) })
+      expect(textarea(container)).toBeNull()
+      expect(document.activeElement).toBe(outside)
+    } finally {
+      outside.remove()
+    }
+  })
+})

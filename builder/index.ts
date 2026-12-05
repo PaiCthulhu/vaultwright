@@ -1,6 +1,6 @@
 import { getVaultsConfig, getVaultBySlug } from '@/lib/vault-config'
 import { buildVault } from './pipeline'
-import { parseArgs, buildAll } from './cli'
+import { parseArgs, buildAll, reportFailure } from './cli'
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
@@ -35,6 +35,6 @@ async function main(): Promise<void> {
 }
 
 main().catch(err => {
-  console.error('Build falhou:', err)
+  reportFailure(err)
   process.exit(1)
 })

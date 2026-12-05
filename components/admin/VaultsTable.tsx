@@ -1,6 +1,7 @@
 'use client'
 
 import { useI18n } from '@/components/i18n/I18nProvider'
+import { openOnKey } from './row-keys'
 import type { VaultRow } from '@/lib/vault-admin'
 
 interface Props {
@@ -27,8 +28,10 @@ export function VaultsTable({ vaults, selectedSlug, onSelect }: Props) {
           {vaults.map((v) => (
             <tr
               key={v.slug}
+              tabIndex={0}
               onClick={() => onSelect(v)}
-              className="cursor-pointer border-b transition"
+              onKeyDown={openOnKey(() => onSelect(v))}
+              className="admin-row cursor-pointer border-b transition"
               style={{
                 borderColor: 'var(--border)',
                 background: selectedSlug === v.slug ? 'rgba(99,102,241,0.1)' : undefined,

@@ -166,4 +166,83 @@ describe('identidade da operação pendente', () => {
     expect(JSON.stringify(s1)).not.toBe(JSON.stringify(s2))
     expect(s1.id).not.toBe(s2.id)
   })
+
+  // Outra operação rodando neste mesmo servidor: a reserva do vault recusa antes de ler a pendência.
+  // Com a identidade dela conhecida e diferente da que a pessoa viu, a recusa é `other-operation`;
+  // com a mesma, ou ainda desconhecida (antes da pendência existir), segue `running`.
+  function hold(hook: 'beforeNote' | 'beforePending') {
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    opHooks[hook] = () => gate
+    return () => {
+      opHooks[hook] = () => {}
+      release()
+    }
+  }
+
+  it('outra operação rodando neste processo: Continuar e Abandonar com outro id dão other-operation; com o id dela, running', async () => {
+    const release = hold('beforeNote')
+    try {
+      const s = await startOperation(v.vault, BASE, CREATE, { confirmedLost: 0, username: 'ana' })
+      expect(s.id).toEqual(expect.any(String))
+      await expect(continueOperation(v.vault, { ...ALL_LOST, id: 'outro' })).rejects.toMatchObject({ code: 'other-operation' })
+      await expect(abandonOperation(v.vault, { id: 'outro' })).rejects.toMatchObject({ code: 'other-operation' })
+      await expect(abandonOperation(v.vault, { id: null })).rejects.toMatchObject({ code: 'other-operation' })
+      await expect(continueOperation(v.vault, { ...ALL_LOST, id: s.id })).rejects.toMatchObject({ code: 'running' })
+      await expect(abandonOperation(v.vault, {})).rejects.toMatchObject({ code: 'running' })
+    } finally {
+      release()
+    }
+    expect((await operationDone('v')).state).toBe('done')
+  })
+
+  it('um Continuar rodando: Abandonar com o id dele dá running; com outro, other-operation', async () => {
+    const id = await interrupted()
+    const release = hold('beforeNote')
+    try {
+      await continueOperation(v.vault, { ...ALL_LOST, id })
+      await expect(abandonOperation(v.vault, { id })).rejects.toMatchObject({ code: 'running' })
+      await expect(abandonOperation(v.vault, { id: 'outro' })).rejects.toMatchObject({ code: 'other-operation' })
+    } finally {
+      release()
+    }
+    expect((await operationDone('v')).state).toBe('done')
+  })
+
+  it('um Abandonar rodando (o estado dele não tem id): Continuar com o id da pendência dá running', async () => {
+    const id = await interrupted()
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    // O Abandonar relê as notas que faltam: preso na leitura da configuração, ele segue reservado.
+    const types = path.join(v.dir, '.obsidian', 'types.json')
+    const original = fs.promises.readFile
+    const spy = vi.spyOn(fs.promises, 'readFile').mockImplementation(async (...a: Parameters<typeof original>) => {
+      if (String(a[0]) === types) await gate
+      return original(...a)
+    })
+    const abandoning = abandonOperation(v.vault, { id })
+    try {
+      await new Promise(r => setTimeout(r, 50))
+      await expect(continueOperation(v.vault, { ...ALL_LOST, id })).rejects.toMatchObject({ code: 'running' })
+      await expect(continueOperation(v.vault, { ...ALL_LOST, id: 'outro' })).rejects.toMatchObject({ code: 'other-operation' })
+    } finally {
+      release()
+      await abandoning
+      spy.mockRestore()
+    }
+    expect(fs.existsSync(pendingPath())).toBe(false)
+  })
+
+  it('antes da pendência existir, a identidade é desconhecida: running', async () => {
+    const release = hold('beforePending')
+    const starting = startOperation(v.vault, BASE, CREATE, { confirmedLost: 0, username: 'ana' })
+    try {
+      await new Promise(r => setTimeout(r, 20))
+      await expect(continueOperation(v.vault, { ...ALL_LOST, id: 'outro' })).rejects.toMatchObject({ code: 'running' })
+    } finally {
+      release()
+      await starting
+    }
+    expect((await operationDone('v')).state).toBe('done')
+  })
 })

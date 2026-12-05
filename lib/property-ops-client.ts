@@ -20,15 +20,15 @@ const KEY_PREFIX = 'propertyOps.error.'
 
 /** Toda chave de erro que as chamadas podem devolver. */
 export const OPS_ERROR_KEYS: readonly string[] = [
-  'network', 'session', 'forbidden', 'gone', 'conflict', 'options', 'lost', 'operation', 'running', 'pending',
-  'other-operation', 'refused', 'invalid', 'unavailable', 'generic',
+  'network', 'session', 'forbidden', 'gone', 'no-pending', 'conflict', 'options', 'lost', 'operation', 'running',
+  'pending', 'other-operation', 'refused', 'invalid', 'unavailable', 'generic',
 ].map(k => KEY_PREFIX + k)
 
 export interface OpsFailure {
   ok: false
   status: number // 0 = rede ou tempo esgotado; 401 também cobre o redirecionamento para o login
   errorKey: string
-  /** O código da recusa (`exists`, `filter`…, `lost`, `operation`, `running`, `pending`, `other-operation`). */
+  /** O código da recusa (`exists`, `filter`…, `lost`, `operation`, `running`, `pending`, `other-operation`, `no-pending`). */
   code?: string
   /** O detalhe da recusa, como o servidor o escreveu (texto, nunca HTML). */
   detail?: string
@@ -97,7 +97,8 @@ function errorKey(status: number, code: string | undefined): string {
     case 0: return KEY_PREFIX + 'network'
     case 401: return KEY_PREFIX + 'session'
     case 403: return KEY_PREFIX + 'forbidden'
-    case 404: return KEY_PREFIX + 'gone'
+    // `no-pending`: a operação parada sumiu (outra aba ou o script a encerrou); outro 404 é o vault.
+    case 404: return KEY_PREFIX + (code === 'no-pending' ? 'no-pending' : 'gone')
     case 409:
       if (code === 'lost' || code === 'operation' || code === 'running' || code === 'pending' || code === 'options' ||
           code === 'other-operation') {

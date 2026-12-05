@@ -53,7 +53,7 @@ export function VaultCard({ slug, name, description, coverImage, pageCount, fold
           style={{ zIndex: 1, background: 'linear-gradient(to top, rgba(19,19,42,.9) 0%, rgba(19,19,42,.3) 20%, transparent 40%)' }}
         />
         <span
-          className="absolute bottom-3 right-4 text-xs text-white/35"
+          className="vault-card-built absolute bottom-3 right-4 rounded px-1.5 py-0.5 text-xs"
           style={{ zIndex: 2 }}
           suppressHydrationWarning
         >
@@ -73,8 +73,8 @@ export function VaultCard({ slug, name, description, coverImage, pageCount, fold
         </div>
         <div className="mt-auto pt-4">
           <span
-            className="inline-block rounded-md border px-4 py-1.5 text-[0.85rem] font-semibold transition group-hover:bg-indigo-500/25"
-            style={{ background: 'var(--accent-bg)', borderColor: 'rgba(99,102,241,0.3)', color: 'rgb(165,168,255)' }}
+            className="vault-card-open inline-block rounded-md border px-4 py-1.5 text-[0.85rem] font-semibold"
+            style={{ background: 'var(--accent-bg)', borderColor: 'rgba(99,102,241,0.3)' }}
           >
             {t('vaultCard.open')}
           </span>

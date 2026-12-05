@@ -121,6 +121,7 @@ export const en: Record<string, string> = {
   'propertyOps.error.session': 'Your session expired; sign in again',
   'propertyOps.error.forbidden': "You can't change this vault's properties",
   'propertyOps.error.gone': 'Not found; reload the page',
+  'propertyOps.error.no-pending': 'The stopped operation no longer exists: another tab or the script ended it; nothing was done',
   'propertyOps.error.conflict': 'The settings changed in the meantime; review and try again',
   'propertyOps.error.options': 'The list of options changed in the meantime; review and try again',
   'propertyOps.error.lost': 'More values would be lost than you confirmed; review the new counts',

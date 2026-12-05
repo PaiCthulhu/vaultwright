@@ -383,20 +383,22 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
   const phase = flow?.phase ?? null
   useEffect(() => {
     if (!phase) return
-    titleRef.current = stripRef.current?.closest('details.vault-properties')?.querySelector<HTMLElement>('summary.vault-properties-summary') ?? null
+    // Só troca quando acha: a faixa pode ter sumido no mesmo render (a releitura e a volta da
+    // confirmação juntas), e o título guardado antes é o destino do foco.
+    titleRef.current = stripRef.current?.closest('details.vault-properties')?.querySelector<HTMLElement>('summary.vault-properties-summary') ?? titleRef.current
     stripRef.current?.querySelector<HTMLElement>('.vault-prop-op-actions .vault-prop-btn:not(.is-primary)')?.focus()
   }, [phase])
-  // O aviso de que a operação parada mudou (409 `other-operation`): fica até abrir outra confirmação
-  // ou Fechar. Sem a faixa, ele aparece sozinho, com o Fechar.
-  const [notice, setNotice] = useState(false)
-  // A identidade da operação que a faixa mostrava quando a confirmação fechou depois do 409
+  // O aviso de que a operação parada mudou (409 `other-operation`) ou sumiu (404 `no-pending`): a chave
+  // do texto, ou null. Fica até abrir outra confirmação ou Fechar. Sem a faixa, aparece sozinho, com o Fechar.
+  const [notice, setNotice] = useState<string | null>(null)
+  // A identidade da operação que a faixa mostrava quando a confirmação fechou depois do aviso
   // (`undefined`: ainda não fechou; `null`: nenhuma operação à mostra). O aviso é dessa operação: com
   // outra à mostra, ele sai. Ajuste durante o render, como em `useBaseOps`.
   const [noticeFor, setNoticeFor] = useState<string | null | undefined>(undefined)
   const shownId = ops.shown ? JSON.stringify([ops.shown.id ?? null, ops.shown.base ?? null, ops.shown.op ?? null]) : null
   if (notice && !flow && noticeFor === undefined) setNoticeFor(shownId)
   if (notice && noticeFor !== undefined && noticeFor !== shownId) {
-    setNotice(false)
+    setNotice(null)
     setNoticeFor(undefined)
   }
   // A confirmação de Continuar ou Abandonar vale para a operação parada que a faixa mostrava ao
@@ -418,14 +420,14 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
   const s = ops.shown
   const closeNotice = () => {
     closeTarget(stripRef.current, undefined)?.focus()
-    setNotice(false)
+    setNotice(null)
     setNoticeFor(undefined)
   }
   if (!s) {
     if (!notice || flow) return null
     return (
       <div ref={stripRef} tabIndex={-1} className="vault-prop-op">
-        <p className="vault-prop-error" role="alert">{t('propertyOps.error.other-operation')}</p>
+        <p className="vault-prop-error" role="alert">{t(notice)}</p>
         <div className="vault-prop-op-actions">
           <button type="button" className="vault-prop-btn" onClick={closeNotice}>{t('propertyOps.op.close')}</button>
         </div>
@@ -443,11 +445,13 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
       : s.state === 'incomplete' ? t('propertyOps.op.incomplete', vars)
         : t('propertyOps.op.done', vars)
 
-  // O 409 `other-operation` deixa o aviso; o `useOpFlow` já relê o estado (409 sem prévia).
-  const withNotice = async (p: Promise<OpsResult<OpStatus>>) => {
+  // O 409 `other-operation` e o 404 `no-pending` deixam o aviso; o `useOpFlow` já relê o estado (404,
+  // e 409 sem prévia). Vale para o pedido e para a prévia do que falta, lida ao abrir a confirmação: a
+  // operação que sumiu antes do clique já responde 404 `no-pending` ali.
+  const withNotice = async <T,>(p: Promise<OpsResult<T>>) => {
     const r = await p
-    if (!r.ok && r.status === 409 && r.code === 'other-operation') {
-      setNotice(true)
+    if (!r.ok && ((r.status === 409 && r.code === 'other-operation') || (r.status === 404 && r.code === 'no-pending'))) {
+      setNotice(r.errorKey)
       setNoticeFor(undefined)
     }
     return r
@@ -456,7 +460,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     title: t('propertyOps.confirm.continue'),
     // A recusa de um renomear opção (o nome novo virou opção enquanto parada) fala da opção.
     option: s.op !== undefined && isOptionOp(s.op),
-    preview: () => previewResume(ops.slug),
+    preview: () => withNotice(previewResume(ops.slug)),
     start: lost => withNotice(resumeOp(ops.slug, 'continue', lost, s.id ?? null)),
   })
   // Quantas notas ficam sem a operação vem da prévia do que falta (`left`: as que não estão no
@@ -464,7 +468,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
   const abandon = () => void ask({
     title: t('propertyOps.confirm.abandon'),
     loadNote: async () => {
-      const r = await previewResume(ops.slug)
+      const r = await withNotice(previewResume(ops.slug))
       if (!r.ok && (r.status === 404 || r.status === 409)) ops.refresh()
       return r.ok && typeof r.data.left === 'number'
         ? t('propertyOps.confirm.left', { n: r.data.left })
@@ -475,7 +479,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
   const { op } = s
   const close = () => {
     closeTarget(stripRef.current, op)?.focus()
-    setNotice(false)
+    setNotice(null)
     setNoticeFor(undefined)
     ops.dismiss()
   }
@@ -492,7 +496,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
           {s.failures.map((f, i) => <li key={i}>{`${f.path}: ${reasonText(t, f)}`}</li>)}
         </ul>
       ) : null}
-      {notice && !flow ? <p className="vault-prop-error" role="alert">{t('propertyOps.error.other-operation')}</p> : null}
+      {notice && !flow ? <p className="vault-prop-error" role="alert">{t(notice)}</p> : null}
       {flow ? (
         <OpConfirm flow={flow} onConfirm={() => void confirm()} onCancel={cancel} />
       ) : (
@@ -503,7 +507,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
                 ref={resumeRef} type="button" className="vault-prop-btn is-primary"
                 onClick={() => {
                   opener.current = 'resume'
-                  setNotice(false)
+                  setNotice(null)
                   setNoticeFor(undefined)
                   openedFor.current = shownKey
                   resume()
@@ -515,7 +519,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
                 ref={abandonRef} type="button" className="vault-prop-btn"
                 onClick={() => {
                   opener.current = 'abandon'
-                  setNotice(false)
+                  setNotice(null)
                   setNoticeFor(undefined)
                   openedFor.current = shownKey
                   abandon()

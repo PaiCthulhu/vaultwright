@@ -24,6 +24,34 @@ export function parseArgs(argv: string[]): CliArgs {
   return out
 }
 
+const MAX_FAILURE_LINE = 300
+
+// Uma linha que diga o erro, para o fim da saída de um build que falhou: quem lê só a última
+// linha (o "Build all" do admin) veria o fecho do objeto que o Node imprime. A primeira linha
+// não vazia da mensagem, com o nome antes quando não é `Error`; sem mensagem, o nome. Nunca lança.
+export function failureLine(err: unknown): string {
+  let text: string
+  try {
+    if (err instanceof Error) {
+      const first = err.message.split('\n').map(l => l.trim()).find(l => l !== '')
+      text = first === undefined ? err.name : err.name === 'Error' ? first : `${err.name}: ${first}`
+    } else {
+      text = String(err).split('\n').map(l => l.trim()).find(l => l !== '') ?? ''
+    }
+  } catch {
+    text = 'erro sem descrição'
+  }
+  const line = `Build falhou: ${text}`
+  return line.length > MAX_FAILURE_LINE ? line.slice(0, MAX_FAILURE_LINE - 1) + '…' : line
+}
+
+// O fim do caminho de erro do CLI: o erro inteiro (com a pilha, para o log) e, por último, a linha
+// de resumo.
+export function reportFailure(err: unknown, log: (...args: unknown[]) => void = console.error): void {
+  log('Build falhou:', err)
+  log(failureLine(err))
+}
+
 // Constrói todos os vaults; uma falha num vault é logada e não impede os seguintes.
 // Devolve os slugs que falharam.
 export async function buildAll(

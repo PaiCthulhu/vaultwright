@@ -538,7 +538,7 @@
   cursor: pointer;
 }
 .vault-comment-action:hover:not(:disabled),
-.vault-comments-more:hover { color: var(--accent); text-decoration: underline; }
+.vault-comments-more:hover { color: var(--accent-text); text-decoration: underline; }
 .vault-comment-action:disabled { opacity: 0.45; cursor: default; }
 
 .vault-comments-more {
@@ -547,7 +547,7 @@
   text-align: left;
   padding: 0.55rem 0.9rem;
   border-top: 1px solid var(--border);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* Também os botões da confirmação do bloco Propriedades (.vault-prop-btn). As cores são os tokens
@@ -631,6 +631,9 @@
   padding: 0 0.15em;
   border-radius: 3px;
 }
+/* A citação pinta o texto em --text-muted, e o marca-texto herdaria: no escuro, o cinza com alpha
+   sobre o amarelo dá 3:1. O texto marcado volta ao --text. */
+.vault-article blockquote mark, .vault-blockquote mark { color: var(--text); }
 
 /* ── Callouts ───────────────────────────────────────────────────────────── */
 .vault-callout {

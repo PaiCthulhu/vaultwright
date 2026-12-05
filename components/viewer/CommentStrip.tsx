@@ -36,6 +36,10 @@ type Action =
   | { kind: 'edit'; path: string }
   | { kind: 'delete'; path: string }
 
+// Para onde o foco vai quando o controle que o tinha sai da tela: o botão de ação de um
+// comentário, ou `null` para o "Escrever comentário".
+type FocusTarget = { path: string; action: 'reply' | 'edit' | 'delete' } | null
+
 const noSubscribe = () => () => {}
 
 // false no servidor e na hidratação, true depois: a data local do navegador não pode sair
@@ -70,6 +74,9 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [errorKey, setErrorKey] = useState<string | null>(null)
+  const sectionRef = useRef<HTMLElement>(null)
+  // O destino do foco do último `close`; `undefined` = nenhum pendente.
+  const focusAfter = useRef<FocusTarget | undefined>(undefined)
 
   // Chegou um `PageMeta` novo (refresh depois do build): esquece o local que ele já traz.
   const [seen, setSeen] = useState(server)
@@ -109,10 +116,63 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
     setErrorKey(null)
   }
 
-  function close() {
+  // Fechar tira da tela o controle que tinha o foco (o campo, a confirmação). `target` diz para
+  // onde ele vai, para não cair no body.
+  function close(target: FocusTarget = null) {
+    focusAfter.current = target
     setAction(null)
     setDraft('')
     setErrorKey(null)
+  }
+
+  // Volta a quem abriu, depois de o React tirar o campo da tela. Se o foco já saiu da faixa
+  // (a resposta da API demorou e o usuário foi para outro lugar), fica onde está. O botão que
+  // sumiu (o comentário apagado, a conversa atrás do "Ver todos") cede ao "Escrever comentário".
+  useEffect(() => {
+    if (action !== null || focusAfter.current === undefined) return
+    const target = focusAfter.current
+    focusAfter.current = undefined
+    const now = document.activeElement
+    if (now && now !== document.body) return
+    const root = sectionRef.current
+    if (!root) return
+    const owner = target
+      ? Array.from(root.querySelectorAll<HTMLElement>('[data-comment-path]')).find(el => el.dataset.commentPath === target.path)
+      : undefined
+    const button = owner?.querySelector<HTMLButtonElement>(`:scope > .vault-comment-actions [data-action="${target?.action}"]`)
+    const next = button && !button.disabled ? button : root.querySelector<HTMLButtonElement>('.vault-comments-write')
+    next?.focus()
+  }, [action])
+
+  // Uma falha deixa o campo (ou a confirmação) na tela, sem `close`: o Enviar e o Excluir ficaram
+  // desligados durante o pedido e o navegador tirou o foco deles. Volta ao campo, ou ao Excluir da
+  // confirmação, onde o Esc ainda a fecha. Com o foco noutro lugar, fica onde está.
+  useEffect(() => {
+    if (busy || action === null) return
+    const now = document.activeElement
+    if (now && now !== document.body) return
+    const root = sectionRef.current
+    const next = action.kind === 'delete'
+      ? root?.querySelector<HTMLElement>('.vault-comment-confirm .vault-comment-btn.is-danger')
+      : root?.querySelector<HTMLElement>('.vault-comment-input')
+    next?.focus()
+  }, [busy, action])
+
+  // O "Ver todos" sai da tela com o clique: o foco vai para a primeira conversa que ele mostrou
+  // (focável só por script, `tabIndex={-1}`).
+  const [revealed, setRevealed] = useState<string | null>(null)
+  useEffect(() => {
+    if (!expanded || revealed === null) return
+    const now = document.activeElement
+    if (now && now !== document.body) return
+    Array.from(sectionRef.current?.querySelectorAll<HTMLElement>('.vault-comment-thread') ?? [])
+      .find(el => el.dataset.thread === revealed)
+      ?.focus()
+  }, [expanded, revealed])
+
+  // Para onde o foco volta ao fechar a ação aberta sem apagar nada.
+  function origin(a: Action): FocusTarget {
+    return a.kind === 'new' ? null : { path: a.path, action: a.kind }
   }
 
   async function submit() {
@@ -130,7 +190,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
         const now = serverRef.current
         if (res.ok) {
           setLocal(l => localEdit(l, res.comment, now))
-          close()
+          close(origin(action))
         } else {
           // 409: o arquivo mudou. Mostra o comentário como está no disco e mantém o texto
           // digitado; o próximo "Salvar" já vai com a versão nova.
@@ -147,7 +207,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
         // a cópia local o faria voltar caso alguém o apagasse depois.
         const known = findComment(serverRef.current, res.comment.path) !== null
         if (!known) setLocal(l => localAdd(l, res.comment, res.replyTo))
-        close()
+        close(origin(action))
       } else {
         setErrorKey(res.errorKey)
       }
@@ -165,8 +225,10 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
       const res = await deleteComment(slug, path)
       // 404: o comentário já não existe; para a faixa dá no mesmo que apagado.
       if (res.ok || res.status === 404) {
+        // O botão que abriu sumiu com o comentário: era resposta, vai ao Responder do principal.
+        const principal = merged.find(th => th.replies.some(r => r.path === path))?.comment.path
         setLocal(l => localDelete(l, path))
-        close()
+        close(principal ? { path: principal, action: 'reply' } : null)
       } else {
         setErrorKey(res.errorKey)
       }
@@ -224,7 +286,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
         {errorKey && <p className="vault-comment-error" role="alert">{t(errorKey)}</p>}
         <div className="vault-comment-form-actions">
           <button type="submit" className="vault-comment-btn is-primary" disabled={!canSend}>{sendLabel}</button>
-          <button type="button" className="vault-comment-btn" disabled={busy} onClick={close}>{t('common.cancel')}</button>
+          <button type="button" className="vault-comment-btn" disabled={busy} onClick={() => action && close(origin(action))}>{t('common.cancel')}</button>
         </div>
       </form>
     )
@@ -265,7 +327,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
             role="alertdialog"
             aria-label={t('comments.delete')}
             onKeyDown={e => {
-              if (e.key === 'Escape' && !busy) close()
+              if (e.key === 'Escape' && !busy) close({ path: c.path, action: 'delete' })
             }}
           >
             <p className="vault-comment-confirm-text">
@@ -279,7 +341,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
                 {t(busy ? 'comments.deleting' : 'comments.delete')}
               </button>
               {/* O foco vai para o "Cancelar": a barra de botões saiu da tela e, sem isto, ele cairia no body. */}
-              <button type="button" className="vault-comment-btn" disabled={busy} autoFocus onClick={close}>{t('common.cancel')}</button>
+              <button type="button" className="vault-comment-btn" disabled={busy} autoFocus onClick={() => close({ path: c.path, action: 'delete' })}>{t('common.cancel')}</button>
             </div>
           </div>
         )}
@@ -308,7 +370,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
   }
 
   return (
-    <section className="vault-comments" aria-label={t('comments.title')}>
+    <section ref={sectionRef} className="vault-comments" aria-label={t('comments.title')}>
       <div className="vault-comments-head">
         <span className="vault-comments-title">{t('comments.title')}</span>
         <button type="button" className="vault-comment-btn vault-comments-write" disabled={!idle} onClick={() => open({ kind: 'new' })}>
@@ -321,7 +383,12 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
       {merged.length === 0 && <p className="vault-comments-empty">{t('comments.empty')}</p>}
 
       {visible.map(th => (
-        <div key={th.comment.path} className="vault-comment-thread">
+        <div
+          key={th.comment.path}
+          className="vault-comment-thread"
+          data-thread={th.comment.path}
+          tabIndex={th.comment.path === revealed ? -1 : undefined}
+        >
           {comment(th.comment, th.replies.length)}
           {(th.replies.length > 0 || (action?.kind === 'reply' && action.path === th.comment.path)) && (
             <div className="vault-comment-replies">
@@ -335,7 +402,14 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
       ))}
 
       {!expanded && merged.length > visible.length && (
-        <button type="button" className="vault-comments-more" onClick={() => setExpanded(true)}>
+        <button
+          type="button"
+          className="vault-comments-more"
+          onClick={() => {
+            setRevealed(merged.find(th => !visible.includes(th))?.comment.path ?? null)
+            setExpanded(true)
+          }}
+        >
           {t('comments.showAll', { count: merged.length })}
         </button>
       )}

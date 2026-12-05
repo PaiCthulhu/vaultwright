@@ -46,14 +46,16 @@
 /* Obsidian's variable names, so vault CSS written for the app (a DataviewJS
    view.css, the <style> a gallery script injects) resolves here too. Defined
    once on :root: next-themes puts `.dark` on <html> as well, so the var()s
-   below pick up the active theme. */
+   below pick up the active theme. --text-accent is text, so it takes the
+   accent's text tone (--accent-text): --accent itself fails 4.5:1 as text.
+   --interactive-accent is a fill, and the text on it is the vault's. */
 :root {
   --background-primary: var(--bg);
   --background-secondary: var(--bg-secondary);
   --background-modifier-border: var(--border);
   --background-modifier-hover: color-mix(in srgb, var(--text) 7.5%, transparent);
   --text-normal: var(--text);
-  --text-accent: var(--accent);
+  --text-accent: var(--accent-text);
   --interactive-accent: var(--accent);
   --font-ui-small: 13px;
   --font-ui-smaller: 12px;
@@ -186,7 +188,7 @@ body {
   box-shadow: 0 1px 5px rgba(0, 0, 0, 0.35);
   transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
-.vault-pill:hover { color: var(--accent); border-color: var(--accent); opacity: 1; }
+.vault-pill:hover { color: var(--accent-text); border-color: var(--accent); opacity: 1; }
 
 /* Collapse button: position the pill centered on the divider strip. */
 .vault-resizer-collapse {
@@ -269,7 +271,7 @@ body {
   }
   .vault-panel-rail-left .vault-pill { left: 0; }
   .vault-panel-rail-right .vault-pill { right: 0; }
-  .vault-panel-rail:hover .vault-pill { color: var(--accent); border-color: var(--accent); opacity: 1; }
+  .vault-panel-rail:hover .vault-pill { color: var(--accent-text); border-color: var(--accent); opacity: 1; }
 }
 
 /* While dragging a resizer, lock the cursor and kill text selection. */
@@ -508,7 +510,7 @@ body.vault-resizing * {
 /* "+ Adicionar filtro" pill */
 .dv-filter-add {
   font-size: 0.8rem; font-weight: 500;
-  color: var(--accent); cursor: pointer;
+  color: var(--accent-text); cursor: pointer;
   border: 1px dashed var(--accent); background: transparent;
   border-radius: 999px; padding: 0.3rem 0.8rem;
   transition: background 0.12s, color 0.12s;
@@ -540,7 +542,7 @@ body.vault-resizing * {
   border-radius: 999px; padding: 0.2rem 0.35rem 0.2rem 0.7rem;
 }
 .dv-filter-chip-label {
-  font-size: 0.78rem; font-weight: 600; color: var(--accent);
+  font-size: 0.78rem; font-weight: 600; color: var(--accent-text);
 }
 .dv-filter-chip select {
   appearance: none; -webkit-appearance: none;
@@ -562,7 +564,7 @@ body.vault-resizing * {
   background: transparent; border: none; border-radius: 999px;
   transition: color 0.12s;
 }
-.dv-filter-chip-remove:hover { color: var(--accent); }
+.dv-filter-chip-remove:hover { color: var(--accent-text); }
 
 .dv-filter-count { font-size: 0.78rem; color: var(--text-muted); white-space: nowrap; }
 
@@ -582,18 +584,18 @@ body.vault-resizing * {
 }
 .dv-filter-search-icon { cursor: text; padding-right: 0.15rem; }
 .dv-filter-search-clear { cursor: pointer; }
-.dv-filter-search-clear:hover { color: var(--accent); }
+.dv-filter-search-clear:hover { color: var(--accent-text); }
 .dv-filter-search-input {
   display: block; width: 12rem; min-width: 0; max-width: 100%; border: 0; outline: none;
   background: transparent; color: var(--text); font-size: 0.8rem; padding: 0.3rem 0;
 }
 .dv-filter-clear {
-  font-size: 0.78rem; font-weight: 600; color: var(--accent);
+  font-size: 0.78rem; font-weight: 600; color: var(--accent-text);
   cursor: pointer; border: 1px solid var(--accent);
   background: var(--accent-bg); border-radius: 999px;
   padding: 0.25rem 0.8rem; transition: background 0.12s, color 0.12s;
 }
-.dv-filter-clear:hover { background: var(--accent); color: #fff; }
+.dv-filter-clear:hover { background: var(--accent-strong); color: #fff; }
 
 /* ─── Vault Content: Custom elements ────────────────────────── */
 
@@ -715,7 +717,7 @@ body.vault-resizing * {
   white-space: nowrap;
 }
 
-.dv-table th:hover { color: var(--accent); }
+.dv-table th:hover { color: var(--accent-text); }
 
 .dv-table td {
   padding: 0.45rem 0.75rem;
@@ -811,7 +813,7 @@ body.vault-resizing * {
 }
 
 .global-graph-close:hover {
-  color: var(--accent);
+  color: var(--accent-text);
   border-color: var(--accent);
   background: var(--accent-bg);
 }
@@ -845,7 +847,7 @@ body.vault-resizing * {
 }
 
 .global-graph-trigger:hover {
-  color: var(--accent);
+  color: var(--accent-text);
   border-color: var(--accent);
   background: var(--accent-bg);
 }
@@ -870,7 +872,7 @@ body.vault-resizing * {
 }
 
 .filetree-node:hover { background: var(--bg-secondary); color: var(--text); }
-.filetree-node.active { color: var(--accent); background: var(--accent-bg); }
+.filetree-node.active { color: var(--accent-text); background: var(--accent-bg); }
 .filetree-node.is-folder { font-weight: 500; }
 
 /* ─── Página pendente: tela de "aguarde" e faixa "atualizando…" ───────── */
@@ -923,3 +925,29 @@ body.vault-resizing * {
 @media (prefers-reduced-motion: reduce) {
   .page-status-spinner { animation: none; }
 }
+
+/* ─── Admin: colored text per theme ──────────────────────────── */
+/* Tailwind's `dark:` follows the media query, not next-themes' `.dark` class, and
+   its light shades (300, 400) fail 4.5:1 as text on the light theme. Each class is
+   a 700 (800 for danger) shade on light and keeps the old shade on dark. */
+.admin-indigo-text { color: #432dd7; }
+.dark .admin-indigo-text { color: #a3b3ff; }
+.admin-ok-text { color: #007a55; }
+.dark .admin-ok-text { color: #00d492; }
+.admin-error-text { color: #c10007; }
+.dark .admin-error-text { color: #ff6467; }
+.admin-danger-text { color: #9f0712; }
+.dark .admin-danger-text { color: #ffa2a2; }
+
+/* Table rows open the detail panel with Enter or Space. */
+.admin-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* ─── Vault list: the card's "Open" label ────────────────────── */
+/* Its light lavender only reads on the dark theme; on light it takes the accent's text tone. */
+.vault-card-open { color: var(--accent-text); }
+.dark .vault-card-open { color: rgb(165, 168, 255); }
+
+/* The last-build time sits on the cover, over a light image or the light theme's empty cover
+   too, where the gradient alone leaves white text under 4.5:1: a pill in the gradient's color
+   keeps it readable on any cover, and on the dark one it barely shows. */
+.vault-card-built { background: rgba(19, 19, 42, 0.75); color: rgba(255, 255, 255, 0.7); }

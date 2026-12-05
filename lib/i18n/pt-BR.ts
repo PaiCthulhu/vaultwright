@@ -120,6 +120,7 @@ export const ptBR: Record<string, string> = {
   'propertyOps.error.session': 'Sua sessão expirou; entre de novo',
   'propertyOps.error.forbidden': 'Você não pode mudar as propriedades deste vault',
   'propertyOps.error.gone': 'Não encontrado; recarregue a página',
+  'propertyOps.error.no-pending': 'A operação parada já não existe: outra aba ou o script a encerrou; nada foi feito',
   'propertyOps.error.conflict': 'A configuração mudou nesse meio-tempo; confira e tente de novo',
   'propertyOps.error.options': 'A lista de opções mudou nesse meio-tempo; confira e tente de novo',
   'propertyOps.error.lost': 'Mais valores se perderiam do que você confirmou; confira as contagens novas',

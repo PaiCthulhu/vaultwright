@@ -145,6 +145,14 @@ describe('chamadas', () => {
     })
   })
 
+  it('404 no-pending: chave própria e o código; outro 404 continua gone', async () => {
+    mockFetch([404, { error: 'x', code: 'no-pending' }], [404, { error: 'x' }])
+    expect(await resumeOp('v', 'abandon', 'op-1')).toEqual({
+      ok: false, status: 404, errorKey: 'propertyOps.error.no-pending', code: 'no-pending',
+    })
+    expect(await resumeOp('v', 'abandon', 'op-1')).toEqual({ ok: false, status: 404, errorKey: 'propertyOps.error.gone' })
+  })
+
   it('o estado aceita id texto e recusa id de outro tipo', async () => {
     mockFetch([200, { ...STATUS, id: 'x' }], [200, { ...STATUS, id: 1 }])
     expect(await fetchOperation('v')).toMatchObject({ ok: true, data: { id: 'x' } })

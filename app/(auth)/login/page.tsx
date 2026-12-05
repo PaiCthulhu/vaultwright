@@ -14,7 +14,7 @@ export default async function LoginPage() {
           <h1 className="mb-3.5 text-5xl font-extrabold leading-none tracking-tighter text-white">
             {t('login.title')}
           </h1>
-          <p className="max-w-xs text-[0.95rem] leading-relaxed text-white/38">
+          <p className="max-w-xs text-[0.95rem] leading-relaxed text-white/50">
             {t('login.tagline')}
           </p>
         </div>

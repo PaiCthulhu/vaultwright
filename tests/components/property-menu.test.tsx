@@ -984,6 +984,78 @@ describe('a confirmação da faixa e a operação que muda enquanto ela está ab
     })
   }
 
+  // A operação sumiu: outra aba (ou o script) a abandonou e não começou outra. A rota responde 404
+  // `no-pending`; a faixa fica só com o aviso próprio e o Fechar, como no `other-operation` sem faixa.
+  const NO_PENDING = { code: 'no-pending', error: 'Não há operação pendente neste vault' }
+  const GONE_NOTICE = 'A operação parada já não existe: outra aba ou o script a encerrou; nada foi feito'
+  const IDLE = { state: 'idle', done: 0, written: 0, total: 0, failures: [] }
+
+  for (const which of ['Abandonar', 'Continuar'] as const) {
+    it(`a operação sumiu (${which}, 404 no-pending): só o aviso próprio; Fechar leva o foco ao título`, async () => {
+      const { container } = render(view(edit(STOPPED)))
+      if (which === 'Abandonar') await openAbandon(container)
+      else {
+        replies.push({ status: 200, body: { ...PREVIEW, total: 1, changed: 1 } })
+        fireEvent.click(button(container, 'Continuar')!)
+        await flush()
+        expect(container.querySelector('.vault-prop-op.is-confirming')).not.toBeNull()
+      }
+      replies.push({ status: 404, body: NO_PENDING })
+      replies.push({ status: 200, body: IDLE })
+      fireEvent.click(button(container, 'Confirmar')!)
+      await flush()
+      await flush()
+      expect(calls.at(-1)?.url).toBe('/api/vault/my-vault/property-ops')
+      const strip = container.querySelector<HTMLElement>('.vault-prop-op')!
+      expect(strip).not.toBeNull()
+      expect(strip.querySelector('[role="alert"]')?.textContent).toBe(GONE_NOTICE)
+      expect(button(container, 'Continuar')).toBeUndefined()
+      expect(button(container, 'Abandonar')).toBeUndefined()
+      expect(document.activeElement).toBe(strip)
+      fireEvent.click(button(container, 'Fechar')!)
+      expect(container.querySelector('.vault-prop-op')).toBeNull()
+      expect(document.activeElement).toBe(container.querySelector('summary.vault-properties-summary'))
+    })
+  }
+
+  // O caso mais comum: a operação sumiu antes do clique (esta aba não se atualiza sozinha). A prévia
+  // do que falta, lida ao abrir a confirmação, já responde 404 `no-pending`.
+  for (const which of ['Abandonar', 'Continuar'] as const) {
+    it(`a operação sumiu antes do clique (${which}, prévia 404 no-pending): o aviso próprio, e o foco na faixa`, async () => {
+      const { container } = render(view(edit(STOPPED)))
+      replies.push({ status: 404, body: NO_PENDING })
+      replies.push({ status: 200, body: IDLE })
+      fireEvent.click(button(container, which)!)
+      await flush()
+      await flush()
+      expect(calls[0]).toEqual({ url: '/api/vault/my-vault/property-ops/preview', method: 'POST', body: { resume: true } })
+      const strip = container.querySelector<HTMLElement>('.vault-prop-op')!
+      expect(strip).not.toBeNull()
+      expect(strip.classList.contains('is-confirming')).toBe(false)
+      expect(strip.querySelector('[role="alert"]')?.textContent).toBe(GONE_NOTICE)
+      expect(button(container, 'Continuar')).toBeUndefined()
+      expect(button(container, 'Abandonar')).toBeUndefined()
+      expect(document.activeElement).toBe(strip)
+      fireEvent.click(button(container, 'Fechar')!)
+      expect(container.querySelector('.vault-prop-op')).toBeNull()
+      expect(document.activeElement).toBe(container.querySelector('summary.vault-properties-summary'))
+    })
+  }
+
+  it('um 404 sem o código (o vault, não a operação): sem o aviso de que a operação sumiu', async () => {
+    const { container } = render(view(edit(STOPPED)))
+    await openAbandon(container)
+    replies.push({ status: 404, body: { error: 'Vault não encontrado' } })
+    replies.push({ status: 200, body: IDLE })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    await flush()
+    expect(container.textContent).not.toContain(GONE_NOTICE)
+    // A releitura e a volta da confirmação caem no mesmo render e a faixa some junto: o foco vai para o
+    // título do bloco, não para o body.
+    expect(document.activeElement).toBe(container.querySelector('summary.vault-properties-summary'))
+  })
+
   it('a mesma operação, ainda parada (outra contagem): a confirmação segue aberta', async () => {
     const { container, rerender } = render(view(edit(STOPPED)))
     await openAbandon(container)

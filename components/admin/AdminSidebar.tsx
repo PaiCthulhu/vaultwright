@@ -21,7 +21,7 @@ export function AdminSidebar() {
           href={item.href}
           className={`rounded-md px-3 py-2 text-[0.88rem] transition ${
             pathname === item.href
-              ? 'bg-indigo-500/18 font-semibold text-indigo-300'
+              ? 'bg-indigo-500/18 font-semibold admin-indigo-text'
               : 'text-[var(--text-muted)] hover:bg-[var(--accent-bg)] hover:text-[var(--text)]'
           }`}
         >

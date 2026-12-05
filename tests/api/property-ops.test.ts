@@ -340,9 +340,13 @@ describe('prévia e início', () => {
 
 describe('retomada', () => {
   it('sem operação pendente: Continuar, Abandonar e a prévia do que falta são 404', async () => {
-    expect((await call(resume, 'POST', { action: 'continue', confirmedLost: 0, id: null })).status).toBe(404)
-    expect((await call(resume, 'POST', { action: 'abandon', id: null })).status).toBe(404)
-    expect((await call(preview, 'POST', { resume: true })).status).toBe(404)
+    const c = await call(resume, 'POST', { action: 'continue', confirmedLost: 0, id: null })
+    const a = await call(resume, 'POST', { action: 'abandon', id: null })
+    expect([c.status, a.status]).toEqual([404, 404])
+    // O código distingue este 404 do vault que não existe: a faixa mostra o aviso de que a operação sumiu.
+    expect([c.json.code, a.json.code]).toEqual(['no-pending', 'no-pending'])
+    const pv = await call(preview, 'POST', { resume: true })
+    expect([pv.status, pv.json.code]).toEqual([404, 'no-pending'])
     expect(logs()).toEqual([])
   })
 

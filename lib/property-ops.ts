@@ -1407,6 +1407,12 @@ interface Slot {
   status: OpStatus
   done: Promise<OpStatus> | null
   rebuild: Promise<RebuildResult> | null
+  /**
+   * A identidade da pendência em que o slot age, depois de conferida: o `id` dela, `null` para a
+   * pendência sem identidade (antiga ou ilegível), `undefined` enquanto não se sabe (antes de a
+   * pendência existir ou de ser lida). Não sai do `status`: o do Abandonar não traz `id`.
+   */
+  target?: string | null
 }
 
 interface OpsState {
@@ -1488,9 +1494,15 @@ export function operationRebuild(slug: string): Promise<RebuildResult> | null {
 }
 
 // Reserva o vault neste processo, de forma síncrona: duas chamadas seguidas não passam juntas.
-function reserve(slug: string): Slot {
+// `expected` é a identidade que a pessoa viu (Continuar e Abandonar): com outra operação rodando
+// aqui, de identidade conhecida e diferente, a recusa é `other-operation`, não `running`.
+function reserve(slug: string, expected?: string | null): Slot {
   const slots = state().slots
-  if (slots.get(slug)?.running) throw new OperationRefused('running')
+  const current = slots.get(slug)
+  if (current?.running) {
+    const other = expected !== undefined && current.target !== undefined && current.target !== expected
+    throw new OperationRefused(other ? 'other-operation' : 'running')
+  }
   const slot: Slot = { running: true, status: { state: 'running', done: 0, written: 0, total: 0, failures: [] }, done: null, rebuild: null }
   slots.set(slug, slot)
   return slot
@@ -1501,6 +1513,7 @@ function reserve(slug: string): Slot {
 function launch(
   vault: VaultConfig,
   body: (slot: Slot, started: (s: OpStatus) => void) => Promise<OpStatus>,
+  expected?: string | null,
 ): Promise<OpStatus> {
   if (!vault.manageProperties) return Promise.reject(new OperationRefused('disabled'))
   const slots = state().slots
@@ -1508,7 +1521,7 @@ function launch(
   let slot: Slot
   let wasStarted = false
   try {
-    slot = reserve(vault.slug)
+    slot = reserve(vault.slug, expected)
   } catch (e) {
     return Promise.reject(e)
   }
@@ -2074,6 +2087,7 @@ export function startOperation(
     if (!(await createPending(vault.slug, pending))) {
       throw new OperationRefused((await busyRefusal(vault.slug, slot))?.code === 'running' ? 'running' : 'pending')
     }
+    slot.target = pending.id
     // A pendência nasce antes da análise: daqui em diante nenhuma outra operação muda o vault, e o
     // carimbo se renova enquanto as notas são conferidas.
     const persist = persistQueue(vault.slug, pending)
@@ -2177,7 +2191,8 @@ function parsePlan(x: Record<string, unknown>): OpPlan {
   return plan
 }
 
-const NO_PENDING = (): PropertyError => new PropertyError(404, 'Não há operação pendente neste vault')
+// O código separa este 404 do vault que não existe: a faixa avisa que a operação sumiu.
+export const NO_PENDING = (): PropertyError => new PropertyError(404, 'Não há operação pendente neste vault', { code: 'no-pending' })
 
 // Assume a pendência parada: reivindica, lê, confere que ninguém vivo a segura e passa a ser o
 // dono. Devolve a pendência (já gravada com o dono novo) ou `null` quando ela não se lê. `check`
@@ -2315,6 +2330,7 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
       // pendência parada, sem dono novo.
       context = await runContext(vault, p.base, parsePlan(p.plan))
     }, opts.id))!
+    slot.target = pending.id ?? null
     if (pending.preparing || !context) {
       // Interrompida ainda no início: não há plano para retomar nem nada gravado no vault.
       await removePending(vault.slug)
@@ -2324,7 +2340,7 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
     const ctx: RunContext = { vault, ...context, pending, slot, by: opts.username }
     started(statusOf(pending, 'running'))
     return execute(ctx, 'continue')
-  })
+  }, opts.id)
 }
 
 /**
@@ -2337,6 +2353,7 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
 export function abandonOperation(vault: VaultConfig, opts: { username?: string; id?: string | null } = {}): Promise<OpStatus> {
   return launch(vault, async slot => {
     const pending = await takeOver(vault.slug, 'null', undefined, opts.id)
+    slot.target = pending?.id ?? null
     if (pending === null) {
       await removePending(vault.slug)
       return { state: 'done', done: 0, written: 0, total: 0, failures: [] }
@@ -2420,7 +2437,7 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
     } finally {
       await persist.close()
     }
-  })
+  }, opts.id)
 }
 
 // ─── Bases (para o script) ────────────────────────────────────────────────────

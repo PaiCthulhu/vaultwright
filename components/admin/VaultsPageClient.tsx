@@ -31,6 +31,7 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
   }, [])
 
   const panelVault = selected === 'new' ? null : selected
+  const covered = selected !== null ? ' max-md:invisible' : ''
 
   return (
     <div className="flex h-screen flex-col overflow-hidden" style={{ background: 'var(--bg)' }}>
@@ -39,7 +40,8 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
         <AdminSidebar />
         <main className="relative flex flex-1 flex-col overflow-hidden">
           {/* Toolbar */}
-          <div className="flex flex-shrink-0 flex-wrap items-center gap-3 border-b px-5 py-3.5 md:flex-nowrap" style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}>
+          {/* Abaixo do md o painel cobre o main: o que fica atrás sai do Tab e da árvore de acessibilidade. */}
+          <div className={'flex flex-shrink-0 flex-wrap items-center gap-3 border-b px-5 py-3.5 md:flex-nowrap' + covered} style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}>
             <h2 className="text-[1.05rem] font-bold text-[var(--text)]">{t('admin.vaults.title')}</h2>
             <div className="flex flex-1 justify-center">
               {vaults.length >= 1 && (
@@ -60,7 +62,7 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
           </div>
 
           {/* Scrollable content */}
-          <div className="flex-1 overflow-auto" style={{ background: 'var(--bg)' }}>
+          <div className={'flex-1 overflow-auto' + covered} style={{ background: 'var(--bg)' }}>
             <VaultsTable
               vaults={vaults}
               selectedSlug={selected && selected !== 'new' ? selected.slug : null}

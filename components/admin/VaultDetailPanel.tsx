@@ -1,8 +1,9 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { slugify } from '@/lib/slugify'
 import { useI18n } from '@/components/i18n/I18nProvider'
+import { useReturnFocus } from './useReturnFocus'
 import type { VaultRow } from '@/lib/vault-admin'
 
 interface Props {
@@ -17,6 +18,15 @@ const helperCls = 'mt-1 text-[0.72rem] text-[var(--text-muted)]'
 
 export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
   const { t } = useI18n()
+  const panelRef = useRef<HTMLDivElement>(null)
+  useReturnFocus(panelRef)
+  // Ao abrir, e a cada item novo, o foco vai para o título: abaixo do `md` o painel cobre a tabela,
+  // e o foco ficaria escondido atrás dele.
+  const titleRef = useRef<HTMLHeadingElement>(null)
+  const itemKey = vault?.slug ?? null
+  useEffect(() => {
+    titleRef.current?.focus()
+  }, [itemKey])
   const [name, setName] = useState(vault?.name ?? '')
   const [vaultPath, setVaultPath] = useState(vault?.path ?? '')
   const [description, setDescription] = useState(vault?.description ?? '')
@@ -138,12 +148,13 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
 
   return (
     <div
-      className="absolute inset-x-0 bottom-0 z-10 flex flex-col border-t-2 border-indigo-500"
-      style={{ height: '46vh', background: 'var(--bg-secondary)', transition: 'none' }}
+      ref={panelRef}
+      className="absolute inset-0 z-10 flex flex-col border-t-2 border-indigo-500 md:top-auto md:h-[46vh]"
+      style={{ background: 'var(--bg-secondary)', transition: 'none' }}
     >
       {/* Header */}
       <div className="flex flex-shrink-0 items-center gap-3 border-b px-4 py-3.5 md:px-6" style={{ borderColor: 'var(--border)' }}>
-        <h3 className="text-[1rem] font-bold text-[var(--text)]">
+        <h3 ref={titleRef} tabIndex={-1} className="text-[1rem] font-bold text-[var(--text)]">
           {isNew ? t('admin.vaultDetail.newTitle') : t('admin.vaultDetail.editTitle', { name: vault.name })}
         </h3>
         <button onClick={onClose} className="ml-auto text-lg text-[var(--text-muted)] hover:text-[var(--text)] px-2">✕</button>
@@ -236,7 +247,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
 
         {rebuildMsg && (
           <div className="md:col-span-2">
-            <p className={`text-[0.8rem] wrap-anywhere md:wrap-normal ${rebuildMsg.kind === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
+            <p className={`text-[0.8rem] wrap-anywhere md:wrap-normal ${rebuildMsg.kind === 'ok' ? 'admin-ok-text' : 'admin-error-text'}`}>
               {rebuildMsg.text}
             </p>
           </div>
@@ -245,7 +256,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
 
       {/* Footer */}
       <div className="flex flex-shrink-0 flex-wrap items-center gap-2.5 border-t px-4 py-3 md:flex-nowrap md:px-6" style={{ borderColor: 'var(--border)' }}>
-        {error && <span className="text-sm text-red-400 wrap-anywhere md:wrap-normal">{error}</span>}
+        {error && <span className="text-sm admin-error-text wrap-anywhere md:wrap-normal">{error}</span>}
         <button
           onClick={handleSave}
           disabled={busy}
@@ -274,7 +285,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
           <button
             onClick={handleDelete}
             disabled={busy}
-            className="ml-auto rounded-md border border-red-500/20 bg-red-500/15 px-4 py-1.5 text-[0.88rem] text-red-300 transition hover:bg-red-500/25 disabled:opacity-60"
+            className="ml-auto rounded-md border border-red-500/20 bg-red-500/15 px-4 py-1.5 text-[0.88rem] admin-danger-text transition hover:bg-red-500/25 disabled:opacity-60"
           >
             {t('admin.vaultDetail.delete')}
           </button>

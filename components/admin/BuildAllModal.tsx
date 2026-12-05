@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import { summarizeStatuses, type BuildStatus } from '@/lib/build-all-status'
+import { useReturnFocus } from './useReturnFocus'
 
 interface VaultRef {
   slug: string
@@ -34,6 +35,20 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
   )
   const [phase, setPhase] = useState<'idle' | 'running' | 'done'>('idle')
   const unloadGuard = useRef<((e: BeforeUnloadEvent) => void) | null>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  // Fechar devolve o foco a quem abriu (o "Build all" da barra).
+  useReturnFocus(dialogRef)
+
+  // O botão que tinha o foco sai da tela a cada fase: durante o build, o foco fica no diálogo;
+  // ao terminar, vai ao Fechar. Só se ele não saiu do diálogo.
+  useEffect(() => {
+    if (phase === 'idle') return
+    const dialog = dialogRef.current
+    const now = document.activeElement
+    if (!dialog || (now && now !== document.body && !dialog.contains(now))) return
+    ;(phase === 'running' ? dialog : closeRef.current)?.focus()
+  }, [phase])
 
   // Safety net: detach the beforeunload guard if the modal unmounts mid-build.
   useEffect(() => {
@@ -97,17 +112,19 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
   const statusColor: Record<BuildStatus, string> = {
     pending: 'text-[var(--text-muted)]',
     building: 'text-[var(--text)]',
-    ok: 'text-emerald-400',
-    error: 'text-red-400',
+    ok: 'admin-ok-text',
+    error: 'admin-error-text',
   }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div
-        className="flex max-h-[80vh] w-full max-w-lg flex-col rounded-lg border shadow-xl"
+        className="flex max-h-[80vh] w-full max-w-lg flex-col rounded-lg border shadow-xl outline-none"
         style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
         role="dialog"
         aria-modal="true"
+        ref={dialogRef}
+        tabIndex={-1}
       >
         <div className="flex flex-shrink-0 items-center gap-3 border-b px-5 py-3.5" style={{ borderColor: 'var(--border)' }}>
           <h3 className="text-[1rem] font-bold text-[var(--text)]">{t('admin.buildAll.title')}</h3>
@@ -147,7 +164,7 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
               {rows
                 .filter((r) => r.status === 'error' && r.detail)
                 .map((r) => (
-                  <li key={r.slug} className="text-[0.72rem] text-red-400 wrap-anywhere md:wrap-normal">
+                  <li key={r.slug} className="text-[0.72rem] admin-error-text wrap-anywhere md:wrap-normal">
                     {r.name}: {r.detail}
                   </li>
                 ))}
@@ -160,6 +177,7 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
             <>
               <button
                 onClick={handleClose}
+                autoFocus
                 className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-4 py-1.5 text-[0.88rem] text-[var(--text-muted)] transition hover:bg-[var(--accent-bg)]"
               >
                 {t('common.cancel')}
@@ -180,6 +198,7 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
           )}
           {phase === 'done' && (
             <button
+              ref={closeRef}
               onClick={handleClose}
               className="rounded-md bg-indigo-500 px-4 py-1.5 text-[0.88rem] font-semibold text-white transition hover:bg-indigo-600"
             >
