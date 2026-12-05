@@ -949,5 +949,11 @@ body.vault-resizing * {
 
 /* The last-build time sits on the cover, over a light image or the light theme's empty cover
    too, where the gradient alone leaves white text under 4.5:1: a pill in the gradient's color
-   keeps it readable on any cover, and on the dark one it barely shows. */
-.vault-card-built { background: rgba(19, 19, 42, 0.75); color: rgba(255, 255, 255, 0.7); }
+   keeps it readable on any cover. On the dark theme's empty cover the pill alone would vanish,
+   so a thin light outline and a soft glow on the text set it apart on every cover. */
+.vault-card-built {
+  background: rgba(19, 19, 42, 0.75);
+  color: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22);
+  text-shadow: 0 0 6px rgba(255, 255, 255, 0.35);
+}

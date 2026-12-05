@@ -161,7 +161,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
             <input
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-indigo-500/50"
+              className="w-full md:w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-indigo-500/50"
             />
           </div>
           <div>
@@ -172,9 +172,9 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
               value={displayName}
               maxLength={80}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-indigo-500/50"
+              className="w-full md:w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-indigo-500/50"
             />
-            <p className="mt-1 w-[220px] text-[0.72rem] text-[var(--text-muted)]">
+            <p className="mt-1 w-full md:w-[220px] text-[0.72rem] text-[var(--text-muted)]">
               {t('admin.userDetail.displayNameHelp')}
             </p>
           </div>
@@ -187,7 +187,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-indigo-500/50"
+              className="w-full md:w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-indigo-500/50"
             />
           </div>
         </div>
@@ -198,11 +198,11 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
           </label>
           {vaults.map((v) => (
             <div key={v.slug} className="flex flex-wrap items-center gap-3 md:flex-nowrap">
-              <span title={v.name} className="w-[140px] truncate text-[0.88rem] text-[var(--text)]">{v.name}</span>
+              <span title={v.name} className="w-full truncate md:w-[140px] text-[0.88rem] text-[var(--text)]">{v.name}</span>
               <div
                 role="radiogroup"
                 aria-label={v.name}
-                className="inline-flex overflow-hidden rounded-md border border-[var(--border)]"
+                className="flex w-full overflow-hidden rounded-md border border-[var(--border)] md:inline-flex md:w-auto"
               >
                 {LEVEL_OPTIONS.map((o) => {
                   const on = (levels.get(v.slug) ?? null) === o.level
@@ -213,7 +213,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
                       role="radio"
                       aria-checked={on}
                       onClick={() => setLevel(v.slug, o.level)}
-                      className={`px-2.5 py-1 text-[0.8rem] transition ${
+                      className={`flex-1 px-2.5 py-1 text-[0.8rem] transition md:flex-none ${
                         on ? 'bg-indigo-500 text-white' : 'bg-[var(--bg)] text-[var(--text-muted)] hover:bg-[var(--accent-bg)]'
                       }`}
                     >

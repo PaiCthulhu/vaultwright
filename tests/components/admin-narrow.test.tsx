@@ -124,6 +124,26 @@ describe('admin abaixo do md', () => {
     hasAll(footer, ['flex-wrap', 'md:flex-nowrap', 'px-4', 'md:px-6'])
   })
 
+  it('no painel do usuário, os campos e a linha de acesso usam a largura toda; no md, as larguras fixas', () => {
+    const { container } = render(<UserDetailPanel user={null} vaults={vaults} onClose={() => {}} onSaved={() => {}} />)
+    const inputs = [...container.querySelectorAll('input')]
+    expect(inputs.length).toBe(3)
+    for (const el of inputs) {
+      expect(cls(el).has('w-[220px]'), 'w-[220px] fora do md').toBe(false)
+      hasAll(el, ['w-full', 'md:w-[220px]'])
+    }
+    hasAll(screen.getByText(/Aparece nos comentários/), ['w-full', 'md:w-[220px]'])
+    for (const group of screen.getAllByRole('radiogroup')) {
+      const name = group.getAttribute('aria-label') ?? ''
+      hasAll(group.previousElementSibling, ['w-full', 'md:w-[140px]'])
+      hasAll(group, ['flex', 'w-full', 'md:inline-flex', 'md:w-auto'])
+      for (const option of group.querySelectorAll('button')) {
+        expect(cls(option).has('flex-1'), name).toBe(true)
+        expect(cls(option).has('md:flex-none'), name).toBe(true)
+      }
+    }
+  })
+
   it('o rodapé do build de todos quebra linha', () => {
     render(<BuildAllModal vaults={vaults} onClose={() => {}} onFinished={() => {}} />)
     const footer = within(document.body).getByRole('button', { name: 'Confirmar' }).parentElement!
