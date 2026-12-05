@@ -35,11 +35,11 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
   return (
     <div className="flex h-screen flex-col overflow-hidden" style={{ background: 'var(--bg)' }}>
       <Topbar username={currentUsername} isAdmin={isAdmin} />
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 flex-col overflow-hidden md:flex-row">
         <AdminSidebar />
         <main className="relative flex flex-1 flex-col overflow-hidden">
           {/* Toolbar */}
-          <div className="flex flex-shrink-0 items-center gap-3 border-b px-5 py-3.5" style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}>
+          <div className="flex flex-shrink-0 flex-wrap items-center gap-3 border-b px-5 py-3.5 md:flex-nowrap" style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}>
             <h2 className="text-[1.05rem] font-bold text-[var(--text)]">{t('admin.vaults.title')}</h2>
             <div className="flex flex-1 justify-center">
               {vaults.length >= 1 && (
@@ -53,7 +53,7 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
             </div>
             <button
               onClick={() => setSelected('new')}
-              className="rounded-md bg-indigo-500 px-4 py-1.5 text-sm font-semibold text-white hover:bg-indigo-600 transition"
+              className="ml-auto rounded-md bg-indigo-500 md:ml-0 px-4 py-1.5 text-sm font-semibold text-white hover:bg-indigo-600 transition"
             >
               {t('admin.vaults.new')}
             </button>

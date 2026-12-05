@@ -147,7 +147,7 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
               {rows
                 .filter((r) => r.status === 'error' && r.detail)
                 .map((r) => (
-                  <li key={r.slug} className="text-[0.72rem] text-red-400">
+                  <li key={r.slug} className="text-[0.72rem] text-red-400 wrap-anywhere md:wrap-normal">
                     {r.name}: {r.detail}
                   </li>
                 ))}
@@ -155,7 +155,7 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
           )}
         </div>
 
-        <div className="flex flex-shrink-0 items-center justify-end gap-2.5 border-t px-5 py-3" style={{ borderColor: 'var(--border)' }}>
+        <div className="flex flex-shrink-0 flex-wrap items-center justify-end gap-2.5 border-t px-5 py-3 md:flex-nowrap" style={{ borderColor: 'var(--border)' }}>
           {phase === 'idle' && (
             <>
               <button

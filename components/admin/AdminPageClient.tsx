@@ -37,7 +37,7 @@ export function AdminPageClient({ initialUsers, vaults, currentUsername, isAdmin
   return (
     <div className="flex h-screen flex-col overflow-hidden" style={{ background: 'var(--bg)' }}>
       <Topbar username={currentUsername} isAdmin={isAdmin} />
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 flex-col overflow-hidden md:flex-row">
         <AdminSidebar />
         <main className="relative flex flex-1 flex-col overflow-hidden">
           {/* Toolbar */}

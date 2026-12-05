@@ -142,7 +142,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
       style={{ height: '46vh', background: 'var(--bg-secondary)', transition: 'none' }}
     >
       {/* Header */}
-      <div className="flex flex-shrink-0 items-center gap-3 border-b px-6 py-3.5" style={{ borderColor: 'var(--border)' }}>
+      <div className="flex flex-shrink-0 items-center gap-3 border-b px-4 py-3.5 md:px-6" style={{ borderColor: 'var(--border)' }}>
         <h3 className="text-[1rem] font-bold text-[var(--text)]">
           {isNew ? t('admin.vaultDetail.newTitle') : t('admin.vaultDetail.editTitle', { name: vault.name })}
         </h3>
@@ -150,7 +150,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
       </div>
 
       {/* Body */}
-      <div className="grid flex-1 grid-cols-2 gap-x-10 gap-y-4 overflow-auto px-6 py-5">
+      <div className="grid flex-1 grid-cols-1 gap-x-10 gap-y-4 overflow-auto px-4 py-5 md:grid-cols-2 md:px-6">
         <div>
           <label className={labelCls}>{t('admin.vaultDetail.name')}</label>
           <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
@@ -176,7 +176,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
           <p className={helperCls}>{t('admin.vaultDetail.homeHelp')}</p>
         </div>
 
-        <div className="col-span-2">
+        <div className="md:col-span-2">
           <label className={labelCls}>{t('admin.vaultDetail.description')}</label>
           <textarea
             value={description}
@@ -235,8 +235,8 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
         </div>
 
         {rebuildMsg && (
-          <div className="col-span-2">
-            <p className={`text-[0.8rem] ${rebuildMsg.kind === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
+          <div className="md:col-span-2">
+            <p className={`text-[0.8rem] wrap-anywhere md:wrap-normal ${rebuildMsg.kind === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
               {rebuildMsg.text}
             </p>
           </div>
@@ -244,8 +244,8 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
       </div>
 
       {/* Footer */}
-      <div className="flex flex-shrink-0 items-center gap-2.5 border-t px-6 py-3" style={{ borderColor: 'var(--border)' }}>
-        {error && <span className="text-sm text-red-400">{error}</span>}
+      <div className="flex flex-shrink-0 flex-wrap items-center gap-2.5 border-t px-4 py-3 md:flex-nowrap md:px-6" style={{ borderColor: 'var(--border)' }}>
+        {error && <span className="text-sm text-red-400 wrap-anywhere md:wrap-normal">{error}</span>}
         <button
           onClick={handleSave}
           disabled={busy}

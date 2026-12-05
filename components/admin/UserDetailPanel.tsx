@@ -133,7 +133,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
       style={{ height: '40vh', background: 'var(--bg-secondary)', transition: 'none' }}
     >
       {/* Header */}
-      <div className="flex flex-shrink-0 items-center gap-3 border-b px-6 py-3.5" style={{ borderColor: 'var(--border)' }}>
+      <div className="flex flex-shrink-0 items-center gap-3 border-b px-4 py-3.5 md:px-6" style={{ borderColor: 'var(--border)' }}>
         <h3 className="text-[1rem] font-bold text-[var(--text)]">
           {editName !== null ? t('admin.userDetail.editTitle', { name: editName }) : t('admin.userDetail.newTitle')}
         </h3>
@@ -141,7 +141,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
       </div>
 
       {/* Body */}
-      <div className="flex flex-1 gap-10 overflow-auto px-6 py-5">
+      <div className="flex flex-1 flex-col gap-6 overflow-auto px-4 py-5 md:flex-row md:gap-10 md:px-6">
         <div className="flex flex-col gap-4 min-w-[220px]">
           <div>
             <label className="mb-1.5 block text-[0.72rem] font-semibold uppercase tracking-widest text-[var(--text-muted)]">
@@ -186,7 +186,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
             {t('admin.userDetail.vaultsAccess')}
           </label>
           {vaults.map((v) => (
-            <div key={v.slug} className="flex items-center gap-3">
+            <div key={v.slug} className="flex flex-wrap items-center gap-3 md:flex-nowrap">
               <span title={v.name} className="w-[140px] truncate text-[0.88rem] text-[var(--text)]">{v.name}</span>
               <div
                 role="radiogroup"
@@ -217,8 +217,8 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
       </div>
 
       {/* Footer */}
-      <div className="flex flex-shrink-0 items-center gap-2.5 border-t px-6 py-3" style={{ borderColor: 'var(--border)' }}>
-        {error && <span className="text-sm text-red-400">{error}</span>}
+      <div className="flex flex-shrink-0 flex-wrap items-center gap-2.5 border-t px-4 py-3 md:flex-nowrap md:px-6" style={{ borderColor: 'var(--border)' }}>
+        {error && <span className="text-sm text-red-400 wrap-anywhere md:wrap-normal">{error}</span>}
         <button
           onClick={handleSave}
           disabled={saving}

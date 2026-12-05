@@ -550,14 +550,16 @@
   color: var(--accent);
 }
 
-/* Também os botões da confirmação do bloco Propriedades (.vault-prop-btn). */
+/* Também os botões da confirmação do bloco Propriedades (.vault-prop-btn). As cores são os tokens
+   dos botões (--accent-text e --accent-strong, em globals.css), que passam em 4,5:1 em repouso e
+   no hover nos dois temas; o --accent puro não passa. */
 .vault-comment-btn,
 .vault-properties .vault-prop-btn {
   font-size: 0.8rem;
   font-weight: 500;
-  color: var(--accent);
+  color: var(--accent-text);
   background: transparent;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--accent-text);
   border-radius: 999px;
   padding: 0.25rem 0.8rem;
   cursor: pointer;
@@ -566,11 +568,13 @@
 .vault-comment-btn:hover:not(:disabled),
 .vault-properties .vault-prop-btn:hover:not(:disabled) { background: var(--accent-bg); }
 .vault-comment-btn.is-primary,
-.vault-properties .vault-prop-btn.is-primary { background: var(--accent); color: #fff; }
+.vault-properties .vault-prop-btn.is-primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
 .vault-comment-btn.is-primary:hover:not(:disabled),
-.vault-properties .vault-prop-btn.is-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
+.vault-properties .vault-prop-btn.is-primary:hover:not(:disabled) { background: var(--accent-strong); filter: brightness(1.1); }
 .vault-comment-btn.is-danger { color: #dc2626; border-color: #dc2626; }
-.vault-comment-btn.is-danger:hover:not(:disabled) { background: rgba(220, 38, 38, 0.12); }
+/* No claro, o vermelho sobre a tinta do hover dava 4,0:1: o texto escurece no mesmo matiz (4,8:1).
+   O escuro mantém o seu, mais abaixo. */
+.vault-comment-btn.is-danger:hover:not(:disabled) { background: rgba(220, 38, 38, 0.12); color: #c42222; }
 .vault-comment-btn:disabled { opacity: 0.45; cursor: default; }
 .vault-comment-btn:focus-visible,
 .vault-properties .vault-prop-btn:focus-visible,
@@ -616,6 +620,7 @@
 .vault-comments .vault-comment-error { margin: 0; font-size: 0.8rem; color: #dc2626; }
 .dark .vault-comments .vault-comment-error { color: #f87171; }
 .dark .vault-comment-btn.is-danger { color: #f87171; border-color: #f87171; }
+.dark .vault-comment-btn.is-danger:hover:not(:disabled) { color: #f87171; }
 
 /* ─── Vault Content: Callouts & Canvas ─── */
 

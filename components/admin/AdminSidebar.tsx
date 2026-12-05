@@ -13,8 +13,8 @@ export function AdminSidebar() {
     { href: '/', label: t('admin.nav.back') },
   ]
   return (
-    <aside className="flex w-[200px] flex-shrink-0 flex-col border-r px-2 py-4 gap-1" style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}>
-      <p className="mb-2 px-3 text-[0.68rem] font-semibold uppercase tracking-widest text-[var(--text-muted)]">{t('admin.nav.section')}</p>
+    <aside className="flex w-full flex-shrink-0 flex-row flex-wrap items-center gap-1 border-b px-2 py-2 md:w-[200px] md:flex-col md:flex-nowrap md:items-stretch md:border-b-0 md:border-r md:py-4" style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}>
+      <p className="mb-2 hidden px-3 text-[0.68rem] font-semibold uppercase tracking-widest text-[var(--text-muted)] md:block">{t('admin.nav.section')}</p>
       {items.map((item) => (
         <Link
           key={item.href}
