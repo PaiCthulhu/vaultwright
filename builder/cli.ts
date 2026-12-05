@@ -26,6 +26,10 @@ export function parseArgs(argv: string[]): CliArgs {
 
 const MAX_FAILURE_LINE = 300
 
+// O começo da linha de resumo. O admin a reconhece por ele e mostra o motivo com um rótulo traduzido
+// (`lib/build-failure.ts`); por isso o cliente importa este módulo, que não pode importar nada do Node.
+export const FAILURE_PREFIX = 'Build falhou:'
+
 // Uma linha que diga o erro, para o fim da saída de um build que falhou: quem lê só a última
 // linha (o "Build all" do admin) veria o fecho do objeto que o Node imprime. A primeira linha
 // não vazia da mensagem, com o nome antes quando não é `Error`; sem mensagem, o nome. Nunca lança.
@@ -41,14 +45,14 @@ export function failureLine(err: unknown): string {
   } catch {
     text = 'erro sem descrição'
   }
-  const line = `Build falhou: ${text}`
+  const line = `${FAILURE_PREFIX} ${text}`
   return line.length > MAX_FAILURE_LINE ? line.slice(0, MAX_FAILURE_LINE - 1) + '…' : line
 }
 
 // O fim do caminho de erro do CLI: o erro inteiro (com a pilha, para o log) e, por último, a linha
 // de resumo.
 export function reportFailure(err: unknown, log: (...args: unknown[]) => void = console.error): void {
-  log('Build falhou:', err)
+  log(FAILURE_PREFIX, err)
   log(failureLine(err))
 }
 

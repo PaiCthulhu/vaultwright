@@ -422,6 +422,7 @@ export const en: Record<string, string> = {
   'admin.buildAll.statusOk': 'OK',
   'admin.buildAll.statusError': 'Error',
   'admin.buildAll.errNetwork': 'Network error',
+  'admin.buildAll.failedReason': 'Build failed: {reason}',
 
   // ── Admin: vault detail panel ──
   'admin.vaultDetail.editTitle': 'Edit — {name}',

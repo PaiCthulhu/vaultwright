@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react'
 import { slugify } from '@/lib/slugify'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import { useReturnFocus } from './useReturnFocus'
+import { lastOutputLine, summaryReason } from '@/lib/build-failure'
 import type { VaultRow } from '@/lib/vault-admin'
 
 interface Props {
@@ -110,11 +111,12 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
       const res = await fetch(`/api/admin/vaults/${vault.slug}/rebuild`, { method: 'POST' })
       const data = await res.json().catch(() => ({}))
       if (res.ok && data.ok) {
-        const tail = data.output ? String(data.output).trim().split('\n').pop() : ''
+        const tail = lastOutputLine(data.output)
         setRebuildMsg({ kind: 'ok', text: t('admin.vaultDetail.buildDone', { tail: tail ? ' ' + tail : '' }) })
       } else {
+        // O rótulo já diz que o build falhou: da linha de resumo do builder, só o motivo.
         const detail =
-          data.error || (data.output ? String(data.output).trim().split('\n').pop() : '') || t('admin.vaultDetail.buildFailedDefault')
+          data.error || (summaryReason(data.output) ?? lastOutputLine(data.output)) || t('admin.vaultDetail.buildFailedDefault')
         setRebuildMsg({ kind: 'error', text: t('admin.vaultDetail.buildFailed', { detail }) })
       }
     } catch {

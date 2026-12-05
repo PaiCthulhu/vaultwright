@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import { summarizeStatuses, type BuildStatus } from '@/lib/build-all-status'
+import { lastOutputLine, summaryReason } from '@/lib/build-failure'
 import { useReturnFocus } from './useReturnFocus'
 
 interface VaultRef {
@@ -21,11 +22,6 @@ interface Row {
   name: string
   status: BuildStatus
   detail?: string
-}
-
-function lastLine(output: unknown): string {
-  if (!output) return ''
-  return String(output).trim().split('\n').pop() ?? ''
 }
 
 export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
@@ -60,6 +56,14 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
     }
   }, [])
 
+  // Com a linha de resumo do builder, o motivo vai com o rótulo traduzido (a linha começa com um
+  // prefixo em português); sem ela, a última linha não vazia, como vem.
+  function failureDetail(output: unknown): string {
+    const reason = summaryReason(output)
+    if (reason === null) return lastOutputLine(output)
+    return reason && t('admin.buildAll.failedReason', { reason })
+  }
+
   function patch(slug: string, changes: Partial<Row>) {
     setRows((prev) => prev.map((r) => (r.slug === slug ? { ...r, ...changes } : r)))
   }
@@ -82,7 +86,7 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
           if (res.ok && data.ok) {
             patch(v.slug, { status: 'ok' })
           } else {
-            patch(v.slug, { status: 'error', detail: data.error || lastLine(data.output) })
+            patch(v.slug, { status: 'error', detail: data.error || failureDetail(data.output) })
           }
         } catch {
           patch(v.slug, { status: 'error', detail: t('admin.buildAll.errNetwork') })

@@ -421,6 +421,7 @@ export const ptBR: Record<string, string> = {
   'admin.buildAll.statusOk': 'OK',
   'admin.buildAll.statusError': 'Erro',
   'admin.buildAll.errNetwork': 'Erro de rede',
+  'admin.buildAll.failedReason': 'Falha no build: {reason}',
 
   // ── Admin: painel de detalhe do vault ──
   'admin.vaultDetail.editTitle': 'Editar — {name}',
