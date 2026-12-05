@@ -45,6 +45,18 @@ const sample = (over: Partial<PendingOperation> = {}): PendingOperation => ({
 })
 
 describe('pendência', () => {
+  it('a falha aceita a forma antiga (texto) e a nova (código com detail); detail que não é texto é malformada', async () => {
+    const failures = [{ path: 'A', reason: 'Texto antigo' }, { path: 'B', reason: 'note-unreadable', detail: 'EIO' }]
+    await createPending('v', sample({ failures }))
+    const r = await readPending('v')
+    expect(r.kind === 'ok' && r.pending.failures).toEqual(failures)
+    const file = pendingFile('v')
+    const bad = JSON.parse(fs.readFileSync(file, 'utf8'))
+    bad.failures = [{ path: 'B', reason: 'x', detail: 3 }]
+    fs.writeFileSync(file, JSON.stringify(bad))
+    expect(await readPending('v')).toEqual({ kind: 'malformed' })
+  })
+
   it('fica em data/<slug>/ e nasce com criação exclusiva', async () => {
     expect(pendingFile('test-vault')).toBe(path.join(root, 'data', 'test-vault', 'pending-operation.json'))
     expect(await createPending('test-vault', sample())).toBe(true)

@@ -55,7 +55,8 @@ export function isOpStatus(v: unknown): v is OpStatus {
     optionalCount(v.written) && isCount(v.total) && (v.base === undefined || typeof v.base === 'string') && (v.id === undefined || typeof v.id === 'string') &&
     (v.op === undefined || (isObject(v.op) && typeof v.op.kind === 'string' && typeof v.op.key === 'string')) &&
     Array.isArray(v.failures) &&
-    v.failures.every(f => isObject(f) && typeof f.path === 'string' && typeof f.reason === 'string')
+    v.failures.every(f => isObject(f) && typeof f.path === 'string' && typeof f.reason === 'string' &&
+      (f.detail === undefined || typeof f.detail === 'string'))
 }
 
 export function isOpPreview(v: unknown): v is OpPreview {

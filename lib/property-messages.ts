@@ -10,6 +10,9 @@ export const CONFIG_UNREADABLE = 'A configuração de propriedades do vault não
 // Cor personalizada de uma opção com hex que não é `#rrggbb` ou opacidade fora de 0 a 100 (400).
 export const CUSTOM_COLOR_INVALID = 'Cor personalizada inválida'
 
+// A rede de segurança de uma gravação que não leria de volta o que escreveu (422).
+export const WRITE_NOT_VERIFIED = 'A gravação foi cancelada: o resultado não conferiu'
+
 // Erro com o status HTTP que a rota devolve. `extra` vai junto no corpo da resposta; `options.cause`
 // é o erro de origem (o de leitura ou o de gravação), só para quem chama no servidor.
 export class PropertyError extends Error {

@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
-import type { CreatableFormat, OpPreview, OpStatus, PropertyOp } from '@/lib/property-ops'
+import type { CreatableFormat, FailureCode, OpPreview, OpStatus, PropertyOp } from '@/lib/property-ops'
 import type { BaseConfigState, ConfigChange } from '@/lib/property-config'
 import {
   fetchBaseConfig, fetchOperation, patchBaseConfig, previewResume, resumeOp, watchOperation,
@@ -26,6 +26,18 @@ const REFUSALS = new Set([
   'name', 'reserved', 'exists', 'filter', 'protected', 'readonly', 'title-property', 'nested', 'other-base',
   'other-type', 'unsupported-base', 'orphan', 'pending', 'running', 'disabled', 'option',
 ])
+// Os códigos de `FailureCode` que a faixa traduz (`propertyOps.failure.<código>`); um dicionário
+// completo é provado por teste contra `FAILURE_MESSAGES`.
+const FAILURES: ReadonlySet<string> = new Set<FailureCode>([
+  'no-frontmatter', 'unreadable', 'duplicate-key', 'not-a-map', 'missing-key', 'anchor', 'unsupported',
+  'verify-failed', 'two-spellings', 'new-name-taken', 'nested-value', 'image-value', 'list-not-rewritable',
+  'not-text', 'text-line-break', 'text-too-long', 'not-number', 'not-boolean', 'not-date', 'not-datetime',
+  'not-list', 'item-line-break', 'item-empty', 'item-too-long', 'item-repeated', 'note-missing',
+  'note-not-utf8', 'note-unreadable', 'note-changed', 'pending-not-saved', 'write-error', 'recheck-failed',
+  'unsupported-base', 'base-not-found', 'plan-unreadable', 'unchecked', 'untreated', 'base-missing',
+  'base-not-utf8', 'base-unsafe', 'base-changed', 'config-unreadable', 'types-changed', 'config-changed',
+  'option-exists', 'color-invalid',
+])
 const SKIPPED = new Set(['conflict', 'hidden', 'unreadable'])
 const WARNINGS = new Set(['formula', 'view-filter', 'base-file'])
 const KINDS = new Set(['create', 'rename', 'duplicate', 'retype', 'delete', 'rename-option', 'delete-option'])
@@ -40,6 +52,16 @@ export function refusalText(t: TFunc, code: string, detail?: string, option = fa
   const text = option && Object.hasOwn(OPTION_REFUSALS, code) ? t(OPTION_REFUSALS[code])
     : REFUSALS.has(code) ? t('propertyOps.refusal.' + code) : t('propertyOps.error.refused')
   return detail ? `${text}: ${detail}` : text
+}
+
+/**
+ * O motivo de uma falha de nota: o código traduzido na língua da tela; um motivo que não é código
+ * (pendência gravada antes, em texto) aparece como está. O `detail` é o código de erro do sistema,
+ * sem tradução.
+ */
+export function reasonText(t: TFunc, f: { reason: string; detail?: string }): string {
+  const text = FAILURES.has(f.reason) ? t('propertyOps.failure.' + f.reason) : f.reason
+  return f.detail ? `${text} (${f.detail})` : text
 }
 
 /** `option`: a falha é de uma mudança de opção (o 400 é o nome de opção inválido). */
@@ -467,7 +489,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
           className="vault-prop-op-failures"
           aria-label={t(s.state === 'done' ? 'propertyOps.op.notCompletedList' : 'propertyOps.op.failures')}
         >
-          {s.failures.map((f, i) => <li key={i}>{`${f.path}: ${f.reason}`}</li>)}
+          {s.failures.map((f, i) => <li key={i}>{`${f.path}: ${reasonText(t, f)}`}</li>)}
         </ul>
       ) : null}
       {notice && !flow ? <p className="vault-prop-error" role="alert">{t('propertyOps.error.other-operation')}</p> : null}

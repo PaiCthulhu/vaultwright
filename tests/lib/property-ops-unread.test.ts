@@ -130,7 +130,7 @@ describe('nota do grupo que não se lê', () => {
     block('Games/B.md')
     const s = await run(DELETE)
     expect(s).toMatchObject({ state: 'incomplete', total: 3, done: 2 })
-    expect(s.failures).toEqual([{ path: 'Games/B', reason: 'A nota não pôde ser lida (EIO)' }])
+    expect(s.failures).toEqual([{ path: 'Games/B', reason: 'note-unreadable', detail: 'EIO' }])
     expect(pending()).toMatchObject({ notes: ['Games/A', 'Games/B', 'Games/C'], remaining: ['Games/B'] })
     expect(types()).toEqual({ status: 'text' })
     release()
@@ -147,7 +147,7 @@ describe('nota do grupo que não se lê', () => {
     await run(DUP)
     expect(await previewContinue(v.vault)).toMatchObject({ total: 1, changed: 0, skipped: [{ reason: 'unreadable', count: 1 }] })
     const s = await resume()
-    expect(s).toMatchObject({ state: 'incomplete', failures: [{ path: 'Games/B', reason: 'A nota não pôde ser lida (EIO)' }] })
+    expect(s).toMatchObject({ state: 'incomplete', failures: [{ path: 'Games/B', reason: 'note-unreadable', detail: 'EIO' }] })
     release()
     expect((await resume()).state).toBe('done')
     expect(v.read('Games/B.md')).toContain('status (cópia): todo')
@@ -196,6 +196,13 @@ describe('nota do grupo que não se lê', () => {
     expect(s.failures.map(f => f.path)).toEqual(['Games/B'])
     expect(hasPending()).toBe(false)
     expect(getOperation('v').state).toBe('done')
+  })
+
+  it('Abandonar lista a nota não lida com o código e o detail', async () => {
+    block('Games/B.md')
+    await run(DELETE)
+    const s = await abandonOperation(v.vault)
+    expect(s.failures).toContainEqual({ path: 'Games/B', reason: 'note-unreadable', detail: 'EIO' })
   })
 
   it('a aba de uma mãe que não se lê continua fora do grupo', async () => {

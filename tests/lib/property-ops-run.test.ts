@@ -249,7 +249,7 @@ describe('falhas e recusas na execução', () => {
     const s = await run(v, { kind: 'delete', key: 'genre' }, 30)
     expect(s.state).toBe('incomplete')
     expect(s.failures.map(f => f.path)).toEqual(['Games/N08', 'Games/N09'])
-    expect(s.failures[1].reason).toMatch(/mais de uma grafia/)
+    expect(s.failures[1].reason).toBe('two-spellings')
     expect(v.read('Games/N08.md')).toBe(anchored)
     expect(v.read('Games/N09.md')).toBe(twice)
     expect(v.read('Games/N10.md')).toBe(note('rating: 10\nstatus: todo\n'))
@@ -325,7 +325,26 @@ describe('concorrência e retomada', () => {
       if (p === 'Games/N14') v.write('Games/N14.md', note(`status: v${++n}\nrating: 14\n`))
     }
     const s = await run(v, { kind: 'rename', key: 'rating', to: 'nota' })
-    expect(s.failures).toEqual([{ path: 'Games/N14', reason: 'A nota mudou enquanto era gravada' }])
+    expect(s.failures).toStrictEqual([{ path: 'Games/N14', reason: 'note-changed' }])
+    expect(fs.readFileSync(pendingPath(), 'utf8')).not.toContain('"detail"')
+  })
+
+  it('erro do sistema ao gravar a nota: a falha leva o código no detail, na pendência também', async () => {
+    opHooks.beforeCommit = p => {
+      if (p === 'Games/N14') throw Object.assign(new Error('EIO'), { code: 'EIO' })
+    }
+    const s = await run(v, { kind: 'rename', key: 'rating', to: 'nota' })
+    expect(s.failures).toStrictEqual([{ path: 'Games/N14', reason: 'write-error', detail: 'EIO' }])
+    expect(fs.readFileSync(pendingPath(), 'utf8')).toContain('"detail": "EIO"')
+  })
+
+  it('erro com code que não é texto (como o de DOMException): a falha sai sem a chave detail', async () => {
+    opHooks.beforeCommit = p => {
+      if (p === 'Games/N14') throw Object.assign(new Error('numérico'), { code: 20 })
+    }
+    const s = await run(v, { kind: 'rename', key: 'rating', to: 'nota' })
+    expect(s.failures).toStrictEqual([{ path: 'Games/N14', reason: 'write-error' }])
+    expect(fs.readFileSync(pendingPath(), 'utf8')).not.toContain('"detail"')
   })
 
   it('interrupção e Continuar em outra instância: resultado igual ao da operação sem interrupção', async () => {
@@ -602,8 +621,8 @@ describe('rodada de correção: estado, pendência e configuração', () => {
     const n12 = v.read('Games/N12.md')
     const s = await abandonOperation(v.vault)
     expect(s.state).toBe('done')
-    expect(s.failures[0]).toEqual({ path: BASE, reason: expect.stringMatching(/plano da operação não pôde ser lido/) })
-    expect(s.failures.some(f => f.path === 'Games/N12' && f.reason === 'Não conferida')).toBe(true)
+    expect(s.failures[0]).toEqual({ path: BASE, reason: 'plan-unreadable' })
+    expect(s.failures.some(f => f.path === 'Games/N12' && f.reason === 'unchecked')).toBe(true)
     expect(fs.existsSync(pendingPath())).toBe(false)
     expect(v.read('Games/N12.md')).toBe(n12)
     expect(vaultwrightText()).toBe(config)
@@ -824,7 +843,7 @@ describe('segunda rodada de correção', () => {
       await continueOperation(v.vault, ALL_LOST)
       expect((await operationDone('v')).state).toBe('incomplete')
       const s = await abandonOperation(v.vault)
-      expect(s).toMatchObject({ state: 'done', failures: [{ path: BASE }] })
+      expect(s).toMatchObject({ state: 'done', failures: [{ path: BASE, reason: 'base-unsafe' }] })
       expect((await previewOperation(v.vault, BASE, { kind: 'create', key: 'zz', format: 'text' })).refusal).toBeUndefined()
     })
 
@@ -1091,6 +1110,7 @@ describe('segunda rodada de correção', () => {
       const s = await abandonOperation(v.vault)
       expect(s.state).toBe('done')
       expect(s.failures.map(f => f.path).sort()).toEqual(['.obsidian/types.json', '.vaultwright/properties.json'])
+      expect(s.failures.map(f => f.reason)).toEqual(['config-unreadable', 'config-unreadable'])
       // O resto do passo do `types.json` foi feito.
       expect(types(v)).toEqual({ rating: 'number', nota: 'number' })
     })
@@ -1130,7 +1150,7 @@ describe('segunda rodada de correção', () => {
       it('a declaração que não pôde sair é listada, e a pendência sai', async () => {
         v.write('.obsidian/types.json', '{')
         const s = await abandonOperation(v.vault)
-        expect(s).toMatchObject({ state: 'done', failures: [{ path: '.obsidian/types.json' }] })
+        expect(s).toMatchObject({ state: 'done', failures: [{ path: '.obsidian/types.json', reason: 'config-unreadable' }] })
         expect(fs.existsSync(pendingPath())).toBe(false)
       })
 
@@ -1162,7 +1182,7 @@ describe('segunda rodada de correção', () => {
       const s = await abandonOperation(v.vault)
       off()
       expect(s.state).toBe('incomplete')
-      expect(s.failures).toContainEqual({ path: BASE, reason: 'O .base mudou enquanto era gravado' })
+      expect(s.failures).toContainEqual({ path: BASE, reason: 'base-changed' })
       expect((await abandonOperation(v.vault)).state).toBe('done')
     })
   })
@@ -1440,7 +1460,7 @@ describe('ordem da base nas notas que a operação grava', () => {
     p.plan.order = ['rating', 7]
     fs.writeFileSync(pendingPath(), JSON.stringify(p, null, 2))
     const s = await abandonOperation(v.vault)
-    expect(s.failures[0]).toEqual({ path: BASE, reason: expect.stringMatching(/plano da operação não pôde ser lido/) })
+    expect(s.failures[0]).toEqual({ path: BASE, reason: 'plan-unreadable' })
   })
 })
 

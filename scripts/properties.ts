@@ -27,6 +27,7 @@ import {
   abandonOperation,
   continueOperation,
   describeBases,
+  failureMessage,
   getOperation,
   isConfigFailure,
   isCreatableFormat,
@@ -84,7 +85,7 @@ const refusalText = (code: Parameters<typeof refusalMessage>[0], detail?: string
 
 function printStatus(out: Out, s: OpStatus): void {
   out(`Estado: ${s.state}${s.base ? ` em ${s.base}` : ''}${s.total > 0 ? `, ${s.done}/${s.total} notas` : ''}`)
-  for (const f of s.failures) out(`  falha: ${f.path}: ${f.reason}`)
+  for (const f of s.failures) out(`  falha: ${f.path}: ${failureMessage(f)}`)
 }
 
 function requireString(v: string | undefined, flag: string): string {
@@ -201,7 +202,7 @@ async function runCommand(command: string, vault: VaultConfig, values: Record<st
     out('Operação abandonada.')
     const config = s.failures.filter(f => isConfigFailure(s, f))
     for (const f of s.failures) {
-      out(`  ${config.includes(f) ? 'configuração não gravada' : 'ficou sem a operação'}: ${f.path}: ${f.reason}`)
+      out(`  ${config.includes(f) ? 'configuração não gravada' : 'ficou sem a operação'}: ${f.path}: ${failureMessage(f)}`)
     }
     const built = await waitBuild(out, operationRebuild(vault.slug))
     return config.length === 0 && built ? 0 : 1

@@ -199,6 +199,26 @@ describe('scripts/properties.ts', () => {
     expect(fs.existsSync(path.join(root, 'data', 'v', 'pending-operation.json'))).toBe(false)
   })
 
+  it('o status mostra o motivo no texto de hoje, com o código do sistema entre parênteses, e o antigo como está', async () => {
+    v.write('Games/N4.md', note('status: todo\nrating: 4\nx: 1\nX: 2\n'))
+    expect(await cli('rename', '--vault', 'v', '--base', BASE, '--key', 'x', '--to', 'y', '--yes')).toBe(1)
+    expect(output()).toContain('  falha: Games/N4: A nota tem a propriedade em mais de uma grafia')
+    const file = path.join(root, 'data', 'v', 'pending-operation.json')
+    const p = JSON.parse(fs.readFileSync(file, 'utf8'))
+    p.failures = [
+      { path: 'Games/N4', reason: 'two-spellings' },
+      { path: 'Games/N3', reason: 'note-unreadable', detail: 'EIO' },
+      { path: 'Games/N2', reason: 'Texto antigo' },
+    ]
+    fs.writeFileSync(file, JSON.stringify(p, null, 2))
+    forgetOpsState()
+    lines = []
+    await cli('continue', '--vault', 'v')
+    expect(output()).toContain('  falha: Games/N4: A nota tem a propriedade em mais de uma grafia')
+    expect(output()).toContain('  falha: Games/N3: A nota não pôde ser lida (EIO)')
+    expect(output()).toContain('  falha: Games/N2: Texto antigo')
+  })
+
   it('continue sem --yes e sem pendência legível sai 1, sem gravar', async () => {
     const before = tree(root)
     expect(await cli('continue', '--vault', 'v')).toBe(1)
@@ -233,7 +253,7 @@ describe('scripts/properties.ts', () => {
     agePending(root, 'v')
     lines = []
     expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(0)
-    expect(output()).toContain('ficou sem a operação: Games/N4')
+    expect(output()).toContain('ficou sem a operação: Games/N4: A nota tem a propriedade em mais de uma grafia')
     expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(1)
   })
 
@@ -290,7 +310,7 @@ describe('scripts/properties.ts', () => {
     expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(1)
     expect(output()).toContain('Operação abandonada.')
     expect(output()).toContain(`configuração não gravada: ${BASE}: `)
-    expect(output()).toContain('ficou sem a operação: Games/N4')
+    expect(output()).toContain('ficou sem a operação: Games/N4: A nota tem a propriedade em mais de uma grafia')
     expect(runRebuild).toHaveBeenCalledTimes(1)
     expect(fs.existsSync(file)).toBe(false)
   })

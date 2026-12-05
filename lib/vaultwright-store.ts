@@ -24,7 +24,7 @@ import { isValidOptionName, matchBaseEntry, orphanEntries, type BaseView, type P
 import { isChipColor, type ChipColor } from '@/lib/property-color'
 import { nearestChipColor, validCustom, type CustomColor } from '@/lib/custom-color'
 import { findKey, foldKey, nfc } from '@/lib/nfc'
-import { CONFIG_UNREADABLE, CUSTOM_COLOR_INVALID, PropertyError } from '@/lib/property-messages'
+import { CONFIG_UNREADABLE, CUSTOM_COLOR_INVALID, PropertyError, WRITE_NOT_VERIFIED } from '@/lib/property-messages'
 import { getBases } from '@/lib/vault'
 import { codeOf, overLocks, replaceFileIfUnchanged, writeNewFile } from '@/lib/vault-write'
 
@@ -465,6 +465,9 @@ export function optionSeed(config: GeneralConfig, key: string, used: readonly st
   for (const [name, color] of colors) add(name, color)
   return out
 }
+
+// A gravação que perdeu a corrida com outro escritor (409): o motor a reconhece pelo texto.
+export const CONFIG_CHANGED = 'A configuração de propriedades mudou enquanto era gravada'
 
 /** A mensagem de renomear uma opção para um nome que já está na lista. */
 export const OPTION_EXISTS = 'Já existe uma opção com esse nome nesta propriedade'
@@ -1113,7 +1116,7 @@ export async function updateVaultwright(
     const bytes = Buffer.from(draft.serialize(), 'utf8')
     // Rede de segurança: o que se grava tem de ser uma v2 que o build lê.
     if (parseSnapshot(bytes)?.config?.version !== 2) {
-      throw new PropertyError(422, 'A gravação foi cancelada: o resultado não conferiu')
+      throw new PropertyError(422, WRITE_NOT_VERIFIED)
     }
 
     if (snap.bytes === null) {
@@ -1135,5 +1138,5 @@ export async function updateVaultwright(
       return { version: sha1(bytes) }
     }
   }
-  throw new PropertyError(409, 'A configuração de propriedades mudou enquanto era gravada')
+  throw new PropertyError(409, CONFIG_CHANGED)
 }

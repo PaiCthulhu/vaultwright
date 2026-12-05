@@ -17,7 +17,7 @@ import { setTimeout as sleep } from 'timers/promises'
 import type { PropertyType } from '@/builder/types'
 import { PROPERTY_TYPES, parseObsidianTypes } from '@/builder/property-types'
 import { findKey } from '@/lib/nfc'
-import { CONFIG_UNREADABLE, PropertyError } from '@/lib/property-messages'
+import { CONFIG_UNREADABLE, PropertyError, WRITE_NOT_VERIFIED } from '@/lib/property-messages'
 import { codeOf, overLocks, replaceFileIfUnchanged, writeNewFile } from '@/lib/vault-write'
 import {
   BOM,
@@ -35,6 +35,9 @@ import {
   type JObject,
   type JValue,
 } from '@/lib/vaultwright-store'
+
+// A gravação que perdeu a corrida com outro escritor (409): o motor a reconhece pelo texto.
+export const TYPES_CHANGED = 'O .obsidian/types.json mudou enquanto era gravado'
 
 const DIR = '.obsidian'
 const FILE = 'types.json'
@@ -256,7 +259,7 @@ export async function updateObsidianTypes(vaultPath: string, mutate: (t: Mutable
     // Rede de segurança: o que se grava tem de ser um types.json que o build lê.
     const check = parseSnapshot(bytes)
     if (typeof check === 'string' || parseObsidianTypes(check.text) === null) {
-      throw new PropertyError(422, 'A gravação foi cancelada: o resultado não conferiu')
+      throw new PropertyError(422, WRITE_NOT_VERIFIED)
     }
 
     if (snap.bytes === null) {
@@ -272,5 +275,5 @@ export async function updateObsidianTypes(vaultPath: string, mutate: (t: Mutable
     }
     if (await replaceFileIfUnchanged(abs, bytes, snap.bytes, () => obsidianTypesHooks.beforeCommit(abs))) return true
   }
-  throw new PropertyError(409, 'O .obsidian/types.json mudou enquanto era gravado')
+  throw new PropertyError(409, TYPES_CHANGED)
 }

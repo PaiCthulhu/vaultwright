@@ -53,10 +53,12 @@ import { renameBaseKey, removeBaseKey } from '@/lib/base-edit'
 import {
   editFrontmatterValue,
   readFrontmatterData,
+  VALUE_ERRORS,
   validateEditValue,
   yamlString,
   type EditRefusal,
   type EditResult,
+  type ValueError,
 } from '@/lib/frontmatter-edit'
 import {
   duplicateFrontmatterKey,
@@ -67,9 +69,9 @@ import {
   reorderFrontmatterKeys,
 } from '@/lib/frontmatter-structure'
 import { findKey, foldKey, nfc } from '@/lib/nfc'
-import { updateObsidianTypes, type MutableTypes } from '@/lib/obsidian-types'
+import { TYPES_CHANGED, updateObsidianTypes, type MutableTypes } from '@/lib/obsidian-types'
 import { convertValue, hasSeconds, keepsSeconds, type CreatableFormat } from '@/lib/property-convert'
-import { PropertyError } from '@/lib/property-messages'
+import { CONFIG_UNREADABLE, CUSTOM_COLOR_INVALID, PropertyError, WRITE_NOT_VERIFIED } from '@/lib/property-messages'
 import { chipColor, isChipColor, type ChipColor } from '@/lib/property-color'
 import {
   STAMP_EVERY_MS,
@@ -88,7 +90,7 @@ import {
 import { MAX_EDIT_ATTEMPTS, readPropertyConfig } from '@/lib/property-store'
 import { scannedVaultFile } from '@/lib/pending-page'
 import { runRebuild, type RebuildResult } from '@/lib/rebuild'
-import { decodeUtf8, optionList, readVaultwright, updateVaultwright } from '@/lib/vaultwright-store'
+import { CONFIG_CHANGED, OPTION_EXISTS, decodeUtf8, optionList, readVaultwright, updateVaultwright } from '@/lib/vaultwright-store'
 import { codeOf, isLocked, overLocks, replaceFileIfUnchanged, withVaultLock } from '@/lib/vault-write'
 
 // ─── Tipos públicos ───────────────────────────────────────────────────────────
@@ -160,7 +162,7 @@ export interface OpStatus {
   /** Notas gravadas por esta operação, em todas as rodadas: o número do log. */
   written: number
   total: number
-  failures: { path: string; reason: string }[]
+  failures: OpFailure[]
 }
 
 export const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
@@ -196,6 +198,129 @@ export const OPTION_REFUSAL_MESSAGES: Partial<Record<RefusalCode, string>> = {
 export function refusalMessage(code: RefusalCode, op?: Pick<PropertyOp, 'kind'>): string {
   const option = op?.kind === 'rename-option' || op?.kind === 'delete-option'
   return (option ? OPTION_REFUSAL_MESSAGES[code] : undefined) ?? REFUSAL_MESSAGES[code]
+}
+
+// ─── Motivos de falha ─────────────────────────────────────────────────────────
+
+const BASE_MISSING = 'O .base não foi encontrado'
+const BASE_NOT_FOUND = 'Base não encontrada'
+const BASE_NOT_UTF8 = 'O .base não é UTF-8 válido'
+const BASE_UNSAFE =
+  'O .base não pôde ser reescrito com segurança; o filtro ficaria diferente ou a forma não é reconhecida'
+const BASE_CHANGED = 'O .base mudou enquanto era gravado'
+const UNREADABLE_PLAN = 'O plano da operação não pôde ser lido: nenhuma nota foi conferida nem convertida, e a configuração não foi gravada'
+
+/**
+ * O motivo de uma falha de nota ou de arquivo de configuração. A pendência e o status guardam o
+ * código (com o `detail` opcional, só o código de erro do sistema); o texto é de quem mostra: a faixa
+ * traduz na língua da tela e o script imprime `FAILURE_MESSAGES` (pt-BR).
+ */
+export type FailureCode =
+  // O que o editor de frontmatter recusa (`EditRefusal`)
+  | EditRefusal
+  | 'two-spellings'
+  | 'new-name-taken'
+  | 'nested-value'
+  | 'image-value'
+  | 'list-not-rewritable'
+  // O valor convertido não passa na validação (`VALUE_ERRORS`)
+  | ValueError
+  | 'note-missing'
+  | 'note-not-utf8'
+  | 'note-unreadable'
+  | 'note-changed'
+  | 'pending-not-saved'
+  | 'write-error'
+  | 'recheck-failed'
+  | 'unsupported-base'
+  | 'base-not-found'
+  | 'plan-unreadable'
+  | 'unchecked'
+  | 'untreated'
+  | 'base-missing'
+  | 'base-not-utf8'
+  | 'base-unsafe'
+  | 'base-changed'
+  | 'config-unreadable'
+  | 'types-changed'
+  | 'config-changed'
+  | 'option-exists'
+  | 'color-invalid'
+
+/** O texto pt-BR de cada código: o que o script imprime e a chave do mapa reverso de `failureOf`. */
+export const FAILURE_MESSAGES: Record<FailureCode, string> = {
+  'no-frontmatter': 'A nota não tem frontmatter',
+  unreadable: 'O frontmatter da nota não pôde ser lido',
+  'duplicate-key': 'O frontmatter da nota tem chave repetida',
+  'not-a-map': 'O frontmatter da nota não é um mapa de propriedades',
+  'missing-key': 'A propriedade não existe na nota',
+  anchor: 'A propriedade usa âncora ou alias do YAML e não pode ser reescrita',
+  unsupported: 'O frontmatter desta nota tem uma forma que não dá para reescrever com segurança',
+  'verify-failed': WRITE_NOT_VERIFIED,
+  'two-spellings': 'A nota tem a propriedade em mais de uma grafia',
+  'new-name-taken': 'A nota já tem a propriedade com o nome novo',
+  'nested-value': 'A propriedade tem valor aninhado',
+  'image-value': 'A propriedade cita imagem do vault',
+  'list-not-rewritable': 'A lista não pode ser reescrita sem mudar outros itens dela',
+  ...VALUE_ERRORS,
+  'note-missing': 'A nota não foi encontrada',
+  'note-not-utf8': 'A nota não é UTF-8 válido',
+  'note-unreadable': 'A nota não pôde ser lida',
+  'note-changed': 'A nota mudou enquanto era gravada',
+  'pending-not-saved': 'A pendência não pôde ser gravada',
+  'write-error': 'Erro ao gravar',
+  'recheck-failed': 'A nota não pôde ser conferida',
+  'unsupported-base': REFUSAL_MESSAGES['unsupported-base'],
+  'base-not-found': BASE_NOT_FOUND,
+  'plan-unreadable': UNREADABLE_PLAN,
+  unchecked: 'Não conferida',
+  untreated: 'Não tratada',
+  'base-missing': BASE_MISSING,
+  'base-not-utf8': BASE_NOT_UTF8,
+  'base-unsafe': BASE_UNSAFE,
+  'base-changed': BASE_CHANGED,
+  'config-unreadable': CONFIG_UNREADABLE,
+  'types-changed': TYPES_CHANGED,
+  'config-changed': CONFIG_CHANGED,
+  'option-exists': OPTION_EXISTS,
+  'color-invalid': CUSTOM_COLOR_INVALID,
+}
+
+/** Uma falha do status: `reason` é um `FailureCode` ou, numa pendência antiga, o texto. */
+export interface OpFailure {
+  path: string
+  reason: string
+  detail?: string
+}
+
+const isFailureCode = (reason: string): reason is FailureCode => Object.hasOwn(FAILURE_MESSAGES, reason)
+
+/** O texto pt-BR da falha: o do código (ou o próprio `reason`, se não é código) e o `detail` entre parênteses. */
+export function failureMessage(f: { reason: string; detail?: string }): string {
+  const text = isFailureCode(f.reason) ? FAILURE_MESSAGES[f.reason] : f.reason
+  return f.detail ? `${text} (${f.detail})` : text
+}
+
+// O código de um texto de erro que vem de outro módulo como `PropertyError`. `Map`, não objeto: a
+// chave é texto e `FAILURE_MESSAGES` não tem de ser indexada por ele.
+const CODE_OF_TEXT: ReadonlyMap<string, FailureCode> = new Map(
+  (Object.entries(FAILURE_MESSAGES) as [FailureCode, string][]).map(([code, text]) => [text, code]),
+)
+
+/** O código de erro do sistema (`EIO`, `EBUSY`…), só quando é texto não vazio: um `code` numérico não vira `detail`. */
+function systemCode(e: unknown): string | undefined {
+  const code: unknown = codeOf(e)
+  return typeof code === 'string' && code !== '' ? code : undefined
+}
+
+/** O motivo de uma falha antes de ter caminho: o código (ou o texto) e o `detail`, quando há. */
+type Failed = { reason: string; detail?: string }
+
+/** O motivo de um erro: `PropertyError` de texto conhecido vira código, desconhecido fica como texto. */
+function failureOf(e: unknown): Failed {
+  if (e instanceof PropertyError) return { reason: CODE_OF_TEXT.get(e.message) ?? e.message }
+  const code = systemCode(e)
+  return code ? { reason: 'write-error', detail: code } : { reason: 'write-error' }
 }
 
 export class OperationRefused extends Error {
@@ -319,6 +444,12 @@ const citesImage = (raw: unknown): boolean =>
   (typeof raw === 'string' && imageTarget(raw) !== null) ||
   (Array.isArray(raw) && raw.some(item => typeof item === 'string' && imageTarget(item) !== null))
 
+/** O motivo de uma nota que não se leu: sempre `note-unreadable`, e o código do sistema, quando há. */
+interface Unread {
+  reason: 'note-unreadable'
+  detail?: string
+}
+
 // Uma `.md` lida do disco. `frontmatter` é `{}` sem bloco ou com um que não se lê; aí `block` é o
 // texto bruto do bloco, quando há um (`blockCites`).
 interface VaultNote {
@@ -327,8 +458,8 @@ interface VaultNote {
   bytes: Buffer
   frontmatter: Record<string, unknown>
   block?: string
-  /** A nota não pôde ser lida: o motivo. `bytes` e `frontmatter` vêm vazios. */
-  unread?: string
+  /** A nota não pôde ser lida: o motivo (`note-unreadable`, com o código do sistema). `bytes` e `frontmatter` vêm vazios. */
+  unread?: Unread
 }
 
 const READ_BATCH = 32
@@ -355,15 +486,17 @@ async function* vaultNotes(vaultPath: string, ig?: VaultIgnore): AsyncGenerator<
   for (let i = 0; i < files.length; i += READ_BATCH) {
     const batch = files.slice(i, i + READ_BATCH)
     const read = await Promise.all(
-      batch.map(f => overLocks(() => fsp.readFile(f.absolutePath)).catch((e: unknown) => codeOf(e) || 'erro')),
+      batch.map(f => overLocks(() => fsp.readFile(f.absolutePath)).catch((e: unknown) => ({ code: systemCode(e) }))),
     )
     for (const [j, bytes] of read.entries()) {
-      if (bytes === 'ENOENT') continue
-      const f = batch[j]
-      if (typeof bytes === 'string') {
-        yield { path: f.relativePath, title: f.title, bytes: Buffer.alloc(0), frontmatter: {}, unread: `A nota não pôde ser lida (${bytes})` }
+      if ('code' in bytes && !Buffer.isBuffer(bytes)) {
+        if (bytes.code === 'ENOENT') continue
+        const f = batch[j]
+        const unread: Unread = bytes.code ? { reason: 'note-unreadable', detail: bytes.code } : { reason: 'note-unreadable' }
+        yield { path: f.relativePath, title: f.title, bytes: Buffer.alloc(0), frontmatter: {}, unread }
         continue
       }
+      const f = batch[j]
       const raw = bytes.toString('utf8').replace(/\r\n/g, '\n')
       const { frontmatter } = extractFrontmatter(raw, f.title)
       const block = Object.keys(frontmatter).length === 0 ? BLOCK_RE.exec(raw)?.[1] : undefined
@@ -412,7 +545,7 @@ export function resolveBasePath(all: readonly string[], base: string): string {
   if (all.includes(base)) return base
   const found = all.filter(b => foldKey(b) === foldKey(base))
   if (found.length === 1) return found[0]
-  throw new PropertyError(404, 'Base não encontrada')
+  throw new PropertyError(404, BASE_NOT_FOUND)
 }
 
 interface Analysis {
@@ -439,7 +572,7 @@ interface Analysis {
   /** Alguma `.md` do vault que se lê, `_comments/` inclusive, usa a chave? */
   usesKey: (key: string) => boolean
   /** As que não se leram e são, ou podem ser, do grupo: caminho → motivo. */
-  unread: Map<string, string>
+  unread: Map<string, Unread>
   /** Quantas não se leram e são, ou podem ser, de fora do grupo (sem `_comments/`). */
   unreadOutside: number
   /** Alguma `.md` do vault, `_comments/` inclusive, não se leu. */
@@ -481,7 +614,7 @@ async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
   // As não lidas: o caminho diz se a nota é do grupo quando o filtro não lê propriedade. A que talvez
   // seja entra nas duas contas.
   const unreadNotes = every.filter(n => n.unread !== undefined)
-  const unread = new Map<string, string>()
+  const unread = new Map<string, Unread>()
   let unreadOutside = 0
   let unreadConflicts = 0
   if (group.supported && unreadNotes.length > 0) {
@@ -922,30 +1055,18 @@ function usedOptions(uses: readonly { key: string; raw: unknown }[], config: Pro
 
 // ─── Uma nota ─────────────────────────────────────────────────────────────────
 
-const REFUSAL_REASONS: Record<EditRefusal, string> = {
-  'no-frontmatter': 'A nota não tem frontmatter',
-  unreadable: 'O frontmatter da nota não pôde ser lido',
-  'duplicate-key': 'O frontmatter da nota tem chave repetida',
-  'not-a-map': 'O frontmatter da nota não é um mapa de propriedades',
-  'missing-key': 'A propriedade não existe na nota',
-  anchor: 'A propriedade usa âncora ou alias do YAML e não pode ser reescrita',
-  unsupported: 'O frontmatter desta nota tem uma forma que não dá para reescrever com segurança',
-  'verify-failed': 'A gravação foi cancelada: o resultado não conferiu',
-}
-const TWO_SPELLINGS = 'A nota tem a propriedade em mais de uma grafia'
-
 // `value` (só ao trocar o formato): o valor que a nota passa a ter, lido de volta no tipo de destino.
 type NotePlan =
   | { kind: 'same' }
   | { kind: 'write'; text: string; lost: boolean; value?: PropertyValue }
-  | { kind: 'fail'; reason: string }
+  | { kind: 'fail'; reason: string; detail?: string }
 /** O valor que uma rodada anterior registrou na pendência antes de escrever a nota. */
 type Done = { value: PropertyValue }
 
 const SAME: NotePlan = { kind: 'same' }
-const fail = (reason: string): NotePlan => ({ kind: 'fail', reason })
+const fail = (reason: FailureCode): NotePlan => ({ kind: 'fail', reason })
 const fromEdit = (r: EditResult, lost = false): NotePlan =>
-  r.ok ? { kind: 'write', text: r.text, lost } : fail(REFUSAL_REASONS[r.reason])
+  r.ok ? { kind: 'write', text: r.text, lost } : fail(r.reason)
 
 function sameJson(a: unknown, b: unknown): boolean {
   if (typeof a === 'string' && typeof b === 'string') return nfc(a) === nfc(b)
@@ -981,7 +1102,7 @@ function planEdit(text: string, plan: OpPlan, done?: Done): NotePlan {
   let data: Record<string, unknown>
   if (read.ok) data = read.data
   else if (read.reason === 'no-frontmatter') data = {}
-  else return fail(REFUSAL_REASONS[read.reason])
+  else return fail(read.reason)
   const keys = Object.keys(data)
   const from = variantsOf(keys, plan.key)
 
@@ -996,40 +1117,40 @@ function planEdit(text: string, plan: OpPlan, done?: Done): NotePlan {
     case 'rename': {
       const to = plan.to!
       if (foldKey(to) === foldKey(plan.key)) {
-        if (from.length > 1) return fail(TWO_SPELLINGS)
+        if (from.length > 1) return fail('two-spellings')
         if (from.length === 0 || from[0] === to) return SAME
         return fromEdit(renameFrontmatterKey(text, from[0], to))
       }
-      if (from.length > 1) return fail(TWO_SPELLINGS)
+      if (from.length > 1) return fail('two-spellings')
       if (variantsOf(keys, to).length > 0) {
-        return from.length === 0 ? SAME : fail('A nota já tem a propriedade com o nome novo')
+        return from.length === 0 ? SAME : fail('new-name-taken')
       }
       if (from.length === 0) return SAME
       return fromEdit(renameFrontmatterKey(text, from[0], to))
     }
     case 'duplicate': {
-      if (from.length > 1) return fail(TWO_SPELLINGS)
+      if (from.length > 1) return fail('two-spellings')
       if (from.length === 0 || variantsOf(keys, plan.copy!).length > 0) return SAME
       return fromEdit(duplicateFrontmatterKey(text, from[0], plan.copy!))
     }
     case 'delete': {
-      if (from.length > 1) return fail(TWO_SPELLINGS)
+      if (from.length > 1) return fail('two-spellings')
       if (from.length === 0) return SAME
       return fromEdit(removeFrontmatterKey(text, from[0]), !isEmptyValue(data[from[0]]))
     }
     case 'retype': {
-      if (from.length > 1) return fail(TWO_SPELLINGS)
+      if (from.length > 1) return fail('two-spellings')
       if (from.length === 0) return SAME
       const key = from[0]
       const raw = data[key]
-      if (isNestedObject(raw)) return fail('A propriedade tem valor aninhado')
+      if (isNestedObject(raw)) return fail('nested-value')
       const target = plan.toType!
       const onDisk = normalizePropertyValue(target, raw)
       // Nota já no estado final, gravada logo antes de uma queda: tem o valor que a rodada
       // interrompida registrou, em qualquer grafia. Sem isso o Continuar converteria duas vezes
       // (`1e-7` lido como texto viraria vazio; `"2024-01-05"` viraria `05/01/2024`).
       if (done && !onDisk.mismatch && sameJson(onDisk.value, done.value)) return SAME
-      if (citesImage(raw)) return fail('A propriedade cita imagem do vault')
+      if (citesImage(raw)) return fail('image-value')
       // O tipo de partida é o do início (`fromType`, senão o inferido), não o do `types.json` de
       // agora: ao Continuar, ele já pode declarar o tipo novo.
       const type = plan.fromType ?? inferPropertyType(key, raw)
@@ -1037,13 +1158,13 @@ function planEdit(text: string, plan: OpPlan, done?: Done): NotePlan {
       const converted = convertValue({ type, value: current.value as PropertyValue, format: plan.fromFormat }, plan.format!)
       if (!onDisk.mismatch && sameJson(onDisk.value, converted.value)) return SAME
       const valid = validateEditValue(target, converted.value)
-      if (!valid.ok) return fail(valid.error)
+      if (!valid.ok) return { kind: 'fail', reason: CODE_OF_TEXT.get(valid.error) ?? valid.error }
       // Os segundos de uma data e hora só se perdem quando o resultado não os tem.
       const lost = converted.lost || (hasSeconds(raw) && !keepsSeconds(raw, valid.value))
       const r = fromEdit(editFrontmatterValue(text, key, { type: target, value: valid.value }), lost)
       if (r.kind !== 'write') return r
       const after = readFrontmatterData(r.text)
-      if (!after.ok) return fail(REFUSAL_REASONS[after.reason])
+      if (!after.ok) return fail(after.reason)
       return { ...r, value: normalizePropertyValue(target, after.data[key]).value as PropertyValue }
     }
     case 'rename-option':
@@ -1065,7 +1186,7 @@ function planOptionEdit(text: string, data: Record<string, unknown>, from: strin
   const to = plan.kind === 'rename-option' ? plan.to! : null
   const holds = (k: string, raw: unknown) =>
     Array.isArray(raw) ? raw.some(item => itemText(item) === option) : scalarText(k, raw, plan.fromType) === option
-  if (from.length > 1) return from.some(k => holds(k, data[k])) ? fail(TWO_SPELLINGS) : SAME
+  if (from.length > 1) return from.some(k => holds(k, data[k])) ? fail('two-spellings') : SAME
   if (from.length === 0) return SAME
   const key = from[0]
   const raw = data[key]
@@ -1073,7 +1194,7 @@ function planOptionEdit(text: string, data: Record<string, unknown>, from: strin
   if (!Array.isArray(raw)) {
     return fromEdit(editFrontmatterValue(text, key, { type: 'text', value: to }), to === null)
   }
-  if (isNestedObject(raw)) return fail('A propriedade tem valor aninhado')
+  if (isNestedObject(raw)) return fail('nested-value')
   const texts = raw.map(itemText)
   const edits = new Map<number, string | null>()
   let placed = to === null || texts.some(t => t === to)
@@ -1087,7 +1208,7 @@ function planOptionEdit(text: string, data: Record<string, unknown>, from: strin
   // A lista inteira de novo, em bloco: só quando os outros itens são textos. Saem as aspas, os
   // comentários de dentro da lista e os espaços nas pontas; o texto dos itens não muda.
   if (!raw.every((item, i) => edits.has(i) || (typeof item === 'string' && item.trim() !== ''))) {
-    return fail(LIST_NOT_REWRITABLE)
+    return fail('list-not-rewritable')
   }
   const next = raw.flatMap((item, i) => {
     if (!edits.has(i)) return [(item as string).trim()]
@@ -1097,26 +1218,23 @@ function planOptionEdit(text: string, data: Record<string, unknown>, from: strin
   return fromEdit(editFrontmatterValue(text, key, { type: 'multitext', value: next }), to === null)
 }
 
-const LIST_NOT_REWRITABLE = 'A lista não pode ser reescrita sem mudar outros itens dela'
-
-function errorText(e: unknown): string {
-  if (e instanceof PropertyError) return e.message
-  const code = codeOf(e)
-  return code ? `Erro ao gravar (${code})` : 'Erro ao gravar'
-}
-
-async function readNote(vaultPath: string, p: string, ig: VaultIgnore): Promise<{ abs: string; bytes: Buffer; text: string } | string> {
+// Devolve a nota lida ou, quando não dá, o código da falha (`failed`).
+async function readNote(
+  vaultPath: string,
+  p: string,
+  ig: VaultIgnore,
+): Promise<{ abs: string; bytes: Buffer; text: string } | { failed: FailureCode }> {
   const file = scannedVaultFile(vaultPath, `${p}.md`, ig)
-  if (!file) return 'A nota não foi encontrada'
+  if (!file) return { failed: 'note-missing' }
   const bytes = await overLocks(() => fsp.readFile(file.abs))
   try {
     return { abs: file.abs, bytes, text: decodeUtf8(bytes) }
   } catch {
-    return 'A nota não é UTF-8 válido'
+    return { failed: 'note-not-utf8' }
   }
 }
 
-type NoteOutcome = { kind: 'same' } | { kind: 'written' } | { kind: 'fail'; reason: string }
+type NoteOutcome = { kind: 'same' } | { kind: 'written' } | { kind: 'fail'; reason: string; detail?: string }
 
 interface NoteContext extends RunContext {
   /** O que a rodada interrompida tinha registrado (`PendingOperation.writing`). */
@@ -1129,11 +1247,11 @@ async function applyToNote(ctx: NoteContext, p: string): Promise<NoteOutcome> {
   try {
     for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
       const note = await readNote(ctx.vault.path, p, ctx.ig)
-      if (typeof note === 'string') return fail(note) as NoteOutcome
+      if ('failed' in note) return { kind: 'fail', reason: note.failed }
       const r = planNote(note.text, ctx.plan, ctx.done.get(p))
       if (r.kind !== 'write') return r
       if (r.value !== undefined && !(await ctx.recordWrite(p, r.value))) {
-        return { kind: 'fail', reason: 'A pendência não pôde ser gravada' }
+        return { kind: 'fail', reason: 'pending-not-saved' satisfies FailureCode }
       }
       const content = Buffer.from(r.text, 'utf8')
       if (await replaceFileIfUnchanged(note.abs, content, note.bytes, () => opHooks.beforeCommit(p))) {
@@ -1141,9 +1259,9 @@ async function applyToNote(ctx: NoteContext, p: string): Promise<NoteOutcome> {
         return { kind: 'written' }
       }
     }
-    return { kind: 'fail', reason: 'A nota mudou enquanto era gravada' }
+    return { kind: 'fail', reason: 'note-changed' satisfies FailureCode }
   } catch (e) {
-    return { kind: 'fail', reason: errorText(e) }
+    return { kind: 'fail', ...failureOf(e) }
   }
 }
 
@@ -1435,7 +1553,7 @@ interface RunContext {
   pending: PendingOperation
   slot: Slot
   /** As que não se leram na análise, com o motivo: não se aplicam. Ausente (Continuar): confere antes. */
-  unread?: Map<string, string>
+  unread?: Map<string, Unread>
   /** Quem pediu a rodada, para o log; ausente = quem começou. */
   by?: string
 }
@@ -1516,8 +1634,6 @@ function blockCites(block: string, key: string): boolean {
   })
 }
 
-const BASE_MISSING = 'O .base não foi encontrado'
-
 async function rewriteBaseFile(vault: VaultConfig, base: string, edit: (text: string) => { ok: true; text: string } | { ok: false }): Promise<void> {
   const abs = path.join(vault.path, ...base.split('/'))
   for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
@@ -1532,14 +1648,14 @@ async function rewriteBaseFile(vault: VaultConfig, base: string, edit: (text: st
     try {
       text = decodeUtf8(bytes)
     } catch {
-      throw new PropertyError(422, 'O .base não é UTF-8 válido')
+      throw new PropertyError(422, BASE_NOT_UTF8)
     }
     const r = edit(text)
-    if (!r.ok) throw new PropertyError(422, 'O .base não pôde ser reescrito com segurança; o filtro ficaria diferente ou a forma não é reconhecida')
+    if (!r.ok) throw new PropertyError(422, BASE_UNSAFE)
     if (r.text === text) return
     if (await replaceFileIfUnchanged(abs, Buffer.from(r.text, 'utf8'), bytes)) return
   }
-  throw new PropertyError(409, 'O .base mudou enquanto era gravado')
+  throw new PropertyError(409, BASE_CHANGED)
 }
 
 const TYPES_FILE = '.obsidian/types.json'
@@ -1581,11 +1697,11 @@ async function configStep(vault: VaultConfig, file: string, fn: () => Promise<un
     await fn()
     return []
   } catch (e) {
-    return [{ path: file, reason: errorText(e), transient: isTransient(e, path.join(vault.path, ...file.split('/'))) }]
+    return [{ path: file, ...failureOf(e), transient: isTransient(e, path.join(vault.path, ...file.split('/'))) }]
   }
 }
 
-const publicFailures = (failures: readonly ConfigFailure[]): PendingFailure[] => failures.map(f => ({ path: f.path, reason: f.reason }))
+const publicFailures = (failures: readonly ConfigFailure[]): PendingFailure[] => failures.map(f => ({ path: f.path, reason: f.reason, ...(f.detail !== undefined ? { detail: f.detail } : {}) }))
 
 // A operação que tira a chave das notas (excluir, e renomear para outra chave).
 const leavesKey = (plan: OpPlan): boolean =>
@@ -1776,8 +1892,8 @@ function finishRun(
 // As notas que não se leram na análise, conferidas de novo (Continuar e Abandonar): a que se lê e é do
 // grupo segue como as outras; a que se lê e não é, ou sumiu, sai da operação (`out`); a que ainda não
 // se lê fica com o motivo (`failed`), e assim todas quando não dá para conferir a base.
-async function recheckUnread(vault: VaultConfig, pending: PendingOperation): Promise<{ failed: Map<string, string>; out: Set<string> }> {
-  const failed = new Map<string, string>()
+async function recheckUnread(vault: VaultConfig, pending: PendingOperation): Promise<{ failed: Map<string, Failed>; out: Set<string> }> {
+  const failed = new Map<string, Failed>()
   const out = new Set<string>()
   const list = (pending.unread ?? []).filter(p => pending.remaining.includes(p))
   if (list.length === 0) return { failed, out }
@@ -1785,12 +1901,12 @@ async function recheckUnread(vault: VaultConfig, pending: PendingOperation): Pro
   try {
     a = await analyze(vault, pending.base)
   } catch (e) {
-    const reason = e instanceof PropertyError ? e.message : 'A nota não pôde ser conferida'
-    return { failed: new Map(list.map(p => [p, reason])), out }
+    const why: Failed = e instanceof PropertyError ? failureOf(e) : { reason: 'recheck-failed' satisfies FailureCode }
+    return { failed: new Map(list.map(p => [p, why])), out }
   }
   const inGroup = new Set(a.notes)
   for (const p of list) {
-    if (!a.group.supported) failed.set(p, REFUSAL_MESSAGES['unsupported-base'])
+    if (!a.group.supported) failed.set(p, { reason: 'unsupported-base' satisfies FailureCode })
     else if (a.unread.has(p)) failed.set(p, a.unread.get(p)!)
     else if (!inGroup.has(p)) out.add(p)
   }
@@ -1803,7 +1919,7 @@ const setUnread = (pending: PendingOperation, paths: string[]): void => {
 }
 
 /** Confere as não lidas e põe o resultado na pendência. Devolve as que ainda não se aplicam. */
-async function settleUnread(vault: VaultConfig, pending: PendingOperation): Promise<Map<string, string>> {
+async function settleUnread(vault: VaultConfig, pending: PendingOperation): Promise<Map<string, Failed>> {
   const { failed, out } = await recheckUnread(vault, pending)
   setUnread(pending, [...failed.keys()])
   if (out.size > 0) {
@@ -1845,14 +1961,13 @@ async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
       stopIfLost()
       await opHooks.beforeNote(p)
       const unreadReason = unread.get(p)
-      const outcome: NoteOutcome =
-        unreadReason !== undefined ? { kind: 'fail', reason: unreadReason } : await applyToNote(noteCtx, p)
+      const outcome: NoteOutcome = unreadReason !== undefined ? { kind: 'fail', ...unreadReason } : await applyToNote(noteCtx, p)
       await opHooks.afterNote(p)
       setWriting(p, outcome.kind === 'fail' ? done.get(p) : undefined)
       if (outcome.kind === 'written') pending.written.push(p)
       if (outcome.kind === 'fail') {
         // Fica em `remaining`: se a rodada parar antes do fim, Continuar a refaz e Abandonar a lista.
-        pending.failures.push({ path: p, reason: outcome.reason })
+        pending.failures.push({ path: p, reason: outcome.reason, ...(outcome.detail !== undefined ? { detail: outcome.detail } : {}) })
       } else {
         const at = pending.remaining.indexOf(p)
         if (at >= 0) pending.remaining.splice(at, 1)
@@ -2062,8 +2177,6 @@ function parsePlan(x: Record<string, unknown>): OpPlan {
   return plan
 }
 
-const UNREADABLE_PLAN = 'O plano da operação não pôde ser lido: nenhuma nota foi conferida nem convertida, e a configuração não foi gravada'
-
 const NO_PENDING = (): PropertyError => new PropertyError(404, 'Não há operação pendente neste vault')
 
 // Assume a pendência parada: reivindica, lê, confere que ninguém vivo a segura e passa a ser o
@@ -2153,7 +2266,7 @@ async function remainingPreview(vault: VaultConfig, p: PendingOperation): Promis
     }
     try {
       const note = await readNote(vault.path, n, ig)
-      if (typeof note === 'string') {
+      if ('failed' in note) {
         failing++
         left++
         continue
@@ -2241,15 +2354,15 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
       // gravado na configuração; a pendência sai e o status diz isso.
       await removePending(vault.slug)
       const failures = [
-        { path: pending.base, reason: UNREADABLE_PLAN },
-        ...pending.remaining.map(p => ({ path: p, reason: 'Não conferida' })),
+        { path: pending.base, reason: 'plan-unreadable' satisfies FailureCode },
+        ...pending.remaining.map(p => ({ path: p, reason: 'unchecked' satisfies FailureCode })),
       ]
       finishRun(vault, slot, pending, null, 'abandon', failures.length, opts.username)
       return { ...statusOf(pending, 'done'), failures }
     }
     const ig = loadVaultIgnore(vault.path)
     const done = doneNotes(pending)
-    const left: { path: string; reason: string }[] = []
+    const left: PendingFailure[] = []
     // Como a rodada, o Abandonar renova o carimbo enquanto trabalha: demorado e sem carimbo novo, ele
     // pareceria parado, e outro processo assumiria a pendência e rodaria a mesma operação junto. E
     // confere o dono antes de gravar a configuração e antes de mexer na pendência: perdida, responde
@@ -2264,8 +2377,13 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
         if (persist.lost) throw new PropertyError(409, OWNERSHIP_LOST)
         // A nota gravada logo antes de uma queda ainda está em `remaining`, mas já tem a operação.
         const note = await readNote(vault.path, p, ig).catch(() => null)
-        if (note !== null && typeof note !== 'string' && planNote(note.text, plan, done.get(p)).kind === 'same') continue
-        left.push({ path: p, reason: pending.failures.find(f => f.path === p)?.reason ?? 'Não tratada' })
+        if (note !== null && !('failed' in note) && planNote(note.text, plan, done.get(p)).kind === 'same') continue
+        const before = pending.failures.find(f => f.path === p)
+        left.push(
+          before === undefined
+            ? { path: p, reason: 'untreated' satisfies FailureCode }
+            : { path: p, reason: before.reason, ...(before.detail !== undefined ? { detail: before.detail } : {}) },
+        )
       }
       await stillMine()
       // Ler a configuração é o último passo antes de gravá-la: o dono se confere de novo depois da leitura,

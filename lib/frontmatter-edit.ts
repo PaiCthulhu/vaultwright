@@ -30,20 +30,37 @@ const LINE_BREAK = /[\r\n\u0085\u2028\u2029]/
 
 export type EditValidation = { ok: true; value: PropertyValue } | { ok: false; error: string }
 
-const invalid = (error: string): EditValidation => ({ ok: false, error })
+// Os textos de recusa de um valor novo, por código: o motor grava o código na pendência e a faixa o traduz.
+export const VALUE_ERRORS = {
+  'not-text': 'O valor tem de ser um texto',
+  'text-line-break': 'O texto não pode ter quebra de linha',
+  'text-too-long': 'O texto passa de 10.000 caracteres',
+  'not-number': 'O valor tem de ser um número',
+  'not-boolean': 'O valor tem de ser verdadeiro ou falso',
+  'not-date': 'A data tem de ser AAAA-MM-DD',
+  'not-datetime': 'A data e hora têm de ser AAAA-MM-DDTHH:mm',
+  'not-list': 'O valor tem de ser uma lista de textos',
+  'item-line-break': 'Um item da lista não pode ter quebra de linha',
+  'item-empty': 'A lista não pode ter item vazio',
+  'item-too-long': 'Um item da lista passa de 10.000 caracteres',
+  'item-repeated': 'A lista não pode ter item repetido',
+} as const
+export type ValueError = keyof typeof VALUE_ERRORS
+
+const invalid = (code: ValueError): EditValidation => ({ ok: false, error: VALUE_ERRORS[code] })
 
 function validateList(raw: unknown): EditValidation {
   if (!Array.isArray(raw) || !raw.every((item) => typeof item === 'string')) {
-    return invalid('O valor tem de ser uma lista de textos')
+    return invalid('not-list')
   }
   const out: string[] = []
   const seen = new Set<string>()
   for (const item of raw as string[]) {
-    if (LINE_BREAK.test(item)) return invalid('Um item da lista não pode ter quebra de linha')
+    if (LINE_BREAK.test(item)) return invalid('item-line-break')
     const t = item.trim()
-    if (t === '') return invalid('A lista não pode ter item vazio')
-    if (t.length > MAX_PROPERTY_TEXT) return invalid('Um item da lista passa de 10.000 caracteres')
-    if (seen.has(t)) return invalid('A lista não pode ter item repetido')
+    if (t === '') return invalid('item-empty')
+    if (t.length > MAX_PROPERTY_TEXT) return invalid('item-too-long')
+    if (seen.has(t)) return invalid('item-repeated')
     seen.add(t)
     out.push(t)
   }
@@ -58,23 +75,23 @@ export function validateEditValue(type: PropertyType, raw: unknown): EditValidat
   if (LIST_PROPERTY_TYPES.has(type)) return validateList(raw)
   if (raw === null) return { ok: true, value: null }
   if (type === 'text') {
-    if (typeof raw !== 'string') return invalid('O valor tem de ser um texto')
-    if (LINE_BREAK.test(raw)) return invalid('O texto não pode ter quebra de linha')
-    if (raw.length > MAX_PROPERTY_TEXT) return invalid('O texto passa de 10.000 caracteres')
+    if (typeof raw !== 'string') return invalid('not-text')
+    if (LINE_BREAK.test(raw)) return invalid('text-line-break')
+    if (raw.length > MAX_PROPERTY_TEXT) return invalid('text-too-long')
     return { ok: true, value: raw.trim() === '' ? null : raw }
   }
   if (type === 'number') {
-    return typeof raw === 'number' && Number.isFinite(raw) ? { ok: true, value: raw } : invalid('O valor tem de ser um número')
+    return typeof raw === 'number' && Number.isFinite(raw) ? { ok: true, value: raw } : invalid('not-number')
   }
   if (type === 'checkbox') {
-    return typeof raw === 'boolean' ? { ok: true, value: raw } : invalid('O valor tem de ser verdadeiro ou falso')
+    return typeof raw === 'boolean' ? { ok: true, value: raw } : invalid('not-boolean')
   }
   // date e datetime: só o texto que o builder lê igual, sem mismatch e sem normalizar nada.
   if (typeof raw === 'string') {
     const r = normalizePropertyValue(type, raw)
     if (!r.mismatch && r.value === raw) return { ok: true, value: raw }
   }
-  return invalid(type === 'date' ? 'A data tem de ser AAAA-MM-DD' : 'A data e hora têm de ser AAAA-MM-DDTHH:mm')
+  return invalid(type === 'date' ? 'not-date' : 'not-datetime')
 }
 
 // ─── Leitura do frontmatter ───────────────────────────────────────────────────

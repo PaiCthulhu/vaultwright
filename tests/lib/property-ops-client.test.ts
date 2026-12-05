@@ -37,6 +37,12 @@ describe('chamadas', () => {
     expect(init.cache).toBe('no-store')
   })
 
+  it('o status com falha de detail em texto é aceito', async () => {
+    const body = { ...STATUS, failures: [{ path: 'A', reason: 'write-error', detail: 'EIO' }] }
+    mockFetch([200, body])
+    expect(await fetchOperation('v')).toEqual({ ok: true, data: body })
+  })
+
   it('prévia, início e retomada mandam o corpo certo', async () => {
     const fn = mockFetch([200, PREVIEW], [202, STATUS], [200, PREVIEW], [202, STATUS], [200, { ...STATUS, state: 'done' }])
     const op = { kind: 'delete', key: 'x' } as const
@@ -88,6 +94,7 @@ describe('chamadas', () => {
     ['corpo que não é JSON', 200, undefined],
     ['estado sem forma', 200, { state: 'talvez', done: 0, total: 0, failures: [] }],
     ['falhas que não são lista', 200, { ...STATUS, failures: 'x' }],
+    ['falha com detail que não é texto', 200, { ...STATUS, failures: [{ path: 'A', reason: 'write-error', detail: 3 }] }],
   ])('%s: erro genérico', async (_, status, body) => {
     vi.stubGlobal('fetch', vi.fn(async () => ({
       status, type: 'basic', json: async () => { if (body === undefined) throw new Error('x'); return body },

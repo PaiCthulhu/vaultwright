@@ -32,7 +32,10 @@ const REREAD_MS = 100
 
 export interface PendingFailure {
   path: string
+  /** Um `FailureCode` (`lib/property-ops.ts`) ou, numa pendência antiga, o próprio texto. */
   reason: string
+  /** Só o código de erro do sistema (`EIO`), mostrado como está; ausente quando não há. */
+  detail?: string
 }
 
 export interface PendingOperation {
@@ -104,7 +107,7 @@ function parsePending(text: string): PendingOperation | null {
     isStringList(x.notes) &&
     isStringList(x.remaining) &&
     Array.isArray(x.failures) &&
-    x.failures.every(f => isRecord(f) && typeof f.path === 'string' && typeof f.reason === 'string') &&
+    x.failures.every(f => isRecord(f) && typeof f.path === 'string' && typeof f.reason === 'string' && (f.detail === undefined || typeof f.detail === 'string')) &&
     isStringList(x.written) &&
     typeof x.configDone === 'boolean' &&
     (x.writing === undefined ||
