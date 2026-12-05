@@ -121,7 +121,7 @@ describe('quem pode', () => {
     expect((await call(getState, 'GET', undefined, { slug })).status).toBe(status)
     expect((await call(preview, 'POST', { base: BASE, op: CREATE }, { slug })).status).toBe(status)
     expect((await call(start, 'POST', { base: BASE, op: CREATE, confirmedLost: 0 }, { slug })).status).toBe(status)
-    expect((await call(resume, 'POST', { action: 'abandon' }, { slug })).status).toBe(status)
+    expect((await call(resume, 'POST', { action: 'abandon', id: null }, { slug })).status).toBe(status)
     expect(vaultFiles()).toEqual(before)
     expect(logs()).toEqual([])
     expect(runRebuild).not.toHaveBeenCalled()
@@ -139,7 +139,7 @@ describe('quem pode', () => {
       await call(getState, 'GET'),
       await call(preview, 'POST', { base: BASE, op: CREATE }),
       await call(start, 'POST', { base: BASE, op: CREATE, confirmedLost: 0 }),
-      await call(resume, 'POST', { action: 'continue', confirmedLost: 0 }),
+      await call(resume, 'POST', { action: 'continue', confirmedLost: 0, id: null }),
     ]) {
       expect(r.status).toBe(403)
       expect(r.json.error).toBe('A gestão de propriedades está desligada neste vault')
@@ -229,17 +229,28 @@ describe('corpo', () => {
   it('retomada só com action continue ou abandon', async () => {
     expect((await call(resume, 'POST', {})).status).toBe(400)
     expect((await call(resume, 'POST', { action: 'cancel' })).status).toBe(400)
-    expect((await call(resume, 'POST', { action: 'continue', confirmedLost: 0, extra: 1 })).status).toBe(400)
+    expect((await call(resume, 'POST', { action: 'continue', confirmedLost: 0, id: null, extra: 1 })).status).toBe(400)
+  })
+
+  it('retomada sem id, ou com id de outro tipo: 400', async () => {
+    for (const body of [
+      { action: 'abandon' },
+      { action: 'abandon', id: 1 },
+      { action: 'continue', confirmedLost: 0 },
+      { action: 'continue', confirmedLost: 0, id: {} },
+    ]) {
+      expect((await call(resume, 'POST', body)).status).toBe(400)
+    }
   })
 
   it('Continuar pede a perda confirmada, inteiro >= 0; Abandonar não a leva', async () => {
     for (const body of [
-      { action: 'continue' },
-      { action: 'continue', confirmedLost: -1 },
-      { action: 'continue', confirmedLost: 1.5 },
-      { action: 'continue', confirmedLost: '0' },
-      { action: 'continue', confirmedLost: null },
-      { action: 'abandon', confirmedLost: 0 },
+      { action: 'continue', id: null },
+      { action: 'continue', confirmedLost: -1, id: null },
+      { action: 'continue', confirmedLost: 1.5, id: null },
+      { action: 'continue', confirmedLost: '0', id: null },
+      { action: 'continue', confirmedLost: null, id: null },
+      { action: 'abandon', confirmedLost: 0, id: null },
     ]) {
       expect((await call(resume, 'POST', body)).status).toBe(400)
     }
@@ -329,8 +340,8 @@ describe('prévia e início', () => {
 
 describe('retomada', () => {
   it('sem operação pendente: Continuar, Abandonar e a prévia do que falta são 404', async () => {
-    expect((await call(resume, 'POST', { action: 'continue', confirmedLost: 0 })).status).toBe(404)
-    expect((await call(resume, 'POST', { action: 'abandon' })).status).toBe(404)
+    expect((await call(resume, 'POST', { action: 'continue', confirmedLost: 0, id: null })).status).toBe(404)
+    expect((await call(resume, 'POST', { action: 'abandon', id: null })).status).toBe(404)
     expect((await call(preview, 'POST', { resume: true })).status).toBe(404)
     expect(logs()).toEqual([])
   })
@@ -357,24 +368,26 @@ describe('retomada', () => {
     expect(await script(['delete', '--vault', 'v', '--base', BASE, '--key', 'rating', '--yes'], () => {})).toBe(1)
     // O servidor é outro processo.
     forgetOpsState()
-    expect((await call(getState, 'GET')).json).toMatchObject({ state: 'incomplete', failures: [{ path: 'Games/N3' }] })
+    const st = (await call(getState, 'GET')).json
+    expect(st).toMatchObject({ state: 'incomplete', failures: [{ path: 'Games/N3' }] })
     const pv = await call(preview, 'POST', { resume: true })
     expect(pv.status).toBe(200)
     expect(pv.json.refusal).toBeUndefined()
     v.write('Games/N3.md', note('status: todo\nrating: 3\n'))
-    expect((await call(resume, 'POST', { action: 'continue', confirmedLost: 1 })).status).toBe(202)
+    expect((await call(resume, 'POST', { action: 'continue', confirmedLost: 1, id: st.id ?? null })).status).toBe(202)
     expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
     expect(v.read('Games/N3.md')).toBe(note('status: todo\n'))
   })
 
   it('parada: estado incomplete, prévia do que falta, Continuar 202 e loga quem pediu', async () => {
     await interrupted()
-    expect((await call(getState, 'GET')).json.state).toBe('incomplete')
+    const st = (await call(getState, 'GET')).json
+    expect(st.state).toBe('incomplete')
     const pv = await call(preview, 'POST', { resume: true })
     expect(pv.status).toBe(200)
     expect(pv.json.changed).toBeGreaterThan(0)
     mockToken = 'eve'
-    const r = await call(resume, 'POST', { action: 'continue', confirmedLost: pv.json.lost })
+    const r = await call(resume, 'POST', { action: 'continue', confirmedLost: pv.json.lost, id: st.id })
     expect(r.status).toBe(202)
     expect(r.json.state).toBe('running')
     expect((await operationDone('v')).state).toBe('done')
@@ -386,7 +399,8 @@ describe('retomada', () => {
     await interrupted({ kind: 'delete', key: 'status' }, 4)
     const pending = fs.readFileSync(path.join(root, 'data', 'v', 'pending-operation.json'))
     const before = vaultFiles()
-    const r = await call(resume, 'POST', { action: 'continue', confirmedLost: 1 })
+    const { id } = (await call(getState, 'GET')).json
+    const r = await call(resume, 'POST', { action: 'continue', confirmedLost: 1, id })
     expect(r.status).toBe(409)
     expect(r.json.code).toBe('lost')
     expect(r.json.preview).toMatchObject({ total: 2, changed: 2, lost: 2 })
@@ -398,11 +412,64 @@ describe('retomada', () => {
 
   it('parada: Abandonar 200 com o resultado', async () => {
     await interrupted()
-    const r = await call(resume, 'POST', { action: 'abandon' })
+    const { id } = (await call(getState, 'GET')).json
+    const r = await call(resume, 'POST', { action: 'abandon', id })
     expect(r.status).toBe(200)
     expect(r.json.state).toBe('done')
     expect(logs()).toEqual([expect.stringMatching(/^\[properties\] abandon "ana" "v" /)])
     expect(fs.existsSync(path.join(root, 'data', 'v', 'pending-operation.json'))).toBe(false)
+  })
+
+  it('o estado traz o id da operação parada', async () => {
+    await interrupted()
+    const { json } = await call(getState, 'GET')
+    expect(typeof json.id).toBe('string')
+    const pending = JSON.parse(fs.readFileSync(path.join(root, 'data', 'v', 'pending-operation.json'), 'utf8'))
+    expect(json.id).toBe(pending.id)
+  })
+
+  it('Continuar e Abandonar com o id de outra operação: 409 other-operation, sem tocar em nada', async () => {
+    await interrupted()
+    const file = path.join(root, 'data', 'v', 'pending-operation.json')
+    const pending = fs.readFileSync(file)
+    const before = vaultFiles()
+    const { id } = (await call(getState, 'GET')).json
+    for (const body of [
+      { action: 'continue', confirmedLost: 0, id: 'outra-operacao' },
+      { action: 'abandon', id: 'outra-operacao' },
+      { action: 'abandon', id: null },
+    ]) {
+      const r = await call(resume, 'POST', body)
+      expect(r.status).toBe(409)
+      expect(r.json.code).toBe('other-operation')
+    }
+    expect(fs.readFileSync(file)).toEqual(pending)
+    expect(vaultFiles()).toEqual(before)
+    expect(logs()).toEqual([])
+    expect(runRebuild).not.toHaveBeenCalled()
+    const after = (await call(getState, 'GET')).json
+    expect(after.state).toBe('incomplete')
+    expect(after.id).toBe(id)
+  })
+
+  it('pendência de antes do id: a faixa manda null e Continua; e Abandona', async () => {
+    const file = path.join(root, 'data', 'v', 'pending-operation.json')
+    const dropId = () => {
+      const p = JSON.parse(fs.readFileSync(file, 'utf8'))
+      delete p.id
+      fs.writeFileSync(file, JSON.stringify(p))
+      forgetOpsState()
+    }
+    await interrupted()
+    dropId()
+    expect((await call(getState, 'GET')).json.id).toBeUndefined()
+    const c = await call(resume, 'POST', { action: 'continue', confirmedLost: 0, id: null })
+    expect(c.status).toBe(202)
+    expect((await operationDone('v')).state).toBe('done')
+    await interrupted({ kind: 'delete', key: 'status' }, 4)
+    dropId()
+    const a = await call(resume, 'POST', { action: 'abandon', id: null })
+    expect(a.status).toBe(200)
   })
 
   it('parada: novo início é 409 pending', async () => {

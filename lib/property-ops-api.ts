@@ -85,13 +85,13 @@ export function readOpBody(
   return { base, op }
 }
 
-/** O erro do motor como resposta: recusa 422 (`running`/`pending` 409), perda 409, o resto 500. */
+/** O erro do motor como resposta: recusa 422 (`running`/`pending`/`other-operation` 409), perda 409, o resto 500. */
 export function opsErrorResponse(err: unknown, slug: string): NextResponse {
   if (err instanceof OperationLostChanged) {
     return json({ error: err.message, code: 'lost', preview: err.preview }, 409)
   }
   if (err instanceof OperationRefused) {
-    const status = err.code === 'running' || err.code === 'pending' ? 409 : err.code === 'disabled' ? 403 : 422
+    const status = err.code === 'running' || err.code === 'pending' || err.code === 'other-operation' ? 409 : err.code === 'disabled' ? 403 : 422
     return json({
       error: err.message,
       code: err.code,

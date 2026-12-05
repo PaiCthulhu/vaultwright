@@ -43,16 +43,16 @@ describe('chamadas', () => {
     expect(await previewOp('v', 'Notes/My Base.base', op)).toEqual({ ok: true, data: PREVIEW })
     expect(await startOp('v', 'Notes/My Base.base', op, 2)).toEqual({ ok: true, data: STATUS })
     expect(await previewResume('v')).toEqual({ ok: true, data: PREVIEW })
-    expect((await resumeOp('v', 'continue', 3)).ok).toBe(true)
-    expect((await resumeOp('v', 'abandon')).ok).toBe(true)
+    expect((await resumeOp('v', 'continue', 3, 'op-1')).ok).toBe(true)
+    expect((await resumeOp('v', 'abandon', null)).ok).toBe(true)
     expect(callOf(fn, 0)[0]).toBe('/api/vault/v/property-ops/preview')
     expect(JSON.parse(callOf(fn, 0)[1].body as string)).toEqual({ base: 'Notes/My Base.base', op })
     expect(callOf(fn, 1)[0]).toBe('/api/vault/v/property-ops')
     expect(JSON.parse(callOf(fn, 1)[1].body as string)).toEqual({ base: 'Notes/My Base.base', op, confirmedLost: 2 })
     expect(JSON.parse(callOf(fn, 2)[1].body as string)).toEqual({ resume: true })
     expect(callOf(fn, 3)[0]).toBe('/api/vault/v/property-ops/resume')
-    expect(JSON.parse(callOf(fn, 3)[1].body as string)).toEqual({ action: 'continue', confirmedLost: 3 })
-    expect(JSON.parse(callOf(fn, 4)[1].body as string)).toEqual({ action: 'abandon' })
+    expect(JSON.parse(callOf(fn, 3)[1].body as string)).toEqual({ action: 'continue', confirmedLost: 3, id: 'op-1' })
+    expect(JSON.parse(callOf(fn, 4)[1].body as string)).toEqual({ action: 'abandon', id: null })
     for (let i = 0; i < 5; i++) {
       expect(callOf(fn, i)[1].method).toBe('POST')
       expect(callOf(fn, i)[1].redirect).toBe('manual')
@@ -129,6 +129,19 @@ describe('chamadas', () => {
     expect(await startOp('v', 'b.base', { kind: 'delete', key: 'x' }, 0)).toEqual({
       ok: false, status: 409, errorKey: 'propertyOps.error.lost', code: 'lost', preview: PREVIEW,
     })
+  })
+
+  it('409 other-operation: chave própria e o código', async () => {
+    mockFetch([409, { error: 'x', code: 'other-operation' }])
+    expect(await resumeOp('v', 'abandon', 'op-1')).toEqual({
+      ok: false, status: 409, errorKey: 'propertyOps.error.other-operation', code: 'other-operation',
+    })
+  })
+
+  it('o estado aceita id texto e recusa id de outro tipo', async () => {
+    mockFetch([200, { ...STATUS, id: 'x' }], [200, { ...STATUS, id: 1 }])
+    expect(await fetchOperation('v')).toMatchObject({ ok: true, data: { id: 'x' } })
+    expect(await fetchOperation('v')).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
   })
 
   it('configuração em conflito: 409 com a versão e a base atuais; operação na base: código próprio', async () => {

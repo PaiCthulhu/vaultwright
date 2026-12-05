@@ -122,6 +122,7 @@ export type RefusalCode =
   | 'running'
   | 'disabled'
   | 'option'
+  | 'other-operation'
 
 export interface OpPreview {
   /** Notas do grupo que a operação considera (sem as que ficam de fora). */
@@ -150,6 +151,8 @@ export interface OpPreview {
 
 export interface OpStatus {
   state: 'idle' | 'running' | 'incomplete' | 'done'
+  /** A identidade da operação (a da pendência); ausente numa pendência de antes do campo. */
+  id?: string
   base?: string
   op?: PropertyOp
   /** Notas já conferidas (gravadas, já no estado final ou com falha): o progresso. */
@@ -177,6 +180,7 @@ export const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
   running: 'Há uma operação em andamento neste vault',
   disabled: 'A gestão de propriedades está desligada neste vault',
   option: 'A opção não existe nesta propriedade',
+  'other-operation': 'A operação pendente neste vault não é a que foi pedida',
 }
 
 /**
@@ -1321,6 +1325,7 @@ const IDLE: OpStatus = { state: 'idle', done: 0, written: 0, total: 0, failures:
 function statusOf(p: PendingOperation, st: OpStatus['state']): OpStatus {
   return {
     state: st,
+    ...(p.id !== undefined ? { id: p.id } : {}),
     base: p.base,
     op: p.op as unknown as PropertyOp,
     done: p.notes.length - p.remaining.length,
@@ -1936,6 +1941,7 @@ export function startOperation(
     const now = Date.now()
     const pending: PendingOperation = {
       version: 1,
+      id: randomUUID(),
       base: basePath,
       op: { ...op } as unknown as Record<string, unknown>,
       plan: {},
@@ -2063,10 +2069,14 @@ const NO_PENDING = (): PropertyError => new PropertyError(404, 'Não há operaç
 // Assume a pendência parada: reivindica, lê, confere que ninguém vivo a segura e passa a ser o
 // dono. Devolve a pendência (já gravada com o dono novo) ou `null` quando ela não se lê. `check`
 // roda com a reivindicação, antes de mudar o dono: o que ele lança deixa a pendência como estava.
+// `expected` é a identidade que a pessoa viu: `undefined` não confere (o script), `null` é a
+// pendência sem identidade (antiga ou ilegível), texto é a pendência com esse `id`; diferente, recusa
+// com `other-operation` logo depois da leitura, antes de tudo, sem mudar nada.
 async function takeOver(
   slug: string,
   onMalformed: 'throw' | 'null',
   check?: (p: PendingOperation) => Promise<void>,
+  expected?: string | null,
 ): Promise<PendingOperation | null> {
   const release = await claimPending(slug, state().id)
   if (!release) throw new OperationRefused('running')
@@ -2074,10 +2084,12 @@ async function takeOver(
     const read = await readPending(slug)
     if (read.kind === 'none') throw NO_PENDING()
     if (read.kind === 'malformed') {
+      if (typeof expected === 'string') throw new OperationRefused('other-operation')
       if (onMalformed === 'null') return null
       throw new PropertyError(422, 'A operação pendente não pôde ser lida; abandone-a')
     }
     const p = read.pending
+    if (expected !== undefined && (p.id ?? null) !== expected) throw new OperationRefused('other-operation')
     if (p.owner !== state().id && !isStale(p)) throw new OperationRefused('running')
     await check?.(p)
     p.owner = state().id
@@ -2173,8 +2185,11 @@ async function remainingPreview(vault: VaultConfig, p: PendingOperation): Promis
  * Retoma a pendência parada: refaz só as notas que faltam e grava a configuração, se ainda não
  * estava gravada. `confirmedLost` é a perda que a pessoa confirmou na prévia do Continuar:
  * reconferida maior, recusa com a prévia nova (`OperationLostChanged`) e a pendência fica como estava.
+ * `id` é a identidade da operação que a pessoa viu: `undefined` não confere (o script), `null` é a
+ * pendência sem identidade, texto é a pendência com esse `id`; diferente, `other-operation`, sem
+ * mudar nada.
  */
-export function continueOperation(vault: VaultConfig, opts: { username?: string; confirmedLost: number }): Promise<OpStatus> {
+export function continueOperation(vault: VaultConfig, opts: { username?: string; confirmedLost: number; id?: string | null }): Promise<OpStatus> {
   return launch(vault, async (slot, started) => {
     let context: Awaited<ReturnType<typeof runContext>> | undefined
     const pending = (await takeOver(vault.slug, 'throw', async p => {
@@ -2186,7 +2201,7 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
       // Antes de assumir também: um plano que não se lê ou a configuração ilegível (503) deixam a
       // pendência parada, sem dono novo.
       context = await runContext(vault, p.base, parsePlan(p.plan))
-    }))!
+    }, opts.id))!
     if (pending.preparing || !context) {
       // Interrompida ainda no início: não há plano para retomar nem nada gravado no vault.
       await removePending(vault.slug)
@@ -2204,11 +2219,11 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
  * `types.json` que agora possa sair, como Continuar), apaga a pendência e lista em `failures` as notas
  * que ficaram sem a operação e a configuração que não deu para gravar. Só uma falha passageira da
  * configuração (`isTransient`) mantém a pendência, para tentar de novo: Abandonar não pode prender o
- * vault.
+ * vault. `id` confere a identidade como em `continueOperation`.
  */
-export function abandonOperation(vault: VaultConfig, opts: { username?: string } = {}): Promise<OpStatus> {
+export function abandonOperation(vault: VaultConfig, opts: { username?: string; id?: string | null } = {}): Promise<OpStatus> {
   return launch(vault, async slot => {
-    const pending = await takeOver(vault.slug, 'null')
+    const pending = await takeOver(vault.slug, 'null', undefined, opts.id)
     if (pending === null) {
       await removePending(vault.slug)
       return { state: 'done', done: 0, written: 0, total: 0, failures: [] }

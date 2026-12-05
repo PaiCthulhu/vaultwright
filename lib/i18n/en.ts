@@ -126,6 +126,7 @@ export const en: Record<string, string> = {
   'propertyOps.error.lost': 'More values would be lost than you confirmed; review the new counts',
   'propertyOps.error.operation': 'This base has an operation running or stopped; finish it first',
   'propertyOps.error.running': 'An operation is running in this vault',
+  'propertyOps.error.other-operation': 'The stopped operation changed since this page read it; nothing was done. Check the current operation before trying again',
   'propertyOps.error.pending': 'An operation stopped in this vault; continue or abandon it first',
   'propertyOps.error.refused': 'The change was refused',
   'propertyOps.error.invalid': 'Invalid request',

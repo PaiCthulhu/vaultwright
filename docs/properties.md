@@ -256,6 +256,8 @@ A stopped operation shows on its base with:
 - **Continue** (or **Try again**, when there were failures): a preview of the remaining notes, then the same confirmation. It redoes only the remaining notes and the settings steps not done yet, with the plan decided at the start (the copy's name, the types, the options), so it does what the first run would have done.
 - **Abandon**: writes the settings steps not done yet and gives up the remaining notes, which keep their old state; the confirmation says how many. A note with a permanent problem never holds the vault: abandon it.
 
+Continue and Abandon name the stopped operation the strip shows. If another one took its place since the page read the state, nothing is done, and the strip shows the current state with a warning.
+
 While an operation is stopped, values still edit normally. Settings changes (visibility, order, options) are refused in that base, and no other operation can start in the vault. A settings step that keeps failing for good (a `.base` that was deleted, a malformed `types.json`, a read-only file) is listed as not done and Abandon still ends. Only a failure that may pass by itself (a file held by another program, a full disk, a disk error) keeps the operation stopped after Abandon, so it can be run again.
 
 ### Type conversion
@@ -361,5 +363,4 @@ The script runs outside the server, so it doesn't share the server's write queue
 - **Obsidian may rewrite `types.json`.** With Obsidian open, it may write `.obsidian/types.json` back from what it holds in memory, undoing a type the app declared. The next operation on that key fixes it.
 - **The last check before replacing a note leaves a small window.** A change made outside the app between the last byte comparison and the moment the note is replaced is overwritten, as with value edits.
 - **Builds during an operation.** A build that runs in the middle of an operation (started by something else, such as the external sync service) can show part of the notes in the new state.
-- **Continue and Abandon don't name the operation.** The server continues or abandons the vault's pending operation, whichever it is. The strip closes its confirmation as soon as it sees the operation change, but it only sees what reaches it: when the stopped operation is finished elsewhere and another one stops in its place while this tab hasn't read the state again, confirming acts on the new one.
 - **Not atomic across notes.** An operation is resumable, not atomic: until it ends, some notes have the new state and some the old one.

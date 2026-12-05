@@ -6,6 +6,8 @@
 //     uma operação por vault começa;
 //   - retomada: guarda a operação, o plano decidido no início, a lista congelada de notas e as
 //     que faltam, então Continuar refaz só as que faltam;
+//   - identidade: o `id` (um UUID gravado no início) diz de qual operação é a pendência, para
+//     Continuar e Abandonar recusarem a que não é a que a pessoa viu;
 //   - vida: o dono renova o carimbo a cada `STAMP_EVERY_MS`; um carimbo mais velho que
 //     `STALE_AFTER_MS` é de uma operação interrompida (processo morto, máquina desligada). Uma
 //     rodada que termina e deixa a pendência grava `STOPPED_STAMP`, lido como velho na hora.
@@ -35,6 +37,8 @@ export interface PendingFailure {
 
 export interface PendingOperation {
   version: 1
+  /** A identidade da operação (UUID do início); ausente numa pendência gravada antes do campo. */
+  id?: string
   /** Caminho do `.base`, com a extensão. */
   base: string
   /** A operação como foi pedida (`PropertyOp`); o motor confere a forma ao ler. */
@@ -92,6 +96,7 @@ function parsePending(text: string): PendingOperation | null {
   }
   if (!isRecord(x) || x.version !== 1) return null
   const ok =
+    (x.id === undefined || typeof x.id === 'string') &&
     typeof x.base === 'string' &&
     isRecord(x.op) &&
     isRecord(x.plan) &&

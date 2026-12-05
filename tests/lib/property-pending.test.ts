@@ -56,10 +56,10 @@ describe('pendência', () => {
   it('a nota em curso e o preparo: opcionais, e conferidos', async () => {
     const file = pendingFile('v')
     const writing = [{ path: 'B', value: ['x'] }, { path: 'C', value: null }]
-    await createPending('v', sample({ writing, preparing: true }))
+    await createPending('v', sample({ writing, preparing: true, id: 'abc' }))
     const r = await readPending('v')
-    expect(r.kind === 'ok' && r.pending).toMatchObject({ writing, preparing: true })
-    for (const bad of [{ writing: 'B' }, { writing: [{ path: 1, value: 'x' }] }, { writing: [{ path: 'B' }] }, { preparing: 'sim' }, { preparing: false }]) {
+    expect(r.kind === 'ok' && r.pending).toMatchObject({ writing, preparing: true, id: 'abc' })
+    for (const bad of [{ writing: 'B' }, { writing: [{ path: 1, value: 'x' }] }, { writing: [{ path: 'B' }] }, { preparing: 'sim' }, { preparing: false }, { id: 1 }, { id: null }]) {
       fs.writeFileSync(file, JSON.stringify({ ...sample(), ...bad }))
       expect([bad, readPendingSync('v').kind]).toEqual([bad, 'malformed'])
     }

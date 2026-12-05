@@ -21,14 +21,14 @@ const KEY_PREFIX = 'propertyOps.error.'
 /** Toda chave de erro que as chamadas podem devolver. */
 export const OPS_ERROR_KEYS: readonly string[] = [
   'network', 'session', 'forbidden', 'gone', 'conflict', 'options', 'lost', 'operation', 'running', 'pending',
-  'refused', 'invalid', 'unavailable', 'generic',
+  'other-operation', 'refused', 'invalid', 'unavailable', 'generic',
 ].map(k => KEY_PREFIX + k)
 
 export interface OpsFailure {
   ok: false
   status: number // 0 = rede ou tempo esgotado; 401 também cobre o redirecionamento para o login
   errorKey: string
-  /** O código da recusa (`exists`, `filter`…, `lost`, `operation`, `running`, `pending`). */
+  /** O código da recusa (`exists`, `filter`…, `lost`, `operation`, `running`, `pending`, `other-operation`). */
   code?: string
   /** O detalhe da recusa, como o servidor o escreveu (texto, nunca HTML). */
   detail?: string
@@ -52,7 +52,7 @@ const optionalCount = (v: unknown): boolean => v === undefined || isCount(v)
 // `left`, `options`); quem preenche o que falta é a normalização, depois de validar.
 export function isOpStatus(v: unknown): v is OpStatus {
   return isObject(v) && typeof v.state === 'string' && STATES.has(v.state) && isCount(v.done) &&
-    optionalCount(v.written) && isCount(v.total) && (v.base === undefined || typeof v.base === 'string') &&
+    optionalCount(v.written) && isCount(v.total) && (v.base === undefined || typeof v.base === 'string') && (v.id === undefined || typeof v.id === 'string') &&
     (v.op === undefined || (isObject(v.op) && typeof v.op.kind === 'string' && typeof v.op.key === 'string')) &&
     Array.isArray(v.failures) &&
     v.failures.every(f => isObject(f) && typeof f.path === 'string' && typeof f.reason === 'string')
@@ -98,7 +98,8 @@ function errorKey(status: number, code: string | undefined): string {
     case 403: return KEY_PREFIX + 'forbidden'
     case 404: return KEY_PREFIX + 'gone'
     case 409:
-      if (code === 'lost' || code === 'operation' || code === 'running' || code === 'pending' || code === 'options') {
+      if (code === 'lost' || code === 'operation' || code === 'running' || code === 'pending' || code === 'options' ||
+          code === 'other-operation') {
         return KEY_PREFIX + code
       }
       return KEY_PREFIX + 'conflict'
@@ -171,11 +172,17 @@ export const startOp = (
 ): Promise<OpsResult<OpStatus>> =>
   call(root(slug) + '/property-ops', post({ base, op, confirmedLost }), ANALYSIS_TIMEOUT_MS, [202], isOpStatus, statusOf)
 
-/** Continuar leva a perda confirmada na prévia do que falta; Abandonar, só a ação. */
-export function resumeOp(slug: string, action: 'continue', confirmedLost: number): Promise<OpsResult<OpStatus>>
-export function resumeOp(slug: string, action: 'abandon'): Promise<OpsResult<OpStatus>>
-export function resumeOp(slug: string, action: 'continue' | 'abandon', confirmedLost?: number): Promise<OpsResult<OpStatus>> {
-  const body = action === 'continue' ? { action, confirmedLost } : { action }
+/**
+ * Continuar leva a perda confirmada na prévia do que falta; Abandonar, só a ação. Os dois levam o
+ * `id` da operação que a tela leu (`null` para a pendência sem identidade): se a pendência atual é
+ * outra, o servidor recusa com 409 `other-operation`.
+ */
+export function resumeOp(slug: string, action: 'continue', confirmedLost: number, id: string | null): Promise<OpsResult<OpStatus>>
+export function resumeOp(slug: string, action: 'abandon', id: string | null): Promise<OpsResult<OpStatus>>
+export function resumeOp(
+  slug: string, action: 'continue' | 'abandon', a: number | string | null, b?: string | null,
+): Promise<OpsResult<OpStatus>> {
+  const body = action === 'continue' ? { action, confirmedLost: a, id: b } : { action, id: a }
   return call(root(slug) + '/property-ops/resume', post(body), ANALYSIS_TIMEOUT_MS, [200, 202], isOpStatus, statusOf)
 }
 

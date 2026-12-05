@@ -125,6 +125,7 @@ export const ptBR: Record<string, string> = {
   'propertyOps.error.lost': 'Mais valores se perderiam do que você confirmou; confira as contagens novas',
   'propertyOps.error.operation': 'Esta base tem uma operação em andamento ou parada; conclua-a antes',
   'propertyOps.error.running': 'Há uma operação em andamento neste vault',
+  'propertyOps.error.other-operation': 'A operação parada mudou desde que esta página a leu; nada foi feito. Confira a operação atual antes de tentar de novo',
   'propertyOps.error.pending': 'Há uma operação parada neste vault; continue ou abandone-a antes',
   'propertyOps.error.refused': 'A mudança foi recusada',
   'propertyOps.error.invalid': 'Pedido inválido',
