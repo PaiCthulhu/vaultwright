@@ -936,7 +936,7 @@ export function ContentPanel({ segments: incoming, css, articleClass, slug, page
   return (
     <div
       ref={scrollRef}
-      className="overflow-y-auto h-full"
+      className="relative overflow-y-auto h-full"
       style={{ background: 'var(--bg)' }}
     >
       {noticePlacement === 'overlay' && notice}
