@@ -189,14 +189,25 @@ A missing row also counts as a property: a note of a base with managed keys gets
 
 ## Options and colors
 
-The **Options** item of a select or multi-select's menu lists its options: the declared ones, then the values the base's notes use that aren't options yet (marked as such). From there an editor can:
+The **Options** item of a select or multi-select's menu lists its options, one compact row each: the declared ones, then the values the base's notes use that aren't options yet (marked as such). From there an editor can:
 
 - **create** an option (type its name in the field at the top and press Enter);
 - **reorder** them by their handles (pointer or keyboard);
-- **color** one: the 9 colors and `default`, or a custom color;
-- **rename** or **delete** one.
+- open one to edit it. Clicking a row opens a small editor over the list, beside that row, with the name (Enter renames), **Delete** and the colors; clicking another row switches to it, and Esc or a click outside closes it (Esc closes the editor first and the menu, or the value selector, only on the next press). The colors are a list, as in Notion: `default` first, then the 9 colors, each with its swatch and a check on the current one, or a custom color.
 
-Create, reorder and color change only the base's settings, at once, and are allowed on a `protected` key. Rename and delete change the notes that use the option, so they are operations, with a preview and a confirmation (see below); a protected key refuses them.
+Create, reorder and color change only the base's settings, at once, and are allowed on a `protected` key. Rename and delete change the notes that use the option, so they are operations, with a preview and a confirmation inside the editor (see below); a protected key refuses them.
+
+### From the value selector
+
+An editor who manages the base can do the same without opening the property menu, from the selector that suggests values while a select or multi-select is being edited (not on a relation, whose suggestions are notes):
+
+- each suggestion that is an option of the base has a **…** at the end of its row. It opens the same editor beside the list, while the rest of the row still picks the value. With the keyboard, **Right arrow** in the field (cursor at the end) opens the editor of the active option;
+- while the field is empty, each suggestion that is a declared option also has a **handle**: drag it to reorder the options. The new order is saved at once; options that aren't on screen (already chosen, behind "{n} more", or not declared) keep their place among themselves. Typing in the field hides the handles. The handles are for the pointer; reordering with the keyboard is in the property menu;
+- the suggestions follow the order of the base's settings, so a reorder shows at once, even before the next build. Without management they come in the order of the last build.
+
+Renaming or deleting an option from the selector closes it without saving a change of value, since the operation replaces the values in the notes.
+
+A long option name is cut with an ellipsis in the options list and in the selector's suggestions, and so is a long property name in the Properties block; in the three places the full name is the tooltip when it is cut.
 
 ### Custom colors
 

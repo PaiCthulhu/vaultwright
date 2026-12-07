@@ -55,6 +55,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
 })
 
 describe('PropertiesBlock', () => {
@@ -427,5 +428,33 @@ describe('ContentPanel: segmento de Propriedades', () => {
     expect(container.querySelectorAll('details.vault-properties')).toHaveLength(1)
     expect(container.querySelector('.vault-properties-wrap')).toBeNull()
     expect(container.querySelector('.vault-prop-key')!.textContent).toBe('k')
+  })
+
+  it('nome sem menu fica num span próprio', () => {
+    const { container } = render(panel(pageHtml(), PROPS))
+    const names = container.querySelectorAll('.vault-prop-key .vault-prop-keyname')
+    expect(names).toHaveLength(PROPS.length)
+    expect(names[0].tagName).toBe('SPAN')
+    expect(names[0].textContent).toBe('genres')
+  })
+
+  it('title só quando o nome está cortado', () => {
+    // O mouseover do ContentPanel consulta matchMedia, que o jsdom não tem.
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    const { container } = render(panel(pageHtml(), PROPS))
+    const name = container.querySelector<HTMLElement>('.vault-prop-keyname')!
+    const size = (scroll: number, client: number) => {
+      Object.defineProperty(name, 'scrollWidth', { configurable: true, value: scroll })
+      Object.defineProperty(name, 'clientWidth', { configurable: true, value: client })
+    }
+    size(200, 100)
+    fireEvent.mouseEnter(name)
+    expect(name.title).toBe('genres')
+    size(100, 100)
+    fireEvent.mouseEnter(name)
+    expect(name.hasAttribute('title')).toBe(false)
+    size(200, 100)
+    fireEvent.focus(name)
+    expect(name.title).toBe('genres')
   })
 })

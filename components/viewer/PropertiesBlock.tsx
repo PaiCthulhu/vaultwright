@@ -3,11 +3,15 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import type { PageProperty, PropertyType, PropertyValue } from '@/builder/types'
-import { ConfirmReplace, ListEditor, ScalarEditor, SelectEditor } from '@/components/viewer/PropertyEditors'
+import {
+  ConfirmReplace, ListEditor, ScalarEditor, SelectEditor, type EditorManage,
+} from '@/components/viewer/PropertyEditors'
 import { PropertyIcon } from '@/components/viewer/PropertyIcon'
 import { PropertyMenu, type Visibility } from '@/components/viewer/PropertyMenu'
 import { PropertyOperation, failureText, sameBase, useBaseOps } from '@/components/viewer/PropertyOperation'
-import { useDragReorder } from '@/components/viewer/useDragReorder'
+import { propertyReasons } from '@/components/viewer/property-reasons'
+import { dropMark, useDragReorder } from '@/components/viewer/useDragReorder'
+import { handleIcon } from '@/components/viewer/MenuIcon'
 import { AddProperty } from '@/components/viewer/AddProperty'
 import type { OpStatus } from '@/lib/property-ops'
 import type { OpsFailure } from '@/lib/property-ops-client'
@@ -17,6 +21,7 @@ import {
   provisionalRow, sameValue, textDraftValue, visibleText, type ScalarEditorType,
 } from '@/lib/property-edit'
 import { foldKey, nfc } from '@/lib/nfc'
+import { truncatedTitle } from '@/lib/truncated-title'
 import {
   NO_LOCAL_PROPERTIES, localWins, mergeProperties, pruneLocalProperties, staleValues, withLocal,
   type LocalProperties, type LocalProperty,
@@ -416,19 +421,10 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
         aria-disabled={handleOff || undefined} title={orderBlock ? t(orderBlock) : label}
         {...(handleOff ? {} : reorder.handleProps(p.key))}
       >
-        <svg aria-hidden="true" viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor">
-          <circle cx="9" cy="6" r="1.6" /><circle cx="15" cy="6" r="1.6" />
-          <circle cx="9" cy="12" r="1.6" /><circle cx="15" cy="12" r="1.6" />
-          <circle cx="9" cy="18" r="1.6" /><circle cx="15" cy="18" r="1.6" />
-        </svg>
+        {handleIcon}
       </button>
     )
-    let className = ''
-    if (reorder.dragging === p.key) className = ' is-drag-source'
-    else if (reorder.dragging !== null && reorder.over !== null && reorderIds[reorder.over] === p.key) {
-      className = reorder.over > reorderIds.indexOf(reorder.dragging) ? ' is-drop-after' : ' is-drop-before'
-    }
-    return { handle, attrs: { 'data-reorder-id': p.key }, className }
+    return { handle, attrs: { 'data-reorder-id': p.key }, className: dropMark(reorder, reorderIds, p.key) }
   }
 
   // Visibilidade escolhida no menu: vale na tela já. Se a linha vai para trás do "Mais N" com o
@@ -453,6 +449,22 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     const entry = next.get(key)!.get(nfc(name))!
     setColorLocal(next)
     return () => setColorLocal(m => undoLocalColor(m, key, entry, prev))
+  }
+
+  // O que o seletor de valor de quem gerencia a base recebe para editar uma opção enquanto escolhe:
+  // os motivos do menu da propriedade, a cor que vale na página já e o canal das falhas tardias. Numa
+  // relação (as sugestões são notas), nada; sem `ops`, nada muda.
+  function editorManage(p: PageProperty): EditorManage | undefined {
+    if (!ops || p.relation) return undefined
+    const reasons = propertyReasons(p, ops, t)
+    return {
+      row: p, ops, optionReason: reasons.optionReason, configReason: reasons.optionConfigReason,
+      onColor: (name, color, custom) => optionColor(p.key, name, color, custom),
+      onFailure: errorKey => {
+        keyFocus.current = p.key
+        setNotice({ key: p.key, errorKey })
+      },
+    }
   }
 
   function openEditor(p: PageProperty) {
@@ -599,7 +611,13 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
               setNotice({ key, errorKey })
             }}
           />
-        ) : p.key}
+        ) : (
+          <span
+            className="vault-prop-keyname"
+            onMouseEnter={e => truncatedTitle(e.currentTarget)}
+            onFocus={e => truncatedTitle(e.currentTarget)}
+          >{p.key}</span>
+        )}
         {showLocks && p.locked ? <LockIcon reason={p.locked} /> : null}
       </span>
     )
@@ -648,7 +666,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
       value = (
         <SelectEditor
           propKey={p.key} slug={edit.slug} base={edit.base} initial={selectInitial(base)} colors={p.colors} custom={p.custom}
-          label={t('properties.edit.label', { key: p.key })}
+          label={t('properties.edit.label', { key: p.key })} manage={editorManage(p)}
           onCommit={v => commitSelect(base, v)} onCancel={cancel}
         />
       )
@@ -665,7 +683,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
       value = (
         <ListEditor
           propKey={p.key} slug={edit.slug} base={edit.base} initial={initialItems(base)} colors={p.colors} custom={p.custom} relation={p.relation}
-          label={t('properties.edit.label', { key: p.key })}
+          label={t('properties.edit.label', { key: p.key })} manage={editorManage(p)}
           onCommit={items => commitList(base, items)} onCancel={cancel}
         />
       )

@@ -60,10 +60,28 @@
 .vault-prop-key {
   flex: 0 0 30%;
   max-width: 220px;
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
   color: var(--text-muted);
   font-weight: 500;
-  word-break: break-word;
 }
+
+/* O nome fica numa linha, com reticências; a alça, o ícone e o cadeado não encolhem. O
+   `.vault-prop-keywrap` não ganha `overflow`: o menu aberto é absoluto e não pode ser cortado. */
+.vault-prop-key > * { flex: none; }
+.vault-prop-key > .vault-prop-keyname,
+.vault-prop-key > .vault-prop-keywrap { flex: 0 1 auto; min-width: 0; }
+.vault-prop-keyname,
+.vault-properties .vault-prop-keybtn {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vault-prop-keywrap { display: flex; min-width: 0; }
+.vault-properties .vault-prop-keybtn { display: block; }
 
 .vault-prop-val {
   flex: 1;
@@ -411,14 +429,30 @@
   border-radius: 6px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
 }
+/* `display: flex`, o `gap` e o canto vinham, antes, da regra da lista de opções do menu, que
+   usava a mesma classe; a lista ganhou classes próprias e as sugestões guardam a aparência. */
 .vault-properties .vault-prop-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.15rem;
   margin: 0;
   padding: 0.3rem 0.6rem;
+  border-radius: 4px;
   cursor: pointer;
 }
 /* O "Carregando…" e o "Mais n" são linhas do menu, não opções: apagadas e sem hover. */
 .vault-properties .vault-prop-option:not([aria-disabled="true"]):hover { background: var(--accent-bg); }
-.vault-properties .vault-prop-option .vault-prop-chip { margin: 0; }
+/* Um nome comprido corta com reticências, numa linha só (cortado, o nome inteiro vai para o `title`
+   do chip no hover): a linha não cresce e o "…" continua à mostra. O "Criar" fica fora do chip. */
+.vault-properties .vault-prop-option .vault-prop-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .vault-properties .vault-prop-option .vault-prop-note { margin: 0; }
 /* O chip tem fundo próprio: o destaque da opção ativa é da linha (fundo e uma barra à esquerda),
    que continua visível por cima do chip. */
@@ -428,6 +462,70 @@
 }
 .vault-properties .vault-prop-option[aria-disabled="true"] { cursor: default; color: var(--text-muted); }
 .vault-properties .vault-prop-option.is-more { font-size: 0.8rem; }
+/* O "…" de uma opção da base, para quem gerencia as propriedades: abre a edição da opção ao lado da
+   lista. Fica no fim da linha e só aparece no hover dela, na opção ativa e na que está com a edição
+   aberta (sem mudar a largura da linha); no toque, que não tem hover, sempre. */
+.vault-properties .vault-prop-option-more {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  margin: -0.2rem -0.35rem -0.2rem auto;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  visibility: hidden;
+}
+.vault-properties .vault-prop-option:hover .vault-prop-option-more,
+.vault-properties .vault-prop-option.is-active .vault-prop-option-more,
+.vault-properties .vault-prop-option-more[aria-expanded="true"] { visibility: visible; }
+.vault-properties .vault-prop-option-more:hover,
+.vault-properties .vault-prop-option-more[aria-expanded="true"] { color: var(--text); background: var(--background-modifier-hover); }
+@media (hover: none) {
+  .vault-properties .vault-prop-option-more { visibility: visible; }
+}
+@media (pointer: coarse) {
+  .vault-properties .vault-prop-option-more { width: 24px; height: 24px; }
+}
+/* A alça das opções declaradas, para quem gerencia as propriedades e com o campo vazio: arrastar
+   reordena as opções. Fica na margem esquerda, que a lista com alças reserva em todas as linhas (os
+   chips continuam alinhados); aparece no hover da linha, na opção ativa e na arrastada; no toque,
+   sempre. Enquanto uma gravação corre (`aria-disabled`), ela continua na página, mas escondida em
+   todo caso: a regra vem depois das que a mostram. O resto do desenho é o da alça da lista do menu
+   da propriedade. */
+.vault-properties .vault-prop-menu.has-handles .vault-prop-option { position: relative; padding-left: 1.6rem; }
+.vault-properties .vault-prop-option .vault-prop-option-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0.2rem;
+  width: 1.3rem;
+  visibility: hidden;
+}
+.vault-properties .vault-prop-option:hover .vault-prop-option-handle,
+.vault-properties .vault-prop-option.is-active .vault-prop-option-handle,
+.vault-properties .vault-prop-option.is-drag-source .vault-prop-option-handle { visibility: visible; }
+@media (hover: none) {
+  .vault-properties .vault-prop-option .vault-prop-option-handle { visibility: visible; }
+}
+.vault-properties .vault-prop-option .vault-prop-option-handle[aria-disabled="true"] { visibility: hidden; }
+@media (pointer: coarse) {
+  .vault-properties .vault-prop-menu.has-handles .vault-prop-option { padding-left: calc(24px + 0.3rem); }
+  .vault-properties .vault-prop-option .vault-prop-option-handle { width: 24px; }
+}
+/* Durante o arrasto a lista não se move: a linha arrastada fica apagada e uma barra mostra onde ela
+   vai entrar (por cima da barra da opção ativa). */
+.vault-properties .vault-prop-option.is-drag-source { opacity: 0.5; }
+.vault-properties .vault-prop-option.is-drop-before { box-shadow: inset 0 2px 0 var(--link); }
+.vault-properties .vault-prop-option.is-drop-after { box-shadow: inset 0 -2px 0 var(--link); }
 /* O bloco corta o que passa da borda (overflow: hidden, para os cantos): com o menu
    aberto ele não corta, senão o menu de uma das últimas linhas sairia cortado. */
 .vault-properties:has(.vault-prop-menu.is-open) { overflow: visible; }
@@ -929,7 +1027,6 @@ details.vault-callout:not([open]) .vault-callout-fold {
   color: inherit;
   font: inherit;
   text-align: left;
-  word-break: break-word;
   cursor: pointer;
 }
 .vault-properties .vault-prop-keybtn:hover,
@@ -979,10 +1076,13 @@ details.vault-callout:not([open]) .vault-callout-fold {
 .vault-properties .vault-prop-keymenu-field[aria-disabled="true"] { color: var(--text-muted); }
 .vault-properties .vault-prop-keymenu-field[aria-invalid="true"] { border-color: currentColor; }
 .vault-properties .vault-prop-keymenu-item {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 28px;
   width: 100%;
   margin: 0;
-  padding: 0.3rem 0.45rem;
+  padding: 0 0.45rem;
   border: 0;
   border-radius: 4px;
   background: none;
@@ -994,8 +1094,27 @@ details.vault-callout:not([open]) .vault-callout-fold {
 .vault-properties .vault-prop-keymenu-item:hover:not([aria-disabled="true"]),
 .vault-properties .vault-prop-keymenu-item:focus-visible { background: var(--accent-bg); outline: none; }
 .vault-properties .vault-prop-keymenu-item[aria-disabled="true"] { color: var(--text-muted); cursor: default; }
-.vault-properties .vault-prop-keymenu-item.has-sub::after { content: '▸'; float: right; color: var(--text-muted); }
-.vault-properties .vault-prop-keymenu-item[aria-checked="true"]::before { content: '✓ '; }
+/* Ícone do item: 16 px apagado. O chevron (`MenuIcon`, de quem abre um submenu: `has-sub`) e o cadeado
+   têm 12 px; o `::after` com `float` que desenhava a seta saiu, era a origem da seta órfã. */
+.vault-properties .vault-prop-keymenu-item .vault-prop-micon { flex: none; width: 16px; height: 16px; color: var(--text-muted); }
+.vault-properties .vault-prop-keymenu-item .vault-prop-micon[data-icon="chevron"],
+.vault-properties .vault-prop-keymenu-item .vault-prop-micon[data-icon="lock"] { width: 12px; height: 12px; }
+/* O cadeado fica na altura da primeira linha do rótulo (o motivo pode vir embaixo): 8 px no item de
+   28 px e, com a fonte ampliada (a linha passa disso), o recuo do bloco de texto mais a sobra da
+   linha. Os 8 px sozinhos valem onde não há a unidade `lh`. */
+.vault-properties .vault-prop-keymenu-item.is-off .vault-prop-micon[data-icon="lock"] {
+  align-self: flex-start;
+  margin-top: 8px;
+  margin-top: max(8px, calc(0.2rem + (1lh - 12px) / 2));
+}
+.vault-properties .vault-prop-keymenu-item.is-danger:not([aria-disabled="true"]) .vault-prop-micon { color: inherit; }
+.vault-properties .vault-prop-keymenu-text { flex: 1 1 auto; min-width: 0; padding: 0.2rem 0; }
+.vault-properties .vault-prop-keymenu-label { display: block; }
+.vault-properties .vault-prop-keymenu-value { flex: none; color: var(--text-muted); font-size: 0.82rem; }
+.vault-properties .vault-prop-keymenu-sep { height: 1px; margin: 0.25rem 0; background: var(--border); }
+/* O ✓ do item marcado (os submenus Tipo e Visibilidade) fica no fim da linha, como nas cores: antes
+   dos ícones, ele tiraria do alinhamento o ícone da linha marcada. */
+.vault-properties .vault-prop-keymenu-item[aria-checked="true"]::after { content: '✓'; flex: none; }
 .vault-properties .vault-prop-keymenu-item.is-danger:not([aria-disabled="true"]) { color: #dc2626; }
 .dark .vault-properties .vault-prop-keymenu-item.is-danger:not([aria-disabled="true"]) { color: #f87171; }
 .vault-properties .vault-prop-keymenu-item.is-back { margin-top: 0.25rem; border-top: 1px solid var(--border); border-radius: 0; }
@@ -1006,28 +1125,34 @@ details.vault-callout:not([open]) .vault-callout-fold {
 }
 .vault-properties .vault-prop-keymenu-status { margin: 0.3rem 0.45rem; color: var(--text-muted); font-size: 0.82rem; }
 
-/* Opções de uma seleção, no menu: a lista (alça, chip na cor da opção) e o painel de uma opção
-   (nome, as cores, excluir). As cores quebram linha, então nada rola de lado a 360px. */
-.vault-properties .vault-prop-option-list { list-style: none; margin: 0.15rem 0; padding: 0; }
-.vault-properties .vault-prop-option {
+/* Opções de uma seleção, no menu: a lista compacta (linhas de 28 px: alça, chip na cor da opção e
+   chevron, que gira para baixo na linha aberta) e a edição de uma opção, por cima da lista e fora
+   dela (a altura máxima do menu a cortaria), ancorada na linha: nome, Excluir e as cores em lista
+   (amostra, nome e ✓ na atual). Classes próprias: a `.vault-prop-option` é das sugestões do editor
+   de valor, e o padding dela somava com o do botão. Nada mais largo que a linha a 360 px. */
+.vault-properties .vault-prop-optlist { list-style: none; margin: 0.15rem 0; padding: 0; }
+.vault-properties .vault-prop-optrow {
+  height: 28px;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 0.15rem;
   margin: 0;
   border-radius: 4px;
 }
-.vault-properties .vault-prop-option.is-drag-source { opacity: 0.5; }
-.vault-properties .vault-prop-option.is-drop-before { box-shadow: inset 0 2px 0 var(--link); }
-.vault-properties .vault-prop-option.is-drop-after { box-shadow: inset 0 -2px 0 var(--link); }
+.vault-properties .vault-prop-optrow:hover,
+.vault-properties .vault-prop-optrow.is-open { background: var(--accent-bg); }
+.vault-properties .vault-prop-optrow.is-drag-source { opacity: 0.5; }
+.vault-properties .vault-prop-optrow.is-drop-before { box-shadow: inset 0 2px 0 var(--link); }
+.vault-properties .vault-prop-optrow.is-drop-after { box-shadow: inset 0 -2px 0 var(--link); }
 .vault-properties .vault-prop-option-handle {
   flex: none;
-  width: 1.5rem;
+  width: 1.3rem;
   align-self: stretch;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
   margin: 0;
-  padding: 0.45rem 0 0;
+  padding: 0;
   border: 0;
   border-radius: 3px;
   background: none;
@@ -1041,40 +1166,144 @@ details.vault-callout:not([open]) .vault-callout-fold {
   -webkit-user-select: none;
 }
 .vault-properties .vault-prop-option-handle:hover { color: var(--text); }
-.vault-properties .vault-prop-option-handle:focus-visible { outline: 2px solid var(--link); outline-offset: 0; }
+.vault-properties .vault-prop-option-handle:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
 .vault-properties .vault-prop-option-handle[aria-disabled="true"] { opacity: 0.35; cursor: not-allowed; }
-.vault-properties .vault-prop-option-open { flex: 1 1 auto; min-width: 0; }
-.vault-properties .vault-prop-option-open .vault-prop-chip { max-width: 100%; }
+.vault-properties .vault-prop-optrow-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0 0.3rem 0 0.15rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vault-properties .vault-prop-optrow-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* O nome comprido corta com reticências e a linha continua com 28 px; o texto do chip segue
+   inteiro (o leitor de tela o lê), e a edição mostra o nome inteiro no campo. */
+.vault-properties .vault-prop-optrow-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A opção usada nas notas que ainda não é da base: o aviso, apagado, no que sobra da linha. Guarda
+   5rem (com reticências; o texto inteiro vai no `title`): com o nome comprido, o chip encolhe antes. */
+.vault-properties .vault-prop-optrow-note {
+  flex: 1 1 0;
+  min-width: 5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.vault-properties .vault-prop-optrow-btn .vault-prop-micon[data-icon="chevron"] {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  color: var(--text-muted);
+  transition: transform 150ms ease;
+}
+.vault-properties .vault-prop-optrow-btn[aria-expanded="true"] .vault-prop-micon[data-icon="chevron"] { transform: rotate(90deg); color: var(--text); }
 .vault-properties .vault-prop-option-label {
   display: block;
   margin: 0.35rem 0.45rem 0.2rem;
   font-size: 0.75rem;
   color: var(--text-muted);
 }
-.vault-properties .vault-prop-option-colors {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  padding: 0 0.3rem 0.25rem;
-}
-.vault-properties .vault-prop-option-color {
-  margin: 0;
-  padding: 2px;
-  border: 0;
-  border-radius: 5px;
-  background: none;
-  font: inherit;
-  cursor: pointer;
-}
-.vault-properties .vault-prop-option-color[aria-checked="true"] { outline: 2px solid var(--accent); }
-.vault-properties .vault-prop-option-color:focus-visible { outline: 2px solid var(--link); }
-.vault-properties .vault-prop-option-color[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .vault-properties .vault-prop-option-colors-why { padding: 0 0.45rem; }
 
-/* A cor personalizada: o botão do painel da opção (com uma amostra, quando a opção tem uma) e o
-   seletor, que abre no lugar do painel. As cores da prévia e do chip vêm por objeto de estilo,
-   calculadas de valores validados (lib/custom-color.ts); aqui só variáveis do tema. */
-.vault-properties .vault-prop-option-custom .vault-prop-chip { margin-left: 0.4rem; font-size: 0.75rem; }
+/* A edição de uma opção: absoluta no bloco de contenção da lista (a linha da propriedade, no menu;
+   o invólucro do seletor, no seletor de valor), posta pelo script junto da linha da opção, dentro da
+   parte visível do painel que rola. A largura é a mesma nos dois lugares, sem herdar a da lista; o
+   script a limita à largura visível (`max-width`) e, sem espaço para a altura inteira, limita a
+   altura e a deixa rolar por dentro (`is-scroll`). Por cima da lista. */
+.vault-properties:has(.vault-prop-optedit) { overflow: visible; }
+.vault-properties .vault-prop-optedit {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 21;
+  box-sizing: border-box;
+  width: 230px;
+  padding: 0.3rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  color: var(--text);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.vault-properties .vault-prop-optedit.is-scroll { overflow-y: auto; overscroll-behavior: contain; }
+/* Cada linha da edição numa linha só: o rótulo de um item e o nome de uma cor cortam com reticências. */
+.vault-properties .vault-prop-optedit .vault-prop-keymenu-label,
+.vault-properties .vault-prop-optedit .vault-prop-optcolor-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vault-properties .vault-prop-optedit .vault-prop-optedit-why { padding: 0 0.45rem 0.2rem; }
+.vault-properties .vault-prop-optcolors { display: flex; flex-direction: column; }
+.vault-properties .vault-prop-optcolor {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 0.45rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vault-properties .vault-prop-optcolor:hover:not([aria-disabled="true"]),
+.vault-properties .vault-prop-optcolor:focus-visible { background: var(--accent-bg); outline: none; }
+.vault-properties .vault-prop-optcolor[aria-disabled="true"] { color: var(--text-muted); cursor: default; }
+.vault-properties .vault-prop-optcolor-name { flex: 1 1 auto; min-width: 0; }
+.vault-properties .vault-prop-optcolor-check { flex: none; width: 1rem; text-align: right; }
+.vault-properties .vault-prop-optcolor[aria-checked="true"] .vault-prop-optcolor-check::after { content: '✓'; }
+/* A amostra: um quadrado de 15 px na cor do chip do tema (as variáveis de cada tema). */
+.vault-properties .vault-prop-swatch {
+  flex: none;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--vault-chip-gray);
+}
+.vault-properties .vault-prop-swatch[data-color="brown"] { background: var(--vault-chip-brown); }
+.vault-properties .vault-prop-swatch[data-color="orange"] { background: var(--vault-chip-orange); }
+.vault-properties .vault-prop-swatch[data-color="yellow"] { background: var(--vault-chip-yellow); }
+.vault-properties .vault-prop-swatch[data-color="green"] { background: var(--vault-chip-green); }
+.vault-properties .vault-prop-swatch[data-color="blue"] { background: var(--vault-chip-blue); }
+.vault-properties .vault-prop-swatch[data-color="purple"] { background: var(--vault-chip-purple); }
+.vault-properties .vault-prop-swatch[data-color="pink"] { background: var(--vault-chip-pink); }
+.vault-properties .vault-prop-swatch[data-color="red"] { background: var(--vault-chip-red); }
+.vault-properties .vault-prop-swatch[data-color="default"] { background: var(--vault-chip-default); }
+.vault-properties .vault-prop-optcolor[aria-disabled="true"] .vault-prop-swatch { opacity: 0.45; }
+
+/* A cor personalizada: a última linha da edição da opção (com o chip da cor, na linha, quando a
+   opção tem uma) e o seletor, que abre no lugar das cores. As cores da prévia e do chip vêm por
+   objeto de estilo, calculadas de valores validados (lib/custom-color.ts); aqui só variáveis do tema. */
+.vault-properties .vault-prop-option-custom .vault-prop-chip { flex: none; margin: 0; font-size: 0.75rem; }
 .vault-properties .vault-prop-picker-row {
   display: flex;
   flex-wrap: wrap;
@@ -1129,7 +1358,7 @@ details.vault-callout:not([open]) .vault-callout-fold {
 .vault-properties .vault-prop-picker-preview .vault-prop-chip { max-width: 100%; }
 .vault-properties .vault-prop-picker-theme { font-size: 0.7rem; }
 .vault-properties .vault-prop-picker-actions { display: flex; gap: 0.25rem; padding-top: 0.1rem; }
-.vault-properties .vault-prop-picker-actions .vault-prop-keymenu-item { flex: 1 1 0; width: auto; text-align: center; }
+.vault-properties .vault-prop-picker-actions .vault-prop-keymenu-item { flex: 1 1 0; width: auto; justify-content: center; text-align: center; }
 .vault-properties .vault-prop-option-problem,
 .vault-properties .vault-prop-option-error { margin: 0.15rem 0.45rem 0.3rem; }
 

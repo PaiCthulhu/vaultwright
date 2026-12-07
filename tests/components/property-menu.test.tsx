@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, cleanup, act, fireEvent } from '@testing-library/react'
 
@@ -173,11 +175,11 @@ describe('abrir e fechar', () => {
     const seen: string[] = []
     for (let i = 0; i < 5; i++) {
       fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
-      seen.push(document.activeElement === name ? 'nome' : document.activeElement!.textContent!)
+      seen.push(document.activeElement === name ? 'nome' : document.activeElement!.querySelector('.vault-prop-keymenu-label')!.textContent!)
     }
     expect(seen).toEqual(['Tipo', 'Visibilidade', 'Duplicar', 'Excluir', 'nome'])
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
-    expect(document.activeElement!.textContent).toBe('Excluir')
+    expect(document.activeElement!.querySelector('.vault-prop-keymenu-label')!.textContent).toBe('Excluir')
   })
 })
 
@@ -190,8 +192,9 @@ describe('itens bloqueados', () => {
     expect(name.getAttribute('aria-disabled')).toBe('true')
     for (const label of ['Tipo', 'Excluir']) {
       expect(item(container, label).getAttribute('aria-disabled')).toBe('true')
-      expect(item(container, label).textContent).toContain('Somente leitura')
     }
+    // O motivo é o do nome: aparece uma vez, embaixo dele, não repetido em cada item.
+    expect(popup(container)!.textContent!.split('Somente leitura').length - 1).toBe(1)
     fireEvent.click(item(container, 'Excluir'))
     fireEvent.keyDown(name, { key: 'Enter' })
     await flush()
@@ -204,8 +207,8 @@ describe('itens bloqueados', () => {
     await openMenu(container, 'status')
     for (const label of ['Tipo', 'Duplicar', 'Excluir']) {
       expect(item(container, label).getAttribute('aria-disabled')).toBe('true')
-      expect(item(container, label).textContent).toContain('Há uma operação em andamento neste vault')
     }
+    expect(popup(container)!.textContent!.split('Há uma operação em andamento neste vault').length - 1).toBe(1)
   })
 })
 
@@ -723,8 +726,8 @@ describe('faixa da operação', () => {
     for (const label of ['Visibilidade', 'Duplicar']) {
       const el = item(container, label)
       expect(el.getAttribute('aria-disabled')).toBe('true')
-      expect(el.querySelector('.vault-prop-keymenu-why')?.textContent).toBe('Reservada pelo app')
     }
+    expect(popup(container)!.textContent!.split('Reservada pelo app').length - 1).toBe(1)
     fireEvent.click(item(container, 'Duplicar'))
     await flush()
     expect(calls).toHaveLength(1)
@@ -1064,5 +1067,103 @@ describe('a confirmação da faixa e a operação que muda enquanto ela está ab
     expect(container.querySelector('.vault-prop-op.is-confirming')).not.toBeNull()
     expect(button(container, 'Confirmar')).toBeDefined()
     expect(document.activeElement?.textContent).toBe('Cancelar')
+  })
+})
+
+describe('itens com ícone e linhas de 28 px', () => {
+  const DATE_ROWS: PageProperty[] = [{ key: 'when', type: 'date', value: '2026-01-01', html: '2026-01-01' }]
+  const PROTECTED = { ...CONFIG, locks: { rating: 'protected' } }
+  const mainItems = (el: HTMLElement) => Array.from(el.querySelectorAll<HTMLElement>('.vault-prop-keymenu [role="menuitem"]'))
+
+  it('cada item do menu tem um ícone', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    const list = mainItems(container)
+    expect(list.length).toBeGreaterThanOrEqual(4)
+    for (const i of list) expect(i.querySelector('svg.vault-prop-micon')).not.toBeNull()
+  })
+
+  it('Tipo e Visibilidade mostram o valor atual', async () => {
+    const { container } = render(view(edit(), DATE_ROWS))
+    await openMenu(container, 'when')
+    expect(item(container, 'Tipo').querySelector('.vault-prop-keymenu-value')?.textContent).toBe('Data')
+    expect(item(container, 'Visibilidade').querySelector('.vault-prop-keymenu-value')?.textContent).toBe('Sempre')
+  })
+
+  it('item bloqueado tem cadeado e não tem chevron', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating', PROTECTED)
+    const tipo = item(container, 'Tipo')
+    expect(tipo.getAttribute('aria-disabled')).toBe('true')
+    expect(tipo.querySelector('[data-icon="lock"]')).not.toBeNull()
+    expect(tipo.querySelector('[data-icon="chevron"]')).toBeNull()
+  })
+
+  it('o motivo igual ao do nome aparece uma vez', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating', PROTECTED)
+    const text = popup(container)!.textContent!
+    expect(text.split('Protegida nesta base').length - 1).toBe(1)
+  })
+
+  it('motivo diferente aparece embaixo do item', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating', { ...PROTECTED, orphan: true })
+    const text = popup(container)!.textContent!
+    expect(text.split('Protegida nesta base').length - 1).toBe(1)
+    expect(item(container, 'Visibilidade').textContent).toContain('A configuração tem uma entrada de base órfã; religue-a antes')
+  })
+
+  it('submenu Tipo lista cada tipo com ícone e marca o atual', async () => {
+    const { container } = render(view(edit(), DATE_ROWS))
+    await openMenu(container, 'when')
+    fireEvent.click(item(container, 'Tipo'))
+    await flush()
+    const radios = Array.from(container.querySelectorAll<HTMLElement>('.vault-prop-keymenu [role="menuitemradio"]'))
+    expect(radios.length).toBeGreaterThan(3)
+    for (const r of radios) expect(r.querySelector('svg')).not.toBeNull()
+    const checked = radios.filter(r => r.getAttribute('aria-checked') === 'true')
+    expect(checked).toHaveLength(1)
+    expect(checked[0].textContent).toContain('Data')
+  })
+
+  it('o item bloqueado que não repete o motivo cita o que está embaixo do nome', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating', PROTECTED)
+    const cited = (el: HTMLElement) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent
+    // O motivo está escrito uma vez, fora dos itens: quem não o vê o ouve pelo item.
+    expect(cited(item(container, 'Tipo'))).toBe('Protegida nesta base')
+    expect(cited(item(container, 'Excluir'))).toBe('Protegida nesta base')
+    // O item livre, e o que tem o próprio motivo escrito nele, não citam nada.
+    expect(item(container, 'Visibilidade').hasAttribute('aria-describedby')).toBe(false)
+    cleanup()
+    const other = render(view(edit()))
+    await openMenu(other.container, 'rating', { ...PROTECTED, orphan: true })
+    expect(item(other.container, 'Visibilidade').hasAttribute('aria-describedby')).toBe(false)
+  })
+
+  it('o ✓ do item marcado fica no fim da linha: os ícones dos submenus seguem alinhados', () => {
+    // Sem os comentários: um `{` ou `}` dentro de um deles atrapalharia a busca das regras.
+    const css = readFileSync(join(process.cwd(), 'app/vault-content.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(css).not.toMatch(/\.vault-prop-keymenu-item\[aria-checked="true"\]::before/)
+    expect(css).toMatch(/\.vault-prop-keymenu-item\[aria-checked="true"\]::after \{[^}]*content: '✓'/)
+  })
+
+  it('o nome de quem gerencia (o botão) ganha title só quando está cortado', () => {
+    const { container } = render(view(edit()))
+    const name = keyButton(container, 'rating')
+    const size = (scroll: number, client: number) => {
+      Object.defineProperty(name, 'scrollWidth', { configurable: true, value: scroll })
+      Object.defineProperty(name, 'clientWidth', { configurable: true, value: client })
+    }
+    size(200, 100)
+    fireEvent.mouseEnter(name)
+    expect(name.title).toBe('rating')
+    size(100, 100)
+    fireEvent.mouseEnter(name)
+    expect(name.hasAttribute('title')).toBe(false)
+    size(200, 100)
+    fireEvent.focus(name)
+    expect(name.title).toBe('rating')
   })
 })

@@ -10,7 +10,7 @@ import { useI18n } from '@/components/i18n/I18nProvider'
 import type { CreatableFormat, FailureCode, OpPreview, OpStatus, PropertyOp } from '@/lib/property-ops'
 import type { BaseConfigState, ConfigChange } from '@/lib/property-config'
 import {
-  fetchBaseConfig, fetchOperation, patchBaseConfig, previewResume, resumeOp, watchOperation,
+  fetchBaseConfig, fetchOperation, patchBaseConfig, previewOp, previewResume, resumeOp, startOp, watchOperation,
   type OpsFailure, type OpsResult,
 } from '@/lib/property-ops-client'
 import { foldKey } from '@/lib/nfc'
@@ -209,6 +209,20 @@ export interface FlowSpec {
   option?: boolean
   start: (confirmedLost: number) => Promise<OpsResult<OpStatus>>
 }
+/**
+ * A prévia e o início de uma operação de estrutura da base, para `useOpFlow`: o menu da propriedade
+ * (renomear, tipo, duplicar, excluir) e a edição de uma opção (renomear e excluir a opção, cujas
+ * recusas falam da opção).
+ */
+export function opFlowSpec(ops: BaseOps, op: PropertyOp, title: string): FlowSpec {
+  return {
+    title,
+    option: isOptionOp(op),
+    preview: () => previewOp(ops.slug, ops.base, op),
+    start: lost => startOp(ops.slug, ops.base, op, lost),
+  }
+}
+
 export interface Flow {
   spec: FlowSpec
   phase: 'analyzing' | 'confirm' | 'starting'

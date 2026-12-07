@@ -54,6 +54,44 @@ export function movedNames(names: readonly string[], from: number, to: number): 
   return next
 }
 
+/**
+ * A ordem completa depois de arrastar, numa lista que mostra só parte dela. `visible` é um
+ * subconjunto de `full` na mesma ordem relativa; `from` e `to` são índices em `visible`. A opção
+ * arrastada fica logo depois da que a antecede na lista visível nova (ou, sem antecessora, logo
+ * antes da que a sucede); as outras não mudam de lugar entre si, escondidas incluídas.
+ */
+export function movedAmong(full: readonly string[], visible: readonly string[], from: number, to: number): string[] {
+  if (from === to) return [...full]
+  const next = movedNames(visible, from, to)
+  const at = next.indexOf(visible[from])
+  const rest = full.filter(n => n !== visible[from])
+  const after = at > 0 ? rest.indexOf(next[at - 1]) + 1 : rest.indexOf(next[at + 1])
+  rest.splice(after < 0 ? rest.length : after, 0, visible[from])
+  return rest
+}
+
+/**
+ * As sugestões do seletor de valor com as que são opção declarada na ordem de `options` (a lista da
+ * configuração, na ordem que vale agora), antes das outras, que ficam na ordem em que vieram. O
+ * índice do build pode estar atrás da configuração (uma ordem nova ainda sem rebuild); assim a lista
+ * à mostra é subsequência da ordem completa, como `movedAmong` pede. `valueOf` dá o texto de cada
+ * item; os nomes se comparam em NFC, e duas grafias da mesma opção ficam juntas. Sem nenhuma
+ * declarada entre elas, devolve `items` como veio.
+ */
+export function inOptionOrder<T>(
+  items: readonly T[], valueOf: (item: T) => string, options: readonly OptionItem[],
+): readonly T[] {
+  // Por nome em NFC, num Map: o nome vem do vault.
+  const rank = new Map<string, number>()
+  options.forEach((o, i) => {
+    if (o.declared && !rank.has(nfc(o.name))) rank.set(nfc(o.name), i)
+  })
+  if (rank.size === 0) return items
+  const ranked = items.map((item, at) => ({ item, at, rank: rank.get(nfc(valueOf(item))) ?? Infinity }))
+  if (ranked.every(r => r.rank === Infinity)) return items
+  return ranked.sort((a, b) => (a.rank === b.rank ? a.at - b.at : a.rank - b.rank)).map(r => r.item)
+}
+
 // Um chip de texto, como o build o escreve (com ou sem `data-color`, e o `style` das variáveis
 // de uma cor personalizada); chip com link (`<a>`, link morto) tem `<` dentro e fica de fora.
 const CHIP_RE = /<span class="vault-prop-chip"(?: data-color="[a-z]+")?(?: style="[-a-z0-9#:;]*")?>([^<]*)<\/span>/g

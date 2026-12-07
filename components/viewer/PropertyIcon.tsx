@@ -39,17 +39,24 @@ const ICONS: Record<PropertyIconKind, ReactNode> = {
   relation: <path d="M7 17 17 7M9 7h8v8" />,
 }
 
+/** O svg do tipo, sem o `span` nem o `title`: serve à linha da propriedade e ao menu dela. */
+export function TypeIconSvg({ kind }: { kind: PropertyIconKind }) {
+  return (
+    <svg
+      viewBox="0 0 24 24" width="1em" height="1em" fill="none" className="vault-prop-micon"
+      stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+    >
+      {ICONS[kind]}
+    </svg>
+  )
+}
+
 export function PropertyIcon({ row }: { row: PageProperty }) {
   const { t } = useI18n()
   const kind = propertyIconKind(row)
   return (
     <span className="vault-prop-icon" data-kind={kind} aria-hidden="true" title={t('properties.type.' + kind)}>
-      <svg
-        viewBox="0 0 24 24" width="1em" height="1em" fill="none"
-        stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-      >
-        {ICONS[kind]}
-      </svg>
+      <TypeIconSvg kind={kind} />
     </span>
   )
 }

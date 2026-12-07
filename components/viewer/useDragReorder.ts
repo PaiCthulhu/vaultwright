@@ -17,6 +17,26 @@ import { useCallback, useEffect, useRef, useState, type HTMLAttributes, type Key
 
 export const DRAG_THRESHOLD_PX = 4
 
+/**
+ * O prefixo dos ids das listas de opções que se reordenam (a do menu da propriedade e a do seletor de
+ * valor). Elas ficam dentro de uma linha do bloco de propriedades, que reordena as chaves pelos mesmos
+ * atributos: o prefixo separa uma opção da chave de mesmo nome.
+ */
+export const OPTION_ID_PREFIX = 'option:'
+
+/**
+ * A classe de um item durante o arrasto, com o espaço na frente: ` is-drag-source` no arrastado e,
+ * no item da posição em que ele entraria, ` is-drop-after` quando ele desce ou ` is-drop-before`
+ * quando sobe; `''` nos outros e sem arrasto. `ids` são os mesmos passados ao hook.
+ */
+export function dropMark(
+  reorder: { dragging: string | null; over: number | null }, ids: readonly string[], id: string,
+): string {
+  if (reorder.dragging === id) return ' is-drag-source'
+  if (reorder.dragging === null || reorder.over === null || ids[reorder.over] !== id) return ''
+  return reorder.over > ids.indexOf(reorder.dragging) ? ' is-drop-after' : ' is-drop-before'
+}
+
 interface Gesture {
   id: string
   from: number

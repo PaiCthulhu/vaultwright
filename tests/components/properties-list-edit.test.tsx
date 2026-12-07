@@ -11,12 +11,16 @@ vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'dark' }) }))
 import { I18nProvider } from '@/components/i18n/I18nProvider'
 import { PropertiesBlock, type PropertiesEditContext } from '@/components/viewer/PropertiesBlock'
 import { ListEditor } from '@/components/viewer/PropertyEditors'
-import type { PageProperty } from '@/builder/types'
+import type { BaseOps } from '@/components/viewer/PropertyOperation'
+import type { PageProperty, RelationEntry } from '@/builder/types'
+import type { OpStatus } from '@/lib/property-ops'
+import type { BaseConfigState } from '@/lib/property-config'
 import { toPageProperty, type PropertyRenderContext } from '@/builder/plugins/properties'
 import { LinkResolver } from '@/builder/link-resolver'
 import { EMPTY_PROPERTY_CONFIG } from '@/builder/property-types'
 import { propertyColor } from '@/lib/property-color'
 import { customChipVars } from '@/lib/custom-color'
+import { movedAmong } from '@/lib/property-options'
 
 const EDIT: PropertiesEditContext = { slug: 'my-vault', pagePath: 'Notes/My Note' }
 
@@ -51,6 +55,21 @@ let pending: Array<(r: Reply) => void> = []
 let pendingGets: Array<(r: Reply) => void> = []
 // A resposta do GET de sugestões; 'pending' deixa a chamada esperando o teste.
 let valuesReply: Reply | 'pending' = { status: 200, body: { values: [] } }
+// A configuração da base, que o editor de quem gerencia as propriedades lê ao abrir.
+const BASE = 'Notes/My Base.base'
+const OPTION_CONFIG = {
+  version: 'v1', base: { order: [], properties: {} }, uses: {}, locks: {}, otherBase: {}, orphan: false,
+  options: {
+    genres: [
+      { name: 'RPG', declared: true },
+      { name: 'Indie', declared: true },
+      { name: 'Action', color: 'green', declared: true },
+      { name: 'Puzzle', declared: false },
+    ],
+  },
+}
+let configReply: Reply = { status: 200, body: OPTION_CONFIG }
+let configGets = 0
 
 const response = ({ status, body }: Reply) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -64,6 +83,12 @@ function stubFetch() {
       }
       return Promise.resolve(response(valuesReply))
     }
+    if (url.includes('/property-config?base=')) {
+      configGets++
+      return Promise.resolve(response(configReply))
+    }
+    // O acompanhamento de uma operação que começou: fica sem resposta.
+    if (!init.body && url.endsWith('/property-ops')) return new Promise<Response>(() => {})
     calls.push({ url, method: String(init.method), body: JSON.parse(String(init.body)) })
     return new Promise<Response>(resolve => { pending.push(r => resolve(response(r))) })
   }))
@@ -73,6 +98,13 @@ function stubFetch() {
 const settle = () => act(async () => {
   for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0))
 })
+
+async function respond(reply: Reply) {
+  const next = pending.shift()
+  if (!next) throw new Error('nenhuma chamada pendente')
+  next(reply)
+  await settle()
+}
 
 async function respondGet(reply: Reply) {
   const next = pendingGets.shift()
@@ -136,6 +168,8 @@ beforeEach(() => {
   pending = []
   pendingGets = []
   valuesReply = { status: 200, body: { values: [] } }
+  configReply = { status: 200, body: OPTION_CONFIG }
+  configGets = 0
   stubFetch()
   // O jsdom responde false a document.hasFocus() depois de um blur; no navegador, um blur por
   // clique em outro lugar acontece com a janela em foco.
@@ -1112,5 +1146,284 @@ describe('cor escolhida no editor de lista', () => {
     expect(labels[0]!.startsWith('Remover A')).toBe(true)
     expect(labels[1]!.startsWith('Remover A')).toBe(true)
     expect(labels[2]).toBe('Remover RPG')
+  })
+})
+
+// ─── quem gerencia as propriedades da base edita a opção enquanto escolhe ─────────
+describe('seleção múltipla: editar a opção pelo seletor', () => {
+  const MANAGE: PropertiesEditContext = { ...EDIT, base: BASE, manage: { base: BASE } }
+  const manageView = (properties: PageProperty[]) => (
+    <I18nProvider locale="pt-BR">
+      <PropertiesBlock properties={properties} edit={MANAGE} />
+    </I18nProvider>
+  )
+  const PREVIEW = { total: 4, changed: 2, lost: 2, outside: 0, failing: 0, skipped: [], warnings: [] }
+  const RUNNING: OpStatus = {
+    state: 'running', base: BASE, op: { kind: 'delete-option', key: 'genres', option: 'Action' },
+    done: 0, written: 0, total: 4, failures: [],
+  }
+
+  const moreOf = (li: HTMLElement) => li.querySelector<HTMLButtonElement>('.vault-prop-option-more')
+  const moreButtons = (el: HTMLElement) =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>('.vault-prop-menu .vault-prop-option-more'))
+  const handleOf = (li: HTMLElement) => li.querySelector<HTMLElement>('.vault-prop-option-handle')
+  const handles = (el: HTMLElement) => Array.from(el.querySelectorAll<HTMLElement>('.vault-prop-option-handle'))
+  const optionByText = (el: HTMLElement, text: string) => optionsOf(el).find(o => o.textContent === text)!
+  const activeOption = (el: HTMLElement) => optionsOf(el).find(o => o.classList.contains('is-active'))
+  const dialogOf = (el: HTMLElement) => el.querySelector<HTMLElement>('.vault-prop-optedit')
+  const nameFieldOf = (el: HTMLElement) => el.querySelector<HTMLInputElement>('.vault-prop-optedit input.vault-prop-option-name')
+  const propertyCalls = () => calls.filter(c => c.url.endsWith('/properties'))
+  const buttonIn = (el: HTMLElement, label: string) =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === label)!
+
+  beforeEach(() => {
+    valuesReply = { status: 200, body: { values: ['RPG', 'Indie', 'Action', 'Puzzle', 'Zed'] } }
+  })
+
+  it('sem gestão, o seletor não tem "…" nem alça', async () => {
+    const { container } = render(view([GENRES]))
+    await open(container, 'genres')
+    expect(optionTexts(container)).toEqual(['Action', 'Puzzle', 'Zed'])
+    expect(moreButtons(container)).toHaveLength(0)
+    expect(handles(container)).toHaveLength(0)
+    expect(menuOf(container)!.hasAttribute('data-reorder-list')).toBe(false)
+    expect(menuOf(container)!.querySelector('[data-reorder-id]')).toBeNull()
+    expect(inputOf(container)!.hasAttribute('aria-describedby')).toBe(false)
+    expect(configGets).toBe(0)
+  })
+
+  it('com gestão, cada opção tem "…" e ele abre a edição', async () => {
+    const { container } = render(manageView([GENRES]))
+    await open(container, 'genres')
+    expect(configGets).toBe(1)
+    expect(optionTexts(container)).toEqual(['Action', 'Puzzle', 'Zed'])
+    // As da configuração da base, declaradas ou só usadas; a de fora dela, não.
+    // Fora da árvore de acessibilidade, com o `title` para o mouse; o campo anuncia a seta.
+    expect(moreButtons(container).map(b => b.title)).toEqual([
+      'Editar a opção Action', 'Editar a opção Puzzle',
+    ])
+    expect(moreButtons(container).map(b => b.getAttribute('aria-hidden'))).toEqual(['true', 'true'])
+    const hint = document.getElementById(inputOf(container)!.getAttribute('aria-describedby')!)!
+    expect(hint.textContent).toBe('Seta para a direita edita a opção ativa')
+    expect(hint.classList.contains('vault-prop-sr')).toBe(true)
+    expect(moreOf(optionByText(container, 'Zed'))).toBeNull()
+    const more = moreOf(optionByText(container, 'Action'))!
+    expect(more.tabIndex).toBe(-1)
+    expect(fireEvent.mouseDown(more)).toBe(false)
+    fireEvent.click(more)
+    await settle()
+    const dialog = dialogOf(container)!
+    expect(dialog.getAttribute('aria-label')).toBe('Opção Action')
+    expect(dialog.parentElement).toBe(editorOf(container))
+    expect(document.activeElement).toBe(nameFieldOf(container))
+    // Nenhum item entrou, e o seletor segue aberto.
+    expect(editorChips(container)).toEqual(['RPG', 'Indie'])
+    expect(editorOf(container)).not.toBeNull()
+  })
+
+  it('clicar na opção, fora do "…", adiciona o item, sem abrir a edição', async () => {
+    const { container } = render(manageView([GENRES]))
+    await open(container, 'genres')
+    fireEvent.click(optionByText(container, 'Action'))
+    await settle()
+    expect(dialogOf(container)).toBeNull()
+    expect(editorChips(container)).toEqual(['RPG', 'Indie', 'Action'])
+    expect(document.activeElement).toBe(inputOf(container))
+    expect(calls).toHaveLength(0)
+  })
+
+  it('seta para a direita abre a edição da opção ativa; com o cursor no meio do texto, não', async () => {
+    const { container } = render(manageView([GENRES]))
+    await open(container, 'genres')
+    typeIn(container, 'u')
+    press(container, 'ArrowDown')
+    expect(activeOption(container)!.textContent).toBe('Puzzle')
+    const input = inputOf(container)!
+    input.setSelectionRange(0, 0)
+    expect(fireEvent.keyDown(input, { key: 'ArrowRight' })).toBe(true)
+    await settle()
+    expect(dialogOf(container)).toBeNull()
+    input.setSelectionRange(1, 1)
+    expect(fireEvent.keyDown(input, { key: 'ArrowRight' })).toBe(false)
+    await settle()
+    expect(dialogOf(container)!.getAttribute('aria-label')).toBe('Opção Puzzle')
+    expect(document.activeElement).toBe(nameFieldOf(container))
+  })
+
+  it('a seta para a direita com Alt, Ctrl, Meta ou Shift não abre a edição', async () => {
+    const { container } = render(manageView([GENRES]))
+    await open(container, 'genres')
+    press(container, 'ArrowDown')
+    const input = inputOf(container)!
+    for (const mod of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey']) {
+      expect(fireEvent.keyDown(input, { key: 'ArrowRight', [mod]: true })).toBe(true)
+      await settle()
+      expect(dialogOf(container)).toBeNull()
+    }
+    expect(fireEvent.keyDown(input, { key: 'ArrowRight' })).toBe(false)
+    await settle()
+    expect(dialogOf(container)!.getAttribute('aria-label')).toBe('Opção Action')
+  })
+
+  it('Esc na edição fecha só a edição: o seletor fica aberto, com o foco no campo e a mesma opção ativa', async () => {
+    const { container } = render(manageView([GENRES]))
+    await open(container, 'genres')
+    press(container, 'ArrowDown')
+    press(container, 'ArrowDown')
+    fireEvent.keyDown(inputOf(container)!, { key: 'ArrowRight' })
+    await settle()
+    expect(dialogOf(container)!.getAttribute('aria-label')).toBe('Opção Puzzle')
+    fireEvent.keyDown(nameFieldOf(container)!, { key: 'Escape' })
+    await settle()
+    expect(dialogOf(container)).toBeNull()
+    expect(editorOf(container)).not.toBeNull()
+    expect(document.activeElement).toBe(inputOf(container))
+    expect(activeOption(container)!.textContent).toBe('Puzzle')
+    expect(editorChips(container)).toEqual(['RPG', 'Indie'])
+    expect(calls).toHaveLength(0)
+  })
+
+  it('Esc no campo com a edição aberta fecha só a edição; o seguinte fecha o seletor', async () => {
+    const { container } = render(manageView([GENRES]))
+    await open(container, 'genres')
+    press(container, 'ArrowDown')
+    fireEvent.keyDown(inputOf(container)!, { key: 'ArrowRight' })
+    await settle()
+    expect(dialogOf(container)).not.toBeNull()
+    // O foco voltou ao campo (Shift+Tab a partir do nome) com a edição ainda aberta.
+    inputOf(container)!.focus()
+    fireEvent.keyDown(inputOf(container)!, { key: 'Escape' })
+    await settle()
+    expect(dialogOf(container)).toBeNull()
+    expect(editorOf(container)).not.toBeNull()
+    expect(document.activeElement).toBe(inputOf(container))
+    fireEvent.keyDown(inputOf(container)!, { key: 'Escape' })
+    await settle()
+    expect(editorOf(container)).toBeNull()
+    expect(calls.filter(c => c.method !== 'GET')).toHaveLength(0)
+  })
+
+  it('excluir a opção pela edição: começou, o seletor fecha sem gravar os itens mudados', async () => {
+    const { container } = render(manageView([GENRES]))
+    await open(container, 'genres')
+    // Um item entra antes; a operação vai trocar os valores das notas, e ele não é gravado.
+    fireEvent.click(optionByText(container, 'Zed'))
+    expect(editorChips(container)).toEqual(['RPG', 'Indie', 'Zed'])
+    fireEvent.click(moreOf(optionByText(container, 'Action'))!)
+    await settle()
+    fireEvent.click(buttonIn(dialogOf(container)!, 'Excluir opção'))
+    await settle()
+    // A confirmação entrou no lugar do Excluir, com o foco no Cancelar: o seletor continua aberto.
+    expect(calls.at(-1)!.url).toContain('/property-ops/preview')
+    expect(editorOf(container)).not.toBeNull()
+    await respond({ status: 200, body: PREVIEW })
+    fireEvent.click(buttonIn(dialogOf(container)!, 'Confirmar'))
+    await settle()
+    await respond({ status: 202, body: RUNNING })
+    expect(editorOf(container)).toBeNull()
+    expect(propertyCalls()).toHaveLength(0)
+    expect(shownChips(container, 'genres')).toEqual(['RPG', 'Indie'])
+    expect(document.activeElement).toBe(editableOf(container, 'genres'))
+  })
+
+  it('arrastar com opções escolhidas fora da lista à mostra grava a ordem completa pela âncora', async () => {
+    // RPG e Indie estão escolhidas: saem da lista à mostra e mantêm o lugar na ordem completa.
+    const genres = [
+      { name: 'Action', declared: true }, { name: 'RPG', declared: true }, { name: 'Strategy', declared: true },
+      { name: 'Indie', declared: true }, { name: 'Puzzle', declared: false },
+    ]
+    configReply = { status: 200, body: { ...OPTION_CONFIG, options: { genres } } }
+    valuesReply = { status: 200, body: { values: ['Action', 'RPG', 'Strategy', 'Indie', 'Puzzle', 'Zed'] } }
+    const { container } = render(manageView([GENRES]))
+    await open(container, 'genres')
+    expect(optionTexts(container)).toEqual(['Action', 'Strategy', 'Puzzle', 'Zed'])
+    // Só as declaradas têm alça (Puzzle é só usada; Zed, de fora da configuração).
+    expect(optionsOf(container).map(o => handleOf(o) !== null)).toEqual([true, true, false, false])
+    // O jsdom não mede: cada linha do seletor com 28 px, a partir do topo.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const list = this.closest('.vault-prop-menu')
+      const i = list && this.matches('li') ? Array.from(list.children).indexOf(this) : -1
+      const top = i < 0 ? 0 : i * 28
+      const height = i < 0 ? 0 : 28
+      return { top, bottom: top + height, left: 0, right: 300, width: 300, height, x: 0, y: top, toJSON: () => ({}) } as DOMRect
+    })
+
+    // Strategy (meio em 42) sobe até o topo: vai para logo antes de Action, a primeira à mostra.
+    const names = movedAmong(genres.map(o => o.name), ['Action', 'Strategy'], 1, 0)
+    expect(names).toEqual(['Strategy', 'Action', 'RPG', 'Indie', 'Puzzle'])
+    // Action é a ativa antes do arrasto.
+    press(container, 'ArrowDown')
+    expect(activeOption(container)!.textContent).toBe('Action')
+    const handle = handleOf(optionByText(container, 'Strategy'))!
+    fireEvent.pointerDown(handle, { pointerId: 1, button: 0, pointerType: 'mouse', clientX: 5, clientY: 42 })
+    fireEvent.pointerMove(handle, { pointerId: 1, pointerType: 'mouse', clientX: 5, clientY: 5 })
+    expect(optionByText(container, 'Action').classList.contains('is-drop-before')).toBe(true)
+    fireEvent.pointerUp(handle, { pointerId: 1, pointerType: 'mouse', clientX: 5, clientY: 5 })
+    // O clique que o navegador dispara ao soltar cai na alça, que segue montada (escondida enquanto
+    // grava), e não na linha, que adicionaria o item.
+    expect(handle.isConnected).toBe(true)
+    expect(handle.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(handle)
+    await settle()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({
+      method: 'PATCH', body: { base: BASE, change: { kind: 'order-options', key: 'genres', names } },
+    })
+    expect(optionTexts(container)).toEqual(['Strategy', 'Action', 'Puzzle', 'Zed'])
+    // Os itens não mudaram, e o seletor segue aberto, com o foco no campo.
+    expect(editorChips(container)).toEqual(['RPG', 'Indie'])
+    expect(editorOf(container)).not.toBeNull()
+    expect(document.activeElement).toBe(inputOf(container))
+    // A ativa acompanhou a ordem nova: continua Action, agora a segunda, e o Enter a adiciona.
+    expect(activeOption(container)!.textContent).toBe('Action')
+    press(container, 'Enter')
+    expect(editorChips(container)).toEqual(['RPG', 'Indie', 'Action'])
+  })
+
+  it('relação não tem "…"', async () => {
+    const relationCtx: PropertyRenderContext = {
+      ...CTX, config: { ...EMPTY_PROPERTY_CONFIG, relation: new Map([['related', 'Games']]) },
+    }
+    const related = toPageProperty('related', [], relationCtx)
+    expect(related.relation).toBe(true)
+    const relation: RelationEntry = { candidates: [{ link: '[[Alpha]]', label: 'Alpha', path: 'Games/Alpha' }], resolved: {} }
+    valuesReply = { status: 200, body: { values: ['[[Alpha]]'], relation } }
+    const config = { ...OPTION_CONFIG, options: { related: [{ name: '[[Alpha]]', declared: true }] } }
+    configReply = { status: 200, body: config }
+    const { container } = render(manageView([related]))
+    await open(container, 'related')
+    expect(optionTexts(container)).toEqual(['Alpha'])
+    expect(moreButtons(container)).toHaveLength(0)
+    // Nem a alça: as sugestões são notas.
+    expect(handles(container)).toHaveLength(0)
+    expect(menuOf(container)!.hasAttribute('data-reorder-list')).toBe(false)
+    expect(menuOf(container)!.querySelector('[data-reorder-id]')).toBeNull()
+    expect(inputOf(container)!.hasAttribute('aria-describedby')).toBe(false)
+    press(container, 'ArrowDown')
+    expect(fireEvent.keyDown(inputOf(container)!, { key: 'ArrowRight' })).toBe(true)
+    await settle()
+    expect(dialogOf(container)).toBeNull()
+    cleanup()
+
+    // O editor sozinho, mesmo recebendo a gestão, não põe "…" numa relação.
+    const ops: BaseOps = {
+      slug: 'my-vault', base: BASE, status: null, shown: null, config: config as unknown as BaseConfigState,
+      started: vi.fn(), refresh: vi.fn(), dismiss: vi.fn(),
+      loadConfig: vi.fn(async () => null), changeConfig: vi.fn(async () => null),
+    }
+    const alone = render(
+      <I18nProvider locale="pt-BR">
+        <ListEditor
+          propKey="related" slug="my-vault" initial={[]} label="related" relation
+          manage={{ row: related, ops, optionReason: null, configReason: null, onColor: () => () => {}, onFailure: () => {} }}
+          onCommit={vi.fn()} onCancel={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    await settle()
+    expect(optionTexts(alone.container)).toEqual(['Alpha'])
+    expect(moreButtons(alone.container)).toHaveLength(0)
+    expect(handles(alone.container)).toHaveLength(0)
+    expect(inputOf(alone.container)!.hasAttribute('aria-describedby')).toBe(false)
   })
 })

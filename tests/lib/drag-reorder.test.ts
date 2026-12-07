@@ -2,7 +2,7 @@
 import React from 'react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, cleanup, fireEvent, act } from '@testing-library/react'
-import { useDragReorder } from '@/components/viewer/useDragReorder'
+import { OPTION_ID_PREFIX, dropMark, useDragReorder } from '@/components/viewer/useDragReorder'
 
 // Uma lista de linhas de 20px de altura (a linha i ocupa de 20i a 20i+20), cada uma com a sua alça.
 const IDS = ['a', 'b', 'c', 'd']
@@ -182,5 +182,32 @@ describe('teclado na alça', () => {
     fireEvent.keyDown(handle('a'), { key: 'Tab' })
     fireEvent.keyDown(handle('a'), { key: 'x' })
     expect(state.dragging).toBeNull()
+  })
+})
+
+describe('dropMark', () => {
+  const marks = (reorder: { dragging: string | null; over: number | null }) => IDS.map(id => dropMark(reorder, IDS, id))
+
+  it('sem arrasto, nenhuma marca', () => {
+    expect(marks({ dragging: null, over: null })).toEqual(['', '', '', ''])
+  })
+
+  it('o arrastado, e a barra depois do item da posição quando desce', () => {
+    expect(marks({ dragging: 'a', over: 2 })).toEqual([' is-drag-source', '', ' is-drop-after', ''])
+  })
+
+  it('a barra antes do item da posição quando sobe', () => {
+    expect(marks({ dragging: 'd', over: 1 })).toEqual(['', ' is-drop-before', '', ' is-drag-source'])
+  })
+
+  it('na posição de origem, só o arrastado', () => {
+    expect(marks({ dragging: 'b', over: 1 })).toEqual(['', ' is-drag-source', '', ''])
+  })
+})
+
+describe('OPTION_ID_PREFIX', () => {
+  it('separa o id de uma opção da chave de mesmo nome que o bloco reordena', () => {
+    expect(OPTION_ID_PREFIX + 'status').not.toBe('status')
+    expect(OPTION_ID_PREFIX).toBe('option:')
   })
 })

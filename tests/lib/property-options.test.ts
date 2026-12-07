@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { PageProperty } from '@/builder/types'
 import type { BaseConfigState } from '@/lib/property-config'
 import {
-  customVarsForText, movedNames, optionColors, optionNameProblem, optionsOf, pruneLocalColors, recolorChips,
+  customVarsForText, inOptionOrder, movedAmong, movedNames, optionColors, optionNameProblem, optionsOf, pruneLocalColors, recolorChips,
   rowColor, setLocalColor, undoLocalColor, withLocalColors, type LocalColors,
 } from '@/lib/property-options'
 import { customChipStyle, customChipVars, nearestChipColor } from '@/lib/custom-color'
@@ -99,6 +99,62 @@ describe('movedNames', () => {
     expect(movedNames(['a', 'b', 'c', 'd'], 0, 2)).toEqual(['b', 'c', 'a', 'd'])
     expect(movedNames(['a', 'b', 'c', 'd'], 3, 0)).toEqual(['d', 'a', 'b', 'c'])
     expect(movedNames(['a', 'b'], 1, 1)).toEqual(['a', 'b'])
+  })
+})
+
+describe('movedAmong', () => {
+  it('com a lista toda visível, é o movedNames', () => {
+    expect(movedAmong(['a', 'b', 'c'], ['a', 'b', 'c'], 0, 2)).toEqual(['b', 'c', 'a'])
+  })
+  it('os escondidos ficam onde estavam', () => {
+    expect(movedAmong(['a', 'x', 'b', 'c'], ['a', 'b', 'c'], 2, 0)).toEqual(['c', 'a', 'x', 'b'])
+  })
+  it('desce passando por um escondido: fica logo depois da de cima', () => {
+    expect(movedAmong(['a', 'x', 'b', 'y', 'c'], ['a', 'b', 'c'], 0, 1)).toEqual(['x', 'b', 'a', 'y', 'c'])
+  })
+  it('para o fim da lista visível, os escondidos do fim ficam depois', () => {
+    expect(movedAmong(['a', 'b', 'x'], ['a', 'b'], 0, 1)).toEqual(['b', 'a', 'x'])
+  })
+  it('soltar no topo com um escondido antes da primeira visível', () => {
+    expect(movedAmong(['x', 'a', 'b'], ['a', 'b'], 1, 0)).toEqual(['x', 'b', 'a'])
+  })
+  it('subir a última visível com um escondido depois dela: o escondido continua no fim', () => {
+    expect(movedAmong(['a', 'b', 'x'], ['a', 'b'], 1, 0)).toEqual(['b', 'a', 'x'])
+  })
+  it('from igual a to: a ordem não muda, com escondidos', () => {
+    expect(movedAmong(['a', 'x', 'b'], ['a', 'b'], 0, 0)).toEqual(['a', 'x', 'b'])
+  })
+  it('from igual a to com um só visível: a ordem não muda', () => {
+    expect(movedAmong(['x', 'a', 'y'], ['a'], 0, 0)).toEqual(['x', 'a', 'y'])
+  })
+})
+
+describe('inOptionOrder', () => {
+  const declared = (name: string) => ({ name, declared: true })
+  const id = (s: string) => s
+
+  it('as declaradas na ordem da lista, antes das outras, que ficam na ordem em que vieram', () => {
+    const options = [declared('c'), declared('a'), { name: 'u', declared: false }, declared('b')]
+    expect(inOptionOrder(['z', 'a', 'u', 'b', 'y', 'c'], id, options)).toEqual(['c', 'a', 'b', 'z', 'u', 'y'])
+  })
+
+  it('compara em NFC, e o texto da sugestão fica como veio', () => {
+    expect(inOptionOrder(['x', NFD, 'b'], id, [declared('b'), declared(NFC)])).toEqual(['b', NFD, 'x'])
+  })
+
+  it('duas sugestões da mesma opção (grafias diferentes) ficam juntas, na ordem em que vieram', () => {
+    expect(inOptionOrder([NFD, 'b', NFC], id, [declared(NFC), declared('b')])).toEqual([NFD, NFC, 'b'])
+  })
+
+  it('pelo texto que `valueOf` tira de cada item', () => {
+    const items = [{ value: 'a' }, { value: 'b' }]
+    expect(inOptionOrder(items, i => i.value, [declared('b'), declared('a')])).toEqual([items[1], items[0]])
+  })
+
+  it('sem declarada entre as sugestões (a configuração carregando, ou só usadas), devolve as mesmas', () => {
+    const items = ['a', 'b']
+    expect(inOptionOrder(items, id, [])).toBe(items)
+    expect(inOptionOrder(items, id, [{ name: 'a', declared: false }, declared('z')])).toBe(items)
   })
 })
 
