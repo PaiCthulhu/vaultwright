@@ -256,6 +256,12 @@ function useOptionOrder(entries: MenuEntry[], { active, edits }: SelectorEdits):
   return useMemo(() => inOptionOrder(entries, e => e.value, options), [entries, options])
 }
 
+/** Os nomes (em NFC) das opções declaradas, que o limite de sugestões não corta. Só com gestão. */
+function useDeclared({ active, edits }: SelectorEdits): ReadonlySet<string> {
+  const options = active ? edits.shown : NO_OPTIONS
+  return useMemo(() => new Set(options.filter(o => o.declared).map(o => nfc(o.name))), [options])
+}
+
 /**
  * A edição de uma opção pelo seletor de valor, igual no SelectEditor e no ListEditor: a opção aberta
  * e o foco em volta dela, sobre as edições de `useSelectorEdits`. `visible` são as sugestões à
@@ -630,11 +636,12 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, custom
   const entries = useMemo(() => menuEntries(suggestions ?? []), [suggestions])
   const source = useSelectorEdits(manage, propKey, relation)
   const ordered = useOptionOrder(entries, source)
+  const always = useDeclared(source)
 
   const query = text.trim()
   const baseModel = menuModel(ordered, text, relation
     ? { exclude: relationExclude(rel, items), taken: items }
-    : { exclude: items, taken: items })
+    : { exclude: items, taken: items, always })
   // Na relação o "Criar" é a nota nova (`[[nome]]`), nunca o texto cru.
   const model = relation ? { ...baseModel, create: relationCreate(text, rel, items) } : baseModel
   // Na ordem do menu, e o índice das setas: as sugestões, depois o "Criar".
@@ -860,10 +867,11 @@ export function SelectEditor({ propKey, slug, base, initial, colors, custom, lab
   const entries = useMemo(() => menuEntries(suggestions ?? []), [suggestions])
   const source = useSelectorEdits(manage, propKey, false)
   const ordered = useOptionOrder(entries, source)
+  const always = useDeclared(source)
   const chosen = initial ? [initial] : []
 
   const query = text.trim()
-  const model = menuModel(ordered, text, { exclude: [], taken: chosen })
+  const model = menuModel(ordered, text, { exclude: [], taken: chosen, always })
   const options = model.create !== null ? [...model.suggested, model.create] : model.suggested
   const loading = suggestions === undefined
   const open = loading || options.length > 0

@@ -1087,6 +1087,18 @@ describe('seleção única: reordenar as opções arrastando no seletor', () => 
     expect(menuOf(container).hasAttribute('data-reorder-list')).toBe(false)
   })
 
+  it('com gestão, as opções declaradas não entram no limite de 50 sugestões; os valores soltos, sim', async () => {
+    const names = Array.from({ length: 63 }, (_, i) => 'opt' + String(i).padStart(2, '0'))
+    const loose = Array.from({ length: 55 }, (_, i) => 'solto' + String(i).padStart(2, '0'))
+    configReply = { status: 200, body: { ...OPTION_CONFIG, options: { status: names.map(name => ({ name, declared: true })) } } }
+    valuesReply = { status: 200, body: { values: [...loose, ...names] } }
+    const { container } = render(manageView([STATUS]))
+    await open(container, 'status')
+    expect(optionTexts(container).slice(0, 63)).toEqual(names)
+    expect(optionsOf(container)).toHaveLength(63 + 50)
+    expect(container.querySelector('.vault-prop-menu li.is-more')!.textContent).toBe('Mais 5: digite para filtrar')
+  })
+
   it('com gestão, as declaradas seguem a ordem da configuração, que o índice pode não ter ainda; sem gestão, a do índice', async () => {
     const order = ['dropped', 'todo', NFC, 'doing', 'done']
     const status = order.map(name => OPTION_CONFIG.options.status.find(o => o.name === name)!)

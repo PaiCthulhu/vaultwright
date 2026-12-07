@@ -233,7 +233,9 @@ export function provisionalRow(row: PageProperty, value: PropertyValue): PagePro
 // ─── regras do menu de opções (lista e seleção única) ────────────────────────────────
 
 // Sugestões mostradas de uma vez (sem contar o "Criar"). Uma chave com milhares de valores
-// faria um menu enorme; o resto aparece digitando para filtrar.
+// faria um menu enorme; o resto aparece digitando para filtrar. O limite não conta as opções
+// declaradas da base (`always` em `menuModel`): são poucas, escolhidas, e é pelo menu que se
+// reordenam e se editam.
 export const MAX_SUGGESTIONS = 50
 
 // `label` é o texto que a leitura mostra (o nome de um link); o filtro acha por ele e pelo
@@ -264,11 +266,11 @@ export interface MenuModel {
 // ao digitado (ignorando caixa e acento, pelo cru ou pelo nome) vem primeiro: com o limite, ele
 // não pode ficar de fora do menu, onde o "Criar" também não aparece para ele. As comparações
 // exatas são em NFC (um item gravado decomposto barra a sugestão composta), e o "Criar" é o
-// texto digitado em NFC.
+// texto digitado em NFC. `always` são os valores (em NFC) que o limite nunca corta nem conta.
 export function menuModel(
   entries: readonly MenuEntry[],
   text: string,
-  opts: { exclude: readonly string[]; taken: readonly string[] },
+  opts: { exclude: readonly string[]; taken: readonly string[]; always?: ReadonlySet<string> },
 ): MenuModel {
   const query = text.trim()
   const needle = normalizeForSearch(query)
@@ -279,11 +281,9 @@ export function menuModel(
   const typed = nfc(query)
   const create =
     typed !== '' && !opts.taken.some(t => nfc(t) === typed) && !entries.some(s => nfc(s.value) === typed) ? typed : null
-  return {
-    suggested: matches.slice(0, MAX_SUGGESTIONS).map(s => s.value),
-    hidden: Math.max(0, matches.length - MAX_SUGGESTIONS),
-    create,
-  }
+  let room = MAX_SUGGESTIONS
+  const shown = matches.filter(s => opts.always?.has(nfc(s.value)) || room-- > 0)
+  return { suggested: shown.map(s => s.value), hidden: matches.length - shown.length, create }
 }
 
 // O que o Enter sem opção ativa adiciona. O valor que já existe igual ao digitado, ignorando

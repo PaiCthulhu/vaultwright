@@ -352,6 +352,19 @@ describe('menuModel', () => {
     expect(m.suggested[0]).toBe('item')
     expect(m.hidden).toBe(71 - MAX_SUGGESTIONS)
   })
+
+  it('as opções declaradas (`always`) não são cortadas nem gastam o limite', () => {
+    const declared = Array.from({ length: 63 }, (_, i) => `opção ${i}`)
+    const loose = Array.from({ length: 60 }, (_, i) => `solto ${i}`)
+    const m = menuModel(menuEntries([...declared, ...loose]), '', { ...none, always: new Set(declared) })
+    expect(m.suggested.slice(0, 63)).toEqual(declared)
+    expect(m.suggested).toHaveLength(63 + MAX_SUGGESTIONS)
+    expect(m.hidden).toBe(60 - MAX_SUGGESTIONS)
+    // Em NFC: a sugestão decomposta de uma opção declarada composta também fica.
+    const nfd = 'Ação'.normalize('NFD')
+    const many = menuEntries([...loose, nfd])
+    expect(menuModel(many, '', { ...none, always: new Set(['Ação']) }).suggested).toContain(nfd)
+  })
 })
 
 describe('enterPick', () => {
