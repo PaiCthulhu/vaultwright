@@ -1,17 +1,15 @@
 'use client'
 
 import { useTheme } from 'next-themes'
-import { useEffect, useState } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
+import { useHydrated } from './useHydrated'
 
 export function ThemeToggle({ className = '' }: { className?: string }) {
   const { theme, setTheme } = useTheme()
   const { t } = useI18n()
-  const [mounted, setMounted] = useState(false)
-
-  // Avoid hydration mismatch — only render after client mount
-  useEffect(() => setMounted(true), [])
-  if (!mounted) return null
+  // The theme is only known in the browser: nothing in the server's HTML, to avoid a hydration mismatch
+  const hydrated = useHydrated()
+  if (!hydrated) return null
 
   const isDark = theme === 'dark'
 

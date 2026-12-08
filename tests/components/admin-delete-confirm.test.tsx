@@ -85,6 +85,7 @@ const PANELS = [
     url: '/api/admin/users/2',
     failed: 'Falha ao excluir',
     network: 'Erro de rede ao excluir',
+    otherValue: 'writer',
     element: (onSaved: () => void, other = false) => (
       <UserDetailPanel user={other ? otherUser : user} vaults={vaults} onClose={() => {}} onSaved={onSaved} />
     ),
@@ -96,6 +97,7 @@ const PANELS = [
     url: '/api/admin/vaults/my-vault',
     failed: 'Falha ao excluir',
     network: 'Erro de rede ao excluir',
+    otherValue: 'test-vault',
     element: (onSaved: () => void, other = false) => (
       <VaultDetailPanel vault={vaultRows[other ? 1 : 0]} onClose={() => {}} onSaved={onSaved} />
     ),
@@ -217,6 +219,21 @@ for (const p of PANELS) {
       await act(async () => { rerender(p.element(() => {}, true)) })
       expect(screen.queryByRole('alertdialog')).toBeNull()
       expect(screen.getByRole('button', { name: p.deleteName })).not.toBeNull()
+    })
+
+    // O formulário recomeça a cada item: o que foi digitado no anterior não vaza.
+    it('trocar de item no painel mostra os dados do item novo, sem o que foi digitado', async () => {
+      const { container, rerender } = mount(() => {})
+      const field = () => container.querySelector<HTMLInputElement>('input:not([readonly]):not(:disabled)')!
+      const before = field().value
+      await act(async () => { fireEvent.change(field(), { target: { value: 'digitado' } }) })
+      expect(field().value).toBe('digitado')
+      await act(async () => { rerender(p.element(() => {}, true)) })
+      expect(field().value).toBe(p.otherValue)
+      expect(field().value).not.toBe(before)
+      // De volta ao primeiro: os dados dele, não o que ficou digitado.
+      await act(async () => { rerender(p.element(() => {})) })
+      expect(field().value).toBe(before)
     })
   })
 }

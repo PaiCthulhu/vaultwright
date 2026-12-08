@@ -28,7 +28,9 @@ export function GlobalGraph({ slug, graphData, currentPath, onClose }: GlobalGra
   // every parent re-render (e.g. resizing the sidebar) would pass a new function
   // reference and rebuild the whole graph from scratch (expensive cose relayout).
   const onCloseRef = useRef(onClose)
-  onCloseRef.current = onClose
+  useEffect(() => {
+    onCloseRef.current = onClose
+  })
 
   useEffect(() => {
     if (!containerRef.current) return

@@ -103,7 +103,7 @@ async function readLimited(res: Response): Promise<string> {
   } finally {
     reader.cancel().catch(() => {})
   }
-  let merged = new Uint8Array(total)
+  const merged = new Uint8Array(total)
   let offset = 0
   for (const c of chunks) {
     merged.set(c.subarray(0, Math.min(c.length, merged.length - offset)), offset)

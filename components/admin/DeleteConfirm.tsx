@@ -10,10 +10,16 @@ import { useI18n } from '@/components/i18n/I18nProvider'
 /**
  * Abre e fecha a confirmação. Fechar sem excluir (Cancelar, Esc) devolve o foco ao Excluir, que
  * volta à tela com o rodapé (`openerRef` vai nele); se o foco já estiver noutro lugar, fica onde
- * está. `reset` fecha sem mexer no foco (o painel trocou de item). As funções são estáveis.
+ * está. `item` é o item que o painel mostra: quando ele troca, a confirmação fecha sem mexer no
+ * foco. As funções são estáveis.
  */
-export function useDeleteConfirm() {
+export function useDeleteConfirm(item: unknown) {
   const [confirming, setConfirming] = useState(false)
+  const [shown, setShown] = useState(item)
+  if (shown !== item) {
+    setShown(item)
+    setConfirming(false)
+  }
   const openerRef = useRef<HTMLButtonElement>(null)
   const refocus = useRef(false)
 
@@ -30,11 +36,7 @@ export function useDeleteConfirm() {
     refocus.current = true
     setConfirming(false)
   }, [])
-  const reset = useCallback(() => {
-    refocus.current = false
-    setConfirming(false)
-  }, [])
-  return { confirming, openerRef, open, close, reset }
+  return { confirming, openerRef, open, close }
 }
 
 interface Props {

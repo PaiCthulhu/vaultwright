@@ -1,7 +1,8 @@
 'use client'
 
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
+import { useHydrated } from '@/components/shared/useHydrated'
 import type { CommentThread, PageComment } from '@/builder/types'
 import {
   NO_LOCAL, authorLabel, findComment, localAdd, localDelete, localEdit, mergeThreads, pruneLocal,
@@ -40,14 +41,6 @@ type Action =
 // comentário, ou `null` para o "Escrever comentário".
 type FocusTarget = { path: string; action: 'reply' | 'edit' | 'delete' } | null
 
-const noSubscribe = () => () => {}
-
-// false no servidor e na hidratação, true depois: a data local do navegador não pode sair
-// no HTML do servidor (outro fuso daria erro de hidratação).
-function useHydrated(): boolean {
-  return useSyncExternalStore(noSubscribe, () => true, () => false)
-}
-
 // O HTML do comentário (render restrito do builder). Memoizado: o React 19 reaplica o
 // innerHTML a cada objeto `{__html}` novo, e a faixa re-renderiza a cada tecla.
 const CommentBody = memo(function CommentBody({ html }: { html: string }) {
@@ -65,6 +58,7 @@ const CommentBody = memo(function CommentBody({ html }: { html: string }) {
 
 export function CommentStrip({ slug, pagePath, threads, displayNames, username, isAdmin }: CommentStripProps) {
   const { t, locale } = useI18n()
+  // A data local do navegador não pode sair no HTML do servidor (outro fuso daria erro de hidratação).
   const hydrated = useHydrated()
   const server = threads ?? NO_THREADS
 

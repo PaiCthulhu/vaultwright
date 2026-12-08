@@ -1,8 +1,10 @@
 'use client'
 
-import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
+import { useState, useMemo, useEffect, useRef, useSyncExternalStore } from 'react'
 import { useRouter } from 'next/navigation'
 import { useI18n } from '@/components/i18n/I18nProvider'
+import { useHydrated } from '@/components/shared/useHydrated'
+import { readStorage, subscribeStorage, writeStorage } from '@/lib/storage-store'
 import type { TreeNode } from '@/lib/vault-tree'
 import type { PageSummary } from '@/builder/types'
 
@@ -17,6 +19,8 @@ interface SidebarPanelProps {
 function storageKey(slug: string) {
   return `vault-tree-open:${slug}`
 }
+
+const NO_FOLDERS: ReadonlySet<string> = new Set()
 
 // Ancestor folder paths of a page path, e.g. "A/B/Page" -> ["A", "A/B"]
 function ancestorFolderPaths(pagePath: string): string[] {
@@ -39,111 +43,118 @@ function allFolderPaths(nodes: TreeNode[], acc: string[] = []): string[] {
   return acc
 }
 
+// The folders saved for a vault, from the stored JSON. Anything unreadable is no folder.
+function parseSaved(raw: string | null): ReadonlySet<string> {
+  if (!raw) return NO_FOLDERS
+  try {
+    const arr: unknown = JSON.parse(raw)
+    if (!Array.isArray(arr)) return NO_FOLDERS
+    return new Set(arr.filter((f): f is string => typeof f === 'string'))
+  } catch {
+    return NO_FOLDERS
+  }
+}
+
+function saveFolders(slug: string, folders: Iterable<string>): void {
+  writeStorage('session', storageKey(slug), JSON.stringify([...folders]))
+}
+
+// The folders opened to show where a page is, until the user opens or closes something there.
+interface Reveal {
+  slug: string
+  path: string
+  folders: ReadonlySet<string>
+}
+
+function revealOf(slug: string, path: string): Reveal {
+  return { slug, path, folders: new Set(ancestorFolderPaths(path)) }
+}
+
 export function SidebarPanel({ slug, currentPath, pages, tree, onOpenGlobalGraph }: SidebarPanelProps) {
   const [search, setSearch] = useState('')
   const router = useRouter()
   const { t } = useI18n()
 
-  // Lifted folder open state — a single set of folder paths.
-  // Initialize synchronously from currentPath's ancestors so the FIRST render is
-  // already correct on both server and client (no hydration mismatch, no flash).
-  // sessionStorage is NOT read here — it is client-only and would diverge from SSR.
-  const [openFolders, setOpenFolders] = useState<Set<string>>(
-    () => new Set(ancestorFolderPaths(currentPath)),
+  // Open folders = the ones saved in sessionStorage + the ancestors of the current page.
+  //
+  // sessionStorage is read as an external store: the server and the hydration see nothing saved,
+  // so the FIRST render has only the current page's ancestors on both sides (no hydration
+  // mismatch, no flash), and the saved folders join right after hydration (a union: it never
+  // closes the current page's ancestors). The panel is mounted again on every navigation, and
+  // the saved folders are what carries the tree from one page to the next.
+  const savedRaw = useSyncExternalStore(
+    subscribeStorage,
+    () => readStorage('session', storageKey(slug)),
+    () => null,
   )
+  const saved = useMemo(() => parseSaved(savedRaw), [savedRaw])
 
-  // After mount, MERGE sessionStorage-saved open folders (union only — never
-  // closes the current path's ancestors). Adding folders is a small visual change
-  // compared to the old empty→full rebuild.
+  // Auto-reveal the ancestors of the current page (without collapsing anything else). The reveal
+  // is not saved by itself: folders opened only to show a page close again when the user leaves
+  // it. A navigation mounts the panel again, so the reveal comes from the initial state; the
+  // adjustment while rendering covers a page or vault that changes without a new mount.
+  const [reveal, setReveal] = useState(() => revealOf(slug, currentPath))
+  if (reveal.slug !== slug || reveal.path !== currentPath) setReveal(revealOf(slug, currentPath))
+
+  const openFolders = useMemo(() => {
+    if (reveal.folders.size === 0) return saved
+    const all = new Set(saved)
+    for (const f of reveal.folders) all.add(f)
+    return all
+  }, [saved, reveal])
+
+  // The saved folders join the tree right after hydration and push the current page's row down,
+  // after it scrolled itself into view: scroll to it again, now with them open.
+  const hydrated = useHydrated()
+  const treeRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (typeof window === 'undefined') return
-    const raw = window.sessionStorage.getItem(storageKey(slug))
-    if (!raw) return
-    try {
-      const arr = JSON.parse(raw) as string[]
-      if (!Array.isArray(arr) || arr.length === 0) return
-      setOpenFolders(prev => {
-        let changed = false
-        const next = new Set(prev)
-        for (const f of arr) {
-          if (!next.has(f)) {
-            next.add(f)
-            changed = true
-          }
-        }
-        return changed ? next : prev
-      })
-    } catch {
-      /* ignore malformed storage */
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slug])
+    if (!hydrated) return
+    treeRef.current?.querySelector('.filetree-node.active')?.scrollIntoView({ block: 'nearest' })
+  }, [hydrated])
 
-  const persist = useCallback(
-    (next: Set<string>) => {
-      if (typeof window !== 'undefined') {
-        window.sessionStorage.setItem(storageKey(slug), JSON.stringify([...next]))
-      }
-    },
-    [slug],
-  )
-
-  // Auto-reveal ancestors of the current page (without collapsing anything else).
+  // The latest open set, for the actions below: two of them in a row before a render both count,
+  // because the second starts from what the first left.
+  const openRef = useRef(openFolders)
   useEffect(() => {
-    if (!currentPath) return
-    const ancestors = ancestorFolderPaths(currentPath)
-    if (ancestors.length === 0) return
-    setOpenFolders(prev => {
-      let changed = false
-      const next = new Set(prev)
-      for (const a of ancestors) {
-        if (!next.has(a)) {
-          next.add(a)
-          changed = true
-        }
-      }
-      if (changed) persist(next)
-      return changed ? next : prev
-    })
-  }, [currentPath, persist])
+    openRef.current = openFolders
+  })
+
+  // What the user opens or closes is saved whole, the reveal included, and ends the reveal of
+  // this page: from then on an ancestor the user closed stays closed, until another page opens.
+  function changeOpen(change: (open: Set<string>) => void) {
+    const next = new Set(openRef.current)
+    change(next)
+    openRef.current = next
+    saveFolders(slug, next)
+    setReveal({ slug, path: currentPath, folders: NO_FOLDERS })
+  }
 
   function toggleFolder(folderPath: string) {
-    setOpenFolders(prev => {
-      const next = new Set(prev)
-      if (next.has(folderPath)) next.delete(folderPath)
-      else next.add(folderPath)
-      persist(next)
-      return next
+    changeOpen(open => {
+      if (!open.delete(folderPath)) open.add(folderPath)
     })
   }
 
   // Expand only (never collapse) — used when navigating to a folder note.
   function expandFolder(folderPath: string) {
-    setOpenFolders(prev => {
-      if (prev.has(folderPath)) return prev
-      const next = new Set(prev)
-      next.add(folderPath)
-      persist(next)
-      return next
-    })
+    if (openRef.current.has(folderPath)) return
+    changeOpen(open => open.add(folderPath))
   }
 
   function expandAll() {
-    const next = new Set(allFolderPaths(tree))
-    setOpenFolders(next)
-    persist(next)
+    changeOpen(open => {
+      for (const f of allFolderPaths(tree)) open.add(f)
+    })
   }
 
   function collapseAll() {
-    const next = new Set<string>()
-    setOpenFolders(next)
-    persist(next)
+    changeOpen(open => open.clear())
   }
 
   const filteredPages = useMemo(() => {
     if (!search) return null
     const q = search.toLowerCase()
-    const score = (title: string, path: string): number => {
+    const score = (title: string): number => {
       const t = title.toLowerCase()
       if (t === q) return 0
       if (t.startsWith(q)) return 1
@@ -153,8 +164,8 @@ export function SidebarPanel({ slug, currentPath, pages, tree, onOpenGlobalGraph
     return pages
       .filter(p => p.title.toLowerCase().includes(q) || p.path.toLowerCase().includes(q))
       .sort((a, b) => {
-        const sa = score(a.title, a.path)
-        const sb = score(b.title, b.path)
+        const sa = score(a.title)
+        const sb = score(b.title)
         if (sa !== sb) return sa - sb
         return a.title.localeCompare(b.title, 'pt-BR')
       })
@@ -218,7 +229,7 @@ export function SidebarPanel({ slug, currentPath, pages, tree, onOpenGlobalGraph
       </div>
 
       {/* Tree or search results */}
-      <div className="flex-1 min-h-0 overflow-y-auto py-2 px-1">
+      <div ref={treeRef} className="flex-1 min-h-0 overflow-y-auto py-2 px-1">
         {filteredPages ? (
           filteredPages.map(p => (
             <a
@@ -342,7 +353,7 @@ function TreeNodeItem({
   onNavigate: (path: string) => void
   hrefFor: (path: string) => string
   onNavClick: (path: string) => (e: React.MouseEvent) => void
-  openFolders: Set<string>
+  openFolders: ReadonlySet<string>
   onToggleFolder: (folderPath: string) => void
   onExpandFolder: (folderPath: string) => void
 }) {
@@ -357,11 +368,9 @@ function TreeNodeItem({
   // Keep a folder's subtree mounted once it has been opened, so collapsing can
   // animate; folders never opened don't mount their subtree (performance).
   const [hasBeenOpen, setHasBeenOpen] = useState(isOpen)
-  useEffect(() => {
-    if (isOpen) setHasBeenOpen(true)
-  }, [isOpen])
+  if (isOpen && !hasBeenOpen) setHasBeenOpen(true)
 
-  // Scroll the active file into view on mount.
+  // Scroll the active file into view on mount (the panel scrolls to it again after hydration).
   useEffect(() => {
     if (isActive && buttonRef.current) {
       buttonRef.current.scrollIntoView({ block: 'nearest' })

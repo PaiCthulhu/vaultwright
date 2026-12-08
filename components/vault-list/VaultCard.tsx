@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
 import { useI18n } from '@/components/i18n/I18nProvider'
 
@@ -19,9 +20,12 @@ export function VaultCard({ slug, name, description, coverImage, pageCount, fold
     ? `/vault-assets/${slug}/${coverImage}`
     : null
 
+  // The clock is read once, when the card mounts: a render must not read it
+  const [now] = useState(() => Date.now())
+
   function formatRelative(iso: string | null): string {
     if (!iso) return t('vaultCard.neverBuilt')
-    const diff = Date.now() - new Date(iso).getTime()
+    const diff = now - new Date(iso).getTime()
     const mins = Math.floor(diff / 60000)
     if (mins < 1) return t('vaultCard.justNow')
     if (mins < 60) return t('vaultCard.minutesAgo', { n: mins })
@@ -39,6 +43,9 @@ export function VaultCard({ slug, name, description, coverImage, pageCount, fold
       {/* Cover */}
       <div className="relative h-[200px] overflow-hidden" style={{ background: 'var(--bg)' }}>
         {imageUrl ? (
+          // The image route serves the cover straight from the vault, behind the session; with
+          // `images.unoptimized` a next/image would add nothing here
+          // eslint-disable-next-line @next/next/no-img-element
           <img
             src={imageUrl}
             alt={name}

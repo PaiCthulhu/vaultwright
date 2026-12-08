@@ -1,4 +1,5 @@
 import { cookies } from 'next/headers'
+import { redirect } from 'next/navigation'
 import { verifyToken, COOKIE_NAME } from '@/lib/auth'
 import { getVisibleVaults } from '@/lib/vaults'
 import { getT } from '@/lib/i18n/server'
@@ -8,8 +9,10 @@ import { CelestialSky } from '@/components/vault-list/CelestialSky'
 
 export default async function VaultListPage() {
   const cookieStore = await cookies()
-  const token = cookieStore.get(COOKIE_NAME)?.value!
-  const user = (await verifyToken(token))!
+  const token = cookieStore.get(COOKIE_NAME)?.value
+  if (!token) redirect('/login')
+  const user = await verifyToken(token)
+  if (!user) redirect('/login')
   const vaults = getVisibleVaults(user)
   const t = await getT()
 

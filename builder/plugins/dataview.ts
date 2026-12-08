@@ -995,7 +995,7 @@ function createDvContext(
 
   const app: DvApp = {
     metadataCache: {
-      getFirstLinkpathDest(linkpath: string, _sourcePath: string) {
+      getFirstLinkpathDest(linkpath: string) {
         const cleaned = linkpath
           .replace(/^\[\[/, '')
           .replace(/\]\]$/, '')

@@ -44,17 +44,20 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const { confirming, openerRef: deleteRef, open: openConfirm, close: closeConfirm, reset: resetConfirm } = useDeleteConfirm()
+  const { confirming, openerRef: deleteRef, open: openConfirm, close: closeConfirm } = useDeleteConfirm(user)
 
-  useEffect(() => {
+  // Outro item no painel: o formulário recomeça com os dados dele. Ajustado durante o render, e não
+  // num efeito, para o painel nunca pintar o item novo com os campos do anterior.
+  const [shown, setShown] = useState(user)
+  if (shown !== user) {
+    setShown(user)
     setUsername(user?.username ?? '')
     setDisplayName(user?.displayName ?? '')
     setPassword('')
     setLevels(levelsOf(user))
     setCreated(null)
     setError(null)
-    resetConfirm()
-  }, [user, resetConfirm])
+  }
 
   const editName = user?.username ?? created?.username ?? null
 

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
   clampWidth,
   defaultLayout,
@@ -9,9 +9,10 @@ import {
   PANEL_LAYOUT_KEY,
   type PanelLayout,
 } from '@/lib/panel-layout'
+import { readStorage, subscribeStorage, writeStorage } from '@/lib/storage-store'
 
 // Viewport used only for the deterministic first (SSR + pre-hydration) render.
-// Real width/localStorage are read in useEffect after mount; until then the CSS
+// The real width and localStorage are read once the page has hydrated; until then the CSS
 // percentage fallbacks (`var(--panel-w, 22%)`) keep the layout looking correct.
 const SSR_VIEWPORT = 1920
 
@@ -25,37 +26,54 @@ export interface UsePanelLayout {
   toggleGraphCollapsed: () => void
 }
 
+// The stored layout is the state: localStorage is read as an external store, so the server's
+// HTML and the hydration see "nothing read yet" (`undefined`) and the stored value arrives right
+// after, with no effect copying it into React state.
+function readStored(): string | null {
+  return readStorage('local', PANEL_LAYOUT_KEY)
+}
+
+const notRead = () => undefined
+
+function storeLayout(layout: PanelLayout): void {
+  writeStorage('local', PANEL_LAYOUT_KEY, serializeLayout(layout))
+}
+
+function changeLayout(change: (layout: PanelLayout) => PanelLayout): void {
+  storeLayout(change(parseLayout(readStored(), window.innerWidth)))
+}
+
 export function usePanelLayout(): UsePanelLayout {
-  const [layout, setLayout] = useState<PanelLayout>(() => defaultLayout(SSR_VIEWPORT))
-  const [hydrated, setHydrated] = useState(false)
+  const stored = useSyncExternalStore<string | null | undefined>(subscribeStorage, readStored, notRead)
+  const hydrated = stored !== undefined
 
-  // Load persisted layout (or derive from the real viewport) once on the client.
-  useEffect(() => {
-    const raw = window.localStorage.getItem(PANEL_LAYOUT_KEY)
-    setLayout(parseLayout(raw, window.innerWidth))
-    setHydrated(true)
-  }, [])
+  const layout = useMemo(
+    () => (stored === undefined ? defaultLayout(SSR_VIEWPORT) : parseLayout(stored, window.innerWidth)),
+    [stored],
+  )
 
-  // Persist after hydration so the SSR fallback never clobbers stored values.
+  // The layout in use is the one stored, whole: with nothing stored, or a stored value that is
+  // unreadable or incomplete, the widths come from this viewport and are stored now, so a later
+  // resize of the window doesn't move the panels under the user. What is written reads back as
+  // the same layout, so this settles after one write.
   useEffect(() => {
-    if (!hydrated) return
-    window.localStorage.setItem(PANEL_LAYOUT_KEY, serializeLayout(layout))
-  }, [layout, hydrated])
+    if (stored !== undefined && stored !== serializeLayout(layout)) storeLayout(layout)
+  }, [stored, layout])
 
   const setSidebarWidth = useCallback((w: number) => {
-    setLayout((l) => ({ ...l, sidebarWidth: clampWidth(w) }))
+    changeLayout((l) => ({ ...l, sidebarWidth: clampWidth(w) }))
   }, [])
 
   const setGraphWidth = useCallback((w: number) => {
-    setLayout((l) => ({ ...l, graphWidth: clampWidth(w) }))
+    changeLayout((l) => ({ ...l, graphWidth: clampWidth(w) }))
   }, [])
 
   const toggleSidebarCollapsed = useCallback(() => {
-    setLayout((l) => ({ ...l, sidebarCollapsed: !l.sidebarCollapsed }))
+    changeLayout((l) => ({ ...l, sidebarCollapsed: !l.sidebarCollapsed }))
   }, [])
 
   const toggleGraphCollapsed = useCallback(() => {
-    setLayout((l) => ({ ...l, graphCollapsed: !l.graphCollapsed }))
+    changeLayout((l) => ({ ...l, graphCollapsed: !l.graphCollapsed }))
   }, [])
 
   return { layout, hydrated, setSidebarWidth, setGraphWidth, toggleSidebarCollapsed, toggleGraphCollapsed }

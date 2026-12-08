@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useTheme } from 'next-themes'
 import { useI18n } from '@/components/i18n/I18nProvider'
@@ -176,18 +176,19 @@ export function ContentPanel({ segments: incoming, css, articleClass, slug, page
   }
 
   // ─── Hover preview handling ──────────────────────────────────────────────────
-  function clearTimer() {
+  // Stable: they only touch refs and a state setter, and an effect below depends on `hidePreview`.
+  const clearTimer = useCallback(() => {
     if (hoverTimer.current) {
       clearTimeout(hoverTimer.current)
       hoverTimer.current = null
     }
-  }
+  }, [])
 
-  function hidePreview() {
+  const hidePreview = useCallback(() => {
     clearTimer()
     currentAnchor.current = null
     setPreview(null)
-  }
+  }, [clearTimer])
 
   function positionFor(anchor: HTMLAnchorElement): { x: number; y: number; below: boolean } {
     const rect = anchor.getBoundingClientRect()
@@ -358,7 +359,7 @@ export function ContentPanel({ segments: incoming, css, articleClass, slug, page
       el?.removeEventListener('scroll', onHide)
       document.removeEventListener('click', onHide)
     }
-  }, [])
+  }, [hidePreview])
 
   // Make external links open in a new tab (internal links start with /vault/).
   useEffect(() => {

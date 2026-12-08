@@ -44,9 +44,13 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [rebuildMsg, setRebuildMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
-  const { confirming, openerRef: deleteRef, open: openConfirm, close: closeConfirm, reset: resetConfirm } = useDeleteConfirm()
+  const { confirming, openerRef: deleteRef, open: openConfirm, close: closeConfirm } = useDeleteConfirm(vault)
 
-  useEffect(() => {
+  // Outro item no painel: o formulário recomeça com os dados dele. Ajustado durante o render, e não
+  // num efeito, para o painel nunca pintar o item novo com os campos do anterior.
+  const [shown, setShown] = useState(vault)
+  if (shown !== vault) {
+    setShown(vault)
     setName(vault?.name ?? '')
     setVaultPath(vault?.path ?? '')
     setDescription(vault?.description ?? '')
@@ -58,8 +62,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
     setManageProperties(vault?.manageProperties === true)
     setError(null)
     setRebuildMsg(null)
-    resetConfirm()
-  }, [vault, resetConfirm])
+  }
 
   const isNew = vault === null
   const slugPreview = isNew ? slugify(name) || '—' : vault.slug
