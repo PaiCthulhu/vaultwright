@@ -30,17 +30,12 @@ export function UsersTable({ users, selectedId, onSelect }: Props) {
               tabIndex={0}
               onClick={() => onSelect(u)}
               onKeyDown={openOnKey(() => onSelect(u))}
-              className="admin-row cursor-pointer border-b transition"
-              style={{
-                borderColor: 'var(--border)',
-                background: selectedId === u.id ? 'rgba(99,102,241,0.1)' : undefined,
-              }}
-              onMouseEnter={(e) => { if (selectedId !== u.id) (e.currentTarget as HTMLElement).style.background = 'rgba(127,127,127,0.06)' }}
-              onMouseLeave={(e) => { if (selectedId !== u.id) (e.currentTarget as HTMLElement).style.background = '' }}
+              className={`admin-row cursor-pointer border-b transition${selectedId === u.id ? ' admin-row-selected' : ''}`}
+              style={{ borderColor: 'var(--border)' }}
             >
               <td className="px-4 py-3 font-semibold text-[var(--text)]">{u.username}</td>
               <td className="px-4 py-3">
-                <span className={`rounded px-2.5 py-0.5 text-xs font-semibold ${u.isAdmin ? 'bg-indigo-500/20 admin-indigo-text' : 'bg-[var(--bg-secondary)] text-[var(--text-muted)]'}`}>
+                <span className={`rounded px-2.5 py-0.5 text-xs font-semibold ${u.isAdmin ? 'bg-[var(--accent-bg)] admin-accent-text' : 'bg-[var(--bg-secondary)] text-[var(--text-muted)]'}`}>
                   {u.isAdmin ? t('admin.users.roleAdmin') : t('admin.users.roleUser')}
                 </span>
               </td>
@@ -49,7 +44,7 @@ export function UsersTable({ users, selectedId, onSelect }: Props) {
                   <span className="text-[var(--text-muted)] text-sm">{t('admin.users.allVaults')}</span>
                 ) : u.vaults.length > 0 ? (
                   u.vaults.map((v) => (
-                    <span key={v.slug} className="mr-1.5 inline-block rounded border border-indigo-500/25 bg-indigo-500/12 px-2 py-0.5 text-xs admin-indigo-text">
+                    <span key={v.slug} className="mr-1.5 inline-block rounded border border-[var(--accent-border)] bg-[var(--accent-bg)] px-2 py-0.5 text-xs admin-accent-text">
                       {v.slug}
                       {v.level === 'editor' && (
                         <>

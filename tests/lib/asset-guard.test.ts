@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { classifyPath, assetAccessStatus } from '@/lib/asset-guard'
+import { classifyPath, assetAccessStatus, isPublicIcon } from '@/lib/asset-guard'
+import { existsSync } from 'node:fs'
 
 describe('classifyPath', () => {
   it('extracts the vault slug from an asset path', () => {
@@ -58,5 +59,23 @@ describe('assetAccessStatus', () => {
     const reader = { userId: 2, username: 'r', isAdmin: false }
     expect(assetAccessStatus('my-vault', reader, has)).toBe(200)
     expect(assetAccessStatus('notes', reader, has)).toBe(404)
+  })
+})
+
+describe('isPublicIcon', () => {
+  it('lets the app icons through, and they exist in app/', () => {
+    for (const [path, file] of [['/icon.svg', 'app/icon.svg'], ['/apple-icon.png', 'app/apple-icon.png']]) {
+      expect(isPublicIcon(path)).toBe(true)
+      expect(existsSync(file)).toBe(true)
+    }
+  })
+
+  it('matches the exact path only: no extension, prefix, case or encoding opens anything else', () => {
+    for (const path of [
+      '/icon.svgx', '/icon.svg/', '/ICON.SVG', '/%69con.svg', '/brand/mark.svg', '/a/icon.svg',
+      '/apple-icon.png.html', '/vault-assets/notes/icon.svg', '/vault/notes/icon.svg', '/', '/login',
+    ]) {
+      expect(isPublicIcon(path)).toBe(false)
+    }
   })
 })

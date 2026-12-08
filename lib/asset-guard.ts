@@ -55,3 +55,15 @@ export function assetAccessStatus(
   if (user.isAdmin) return 200
   return hasVaultAccess(user.userId, slug) ? 200 : 404
 }
+
+/**
+ * Os ícones do app que a tela de login anuncia (`app/icon.svg`, `app/apple-icon.png`). Passam sem
+ * sessão, como o `favicon.ico`, senão o navegador recebe a página de login no lugar da imagem. A
+ * comparação é exata, sobre o caminho cru: nada é liberado por extensão nem por prefixo, e uma
+ * grafia diferente (outra caixa, um trecho codificado) segue pelo caminho normal, que exige sessão.
+ */
+const PUBLIC_ICONS: ReadonlySet<string> = new Set(['/icon.svg', '/apple-icon.png'])
+
+export function isPublicIcon(pathname: string): boolean {
+  return PUBLIC_ICONS.has(pathname)
+}

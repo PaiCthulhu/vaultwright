@@ -365,7 +365,7 @@ export const en: Record<string, string> = {
   'vaultCard.daysAgo': '{n}d ago',
   'vaultCard.notes': '📄 {n} notes',
   'vaultCard.folders': '📁 {n} folders',
-  'vaultCard.open': 'Open vault →',
+  'vaultCard.open': 'Open vault',
 
   // ── Admin: navigation ──
   'admin.nav.section': 'Administration',
@@ -469,12 +469,12 @@ export const en: Record<string, string> = {
 
   // ── Login ──
   'login.title': 'Vaultwright',
-  'login.tagline': 'Your knowledge, organized and accessible anywhere.',
+  'login.tagline': 'Raise worlds that stand on their own.',
   'login.heading': 'Sign in',
   'login.subtitle': 'Use your access credentials',
   'login.username': 'Username',
   'login.password': 'Password',
-  'login.submit': 'Sign in →',
+  'login.submit': 'Sign in',
   'login.submitting': 'Signing in…',
   'login.invalid': 'Invalid username or password',
 

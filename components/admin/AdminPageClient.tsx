@@ -44,13 +44,13 @@ export function AdminPageClient({ initialUsers, vaults, currentUsername, isAdmin
           {/* Toolbar */}
           {/* Abaixo do md o painel cobre o main: o que fica atrás sai do Tab e da árvore de acessibilidade. */}
           <div className={'flex flex-shrink-0 items-center gap-3 border-b px-5 py-3.5' + covered} style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}>
-            <h2 className="text-[1.05rem] font-bold text-[var(--text)] mr-auto">{t('admin.users.title')}</h2>
+            <h2 className="font-display text-xl text-[var(--text)] mr-auto">{t('admin.users.title')}</h2>
             <button
               onClick={() => {
                 setSelected('new')
                 setNewPanelKey((k) => k + 1)
               }}
-              className="rounded-md bg-indigo-500 px-4 py-1.5 text-sm font-semibold text-white hover:bg-indigo-600 transition"
+              className="rounded-md bg-[var(--accent-strong)] px-4 py-1.5 text-sm font-semibold text-[var(--on-accent)] hover:brightness-110 transition"
             >
               {t('admin.users.new')}
             </button>

@@ -7,7 +7,7 @@ import './globals.css'
 
 export const metadata: Metadata = {
   title: 'Vaultwright',
-  description: 'Your private knowledge space',
+  description: 'Raise worlds that stand on their own.',
 }
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

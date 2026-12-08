@@ -233,13 +233,13 @@ describe('o texto colorido do admin e do login usa as classes por tema', () => {
     expect(found).toEqual([])
   })
 
-  it('o ativo da barra lateral, o selo e os chips usam a classe índigo', () => {
+  it('o ativo da barra lateral, o selo e os chips usam a classe da cor de destaque', () => {
     const { container, unmount } = render(<AdminSidebar />)
     const active = container.querySelector('a[href="/admin"]')!
-    expect(cls(active).has('admin-indigo-text')).toBe(true)
+    expect(cls(active).has('admin-accent-text')).toBe(true)
     unmount()
     render(<UsersTable users={users} selectedId={null} onSelect={() => {}} />)
-    expect(cls(screen.getByText('Admin')).has('admin-indigo-text')).toBe(true)
-    expect(cls(screen.getByText('my-vault').closest('span')).has('admin-indigo-text')).toBe(true)
+    expect(cls(screen.getByText('Admin')).has('admin-accent-text')).toBe(true)
+    expect(cls(screen.getByText('my-vault').closest('span')).has('admin-accent-text')).toBe(true)
   })
 })

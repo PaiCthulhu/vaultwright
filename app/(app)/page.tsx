@@ -4,6 +4,7 @@ import { getVisibleVaults } from '@/lib/vaults'
 import { getT } from '@/lib/i18n/server'
 import { Topbar } from '@/components/shared/Topbar'
 import { VaultCard } from '@/components/vault-list/VaultCard'
+import { CelestialSky } from '@/components/vault-list/CelestialSky'
 
 export default async function VaultListPage() {
   const cookieStore = await cookies()
@@ -15,9 +16,11 @@ export default async function VaultListPage() {
   return (
     <div className="flex min-h-screen flex-col" style={{ background: 'var(--bg)' }}>
       <Topbar username={user.username} isAdmin={user.isAdmin} />
-      <main className="mx-auto w-full max-w-5xl px-8 py-14">
+      <div className="relative flex-1">
+      <CelestialSky />
+      <main className="relative mx-auto w-full max-w-5xl px-8 py-14">
         <div className="mb-10">
-          <h1 className="mb-1.5 text-3xl font-extrabold tracking-tight text-[var(--text)]">{t('vaultList.title')}</h1>
+          <h1 className="font-display mb-1.5 text-4xl text-[var(--text)]">{t('vaultList.title')}</h1>
           <p style={{ color: 'var(--text-muted)' }}>{t('vaultList.subtitle')}</p>
         </div>
         {vaults.length === 0 ? (
@@ -30,6 +33,7 @@ export default async function VaultListPage() {
           </div>
         )}
       </main>
+      </div>
     </div>
   )
 }

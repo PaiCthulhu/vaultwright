@@ -188,7 +188,7 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
               </button>
               <button
                 onClick={runBuild}
-                className="rounded-md bg-indigo-500 px-4 py-1.5 text-[0.88rem] font-semibold text-white transition hover:bg-indigo-600"
+                className="rounded-md bg-[var(--accent-strong)] px-4 py-1.5 text-[0.88rem] font-semibold text-[var(--on-accent)] transition hover:brightness-110"
               >
                 {t('admin.buildAll.confirm')}
               </button>
@@ -204,7 +204,7 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
             <button
               ref={closeRef}
               onClick={handleClose}
-              className="rounded-md bg-indigo-500 px-4 py-1.5 text-[0.88rem] font-semibold text-white transition hover:bg-indigo-600"
+              className="rounded-md bg-[var(--accent-strong)] px-4 py-1.5 text-[0.88rem] font-semibold text-[var(--on-accent)] transition hover:brightness-110"
             >
               {t('admin.buildAll.close')}
             </button>

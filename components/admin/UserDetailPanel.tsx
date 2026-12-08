@@ -169,7 +169,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
   return (
     <div
       ref={panelRef}
-      className="absolute inset-0 z-10 flex flex-col border-t-2 border-indigo-500 md:top-auto md:h-[40vh]"
+      className="absolute inset-0 z-10 flex flex-col border-t-2 border-[var(--accent)] md:top-auto md:h-[40vh]"
       style={{ background: 'var(--bg-secondary)', transition: 'none' }}
     >
       {/* Header */}
@@ -190,7 +190,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
             <input
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-full md:w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-indigo-500/50"
+              className="w-full md:w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-[var(--accent)]"
             />
           </div>
           <div>
@@ -201,7 +201,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
               value={displayName}
               maxLength={80}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="w-full md:w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-indigo-500/50"
+              className="w-full md:w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-[var(--accent)]"
             />
             <p className="mt-1 w-full md:w-[220px] text-[0.72rem] text-[var(--text-muted)]">
               {t('admin.userDetail.displayNameHelp')}
@@ -216,7 +216,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="w-full md:w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-indigo-500/50"
+              className="w-full md:w-[220px] rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-[var(--accent)]"
             />
           </div>
         </div>
@@ -243,7 +243,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
                       aria-checked={on}
                       onClick={() => setLevel(v.slug, o.level)}
                       className={`flex-1 px-2.5 py-1 text-[0.8rem] transition md:flex-none ${
-                        on ? 'bg-indigo-500 text-white' : 'bg-[var(--bg)] text-[var(--text-muted)] hover:bg-[var(--accent-bg)]'
+                        on ? 'bg-[var(--accent-strong)] text-[var(--on-accent)]' : 'bg-[var(--bg)] text-[var(--text-muted)] hover:bg-[var(--accent-bg)]'
                       }`}
                     >
                       {t(o.key)}
@@ -273,7 +273,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
             <button
               onClick={handleSave}
               disabled={saving}
-              className="rounded-md bg-indigo-500 px-4 py-1.5 text-[0.88rem] font-semibold text-white transition hover:bg-indigo-600 disabled:opacity-60"
+              className="rounded-md bg-[var(--accent-strong)] px-4 py-1.5 text-[0.88rem] font-semibold text-[var(--on-accent)] transition hover:brightness-110 disabled:opacity-60"
             >
               {saving ? t('common.saving') : t('common.save')}
             </button>

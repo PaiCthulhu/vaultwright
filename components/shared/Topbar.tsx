@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
+import { BrandMark } from './BrandMark'
 import { ThemeToggle } from './ThemeToggle'
 import { LangToggle } from '@/components/shared/LangToggle'
 import { useI18n } from '@/components/i18n/I18nProvider'
@@ -45,8 +46,11 @@ export function Topbar({ username, isAdmin, vaultName, vaultSlug, pageName }: To
       style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', backdropFilter: 'blur(8px)' }}
     >
       {/* Brand + breadcrumb */}
-      <div className="flex min-w-0 items-center gap-1 text-[0.95rem] font-extrabold tracking-tight text-[var(--text)]">
-        <Link href="/" className="shrink-0 hover:text-[var(--accent-text)]">Vaultwright</Link>
+      <div className="flex min-w-0 items-center gap-1 text-[0.95rem] font-bold text-[var(--text)]">
+        <Link href="/" className="mr-1 flex shrink-0 items-center gap-2 hover:text-[var(--accent-text)]">
+          <BrandMark variant="small" size={24} />
+          <span className="font-display text-[1.2rem] leading-none tracking-normal">Vaultwright</span>
+        </Link>
         {vaultName && vaultSlug && (
           <>
             <span className="text-[var(--text-muted)] font-normal mx-1">/</span>

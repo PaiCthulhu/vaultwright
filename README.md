@@ -1,4 +1,11 @@
-# Vaultwright
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="public/brand/lockup.svg">
+    <img src="public/brand/lockup-light.svg" alt="Vaultwright" height="76">
+  </picture>
+</h1>
+
+<p align="center"><em>Raise worlds that stand on their own.</em></p>
 
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC_BY--NC_4.0-lightgrey?logo=creativecommons&logoColor=white)](LICENSE)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js&logoColor=white)](https://nextjs.org)
@@ -9,9 +16,13 @@
 
 A self-hosted, multi-vault, access-controlled, Notion-style interface for [Obsidian](https://obsidian.md) vaults — built to render the plugins and syntax a real vault actually uses, and to edit notes and their properties the way Notion does while staying compatible with Obsidian.
 
+It is made first for people who build worlds: a setting for a novel, a tabletop campaign, a long-running game. One person writes, a few people each keep a page of their own, and many people read.
+
 > **How it started:** as yet another Obsidian publish tool, called Vault Viewer. It exists because the existing ones didn't cover my case: faithful rendering of the plugins I rely on, fully self-hosted, multiple vaults from one instance, and per-user access control.
 
-> **What it is now:** **Vaultwright**, a Notion interface that stays compatible with Obsidian: the vault on disk is the source of truth, and everything the app writes is plain markdown, frontmatter or config that Obsidian reads. See the [roadmap](docs/roadmap.md).
+> **What it is now:** **Vaultwright**, a Notion interface that stays compatible with Obsidian: the vault on disk is the source of truth, and everything the app writes is plain markdown, frontmatter or config that Obsidian reads.
+
+> **Where it is going:** tools for worldbuilding and for running campaigns, on top of that interface: timelines, family and organization trees, a view of factions and their relations, fictional calendars. None of them exists yet; the [roadmap](docs/roadmap.md) says what does and what comes next, and the [brand guide](docs/brand.md) explains the name and the symbol.
 
 ---
 
@@ -72,7 +83,7 @@ There are great tools for publishing Obsidian vaults — [Quartz](https://quartz
 
 ## Screenshots
 
-> Screenshots live in `docs/screenshots/`. (Replace the placeholders below with your own.)
+> The screenshots show a made-up vault. They live in `docs/screenshots/`.
 
 | Vault list | Page with banner + properties |
 | --- | --- |
@@ -95,8 +106,8 @@ There are great tools for publishing Obsidian vaults — [Quartz](https://quartz
 ### 1. Install
 
 ```bash
-git clone <your-repo-url> vault-viewer
-cd vault-viewer
+git clone <your-repo-url> vaultwright
+cd vaultwright
 npm install
 ```
 

@@ -20,7 +20,8 @@ describe('fonte das estrelas', () => {
 
   it('vem primeiro na pilha do body, então as estrelas saem da mesma fonte em todo aparelho', () => {
     const body = css.match(/(?:^|\n)body \{([^}]*)\}/)?.[1] ?? ''
-    expect(body).toMatch(/font-family: 'Vault Symbols', -apple-system, /)
+    expect(body).toMatch(/font-family: var\(--font-ui\);/)
+    expect(css).toMatch(/--font-ui: 'Vault Symbols', 'Alegreya Sans', -apple-system, /)
   })
 
   it('o arquivo é um WOFF2 pequeno, com a licença ao lado', () => {

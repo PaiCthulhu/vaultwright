@@ -41,7 +41,7 @@ export function LoginForm() {
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-0">
-      <h2 className="mb-1.5 text-2xl font-bold tracking-tight" style={{ color: 'var(--text)' }}>{t('login.heading')}</h2>
+      <h2 className="font-display mb-1.5 text-3xl" style={{ color: 'var(--text)' }}>{t('login.heading')}</h2>
       <p className="mb-8 text-sm" style={{ color: 'var(--text-muted)' }}>
         {t('login.subtitle')}
       </p>
@@ -53,7 +53,7 @@ export function LoginForm() {
       )}
 
       <div className="mb-5">
-        <label className="mb-2 block text-xs font-semibold uppercase tracking-widest text-[var(--text-muted)]">
+        <label className="mb-2 block text-sm font-medium text-[var(--text-muted)]">
           {t('login.username')}
         </label>
         <input
@@ -62,12 +62,12 @@ export function LoginForm() {
           onChange={(e) => setUsername(e.target.value)}
           required
           autoComplete="username"
-          className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-4 py-3 text-base text-[var(--text)] outline-none transition focus:border-indigo-500/60 focus:bg-indigo-500/5"
+          className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-4 py-3 text-base text-[var(--text)] outline-none transition focus:border-[var(--accent)] focus:bg-[var(--accent-bg)]"
         />
       </div>
 
       <div className="mb-5">
-        <label className="mb-2 block text-xs font-semibold uppercase tracking-widest text-[var(--text-muted)]">
+        <label className="mb-2 block text-sm font-medium text-[var(--text-muted)]">
           {t('login.password')}
         </label>
         <input
@@ -76,14 +76,14 @@ export function LoginForm() {
           onChange={(e) => setPassword(e.target.value)}
           required
           autoComplete="current-password"
-          className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-4 py-3 text-base text-[var(--text)] outline-none transition focus:border-indigo-500/60 focus:bg-indigo-500/5"
+          className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-4 py-3 text-base text-[var(--text)] outline-none transition focus:border-[var(--accent)] focus:bg-[var(--accent-bg)]"
         />
       </div>
 
       <button
         type="submit"
         disabled={loading}
-        className="mt-2 w-full rounded-lg bg-indigo-500 py-3.5 text-base font-semibold text-white transition hover:bg-indigo-600 disabled:opacity-60"
+        className="mt-2 w-full rounded-lg bg-[var(--accent-strong)] py-3.5 text-base font-semibold text-[var(--on-accent)] transition hover:brightness-110 disabled:opacity-60"
       >
         {loading ? t('login.submitting') : t('login.submit')}
       </button>

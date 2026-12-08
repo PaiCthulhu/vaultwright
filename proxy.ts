@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { verifyToken, COOKIE_NAME } from '@/lib/auth'
 import { dbUserHasVaultAccess } from '@/lib/db'
-import { classifyPath, assetAccessStatus } from '@/lib/asset-guard'
+import { classifyPath, assetAccessStatus, isPublicIcon } from '@/lib/asset-guard'
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
@@ -11,6 +11,9 @@ export async function proxy(request: NextRequest) {
   // diferenciar caixa) — ver lib/asset-guard.ts.
   const kind = classifyPath(pathname)
   if (kind.kind === 'invalid') return new NextResponse(null, { status: 400 })
+
+  // Os ícones do app, que a tela de login mostra antes de haver sessão.
+  if (isPublicIcon(pathname)) return NextResponse.next()
 
   // Imagens dos vaults (/vault-assets/<slug>/…, servidas pela rota em
   // app/vault-assets): exige sessão, e leitor só vê imagens de vaults que pode

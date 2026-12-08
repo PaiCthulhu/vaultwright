@@ -1,10 +1,10 @@
 // Texto na cor de destaque passa em 4,5:1 nos dois temas, com e sem hover. O --accent puro não
-// passa como texto (4,47:1 sobre o --bg claro, 4,26:1 sobre o escuro): o texto usa --accent-text,
-// e o fundo do hover com texto branco usa --accent-strong.
+// passa como texto no claro (3,4:1 sobre o --bg): o texto usa --accent-text, e o fundo de destaque
+// é --accent-strong, com o texto em --on-accent por cima.
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { WHITE, block, blocks, content, contrast, globals, over, paint, prop, surfaces, themes, token, type RGB } from './contrast-helpers'
+import { WHITE, block, blocks, content, contrast, globals, over, paint, prop, surfaces, themed, themes, token, type Paint, type RGB } from './contrast-helpers'
 
 const ROOT = process.cwd()
 
@@ -24,14 +24,9 @@ const PATTERNS: Record<'css' | 'ts', RegExp[]> = {
   ts: [/text-\[var\(--accent\)\]/g, /(?<![-\w])color:\s*['"]var\(--accent\)['"]/g],
 }
 
-// Usos legítimos, com o motivo. Cada um ainda tem de existir.
-const EXCEPTIONS: { file: string; match: string; why: string }[] = [
-  {
-    file: 'app/globals.css',
-    match: '--interactive-accent: var(--accent)',
-    why: 'é fundo (o botão de destaque do Obsidian); o texto em cima dele é do CSS do vault',
-  },
-]
+// Usos legítimos, com o motivo. Cada um ainda tem de existir. Hoje não há nenhum: o alias
+// --interactive-accent, que era a exceção, passou a valer --content-accent.
+const EXCEPTIONS: { file: string; match: string; why: string }[] = []
 
 describe('texto em --accent puro', () => {
   const found: { file: string; match: string }[] = []
@@ -84,7 +79,7 @@ describe('texto na cor de destaque', () => {
     for (const [css, selector] of ACCENT_TEXT) expect(color(css, selector), selector).toBe('var(--accent-text)')
     const clear = block(globals, '.dv-filter-clear:hover')
     expect(prop(clear, 'background')).toBe('var(--accent-strong)')
-    expect(prop(clear, 'color')).toBe('#fff')
+    expect(prop(clear, 'color')).toBe('var(--on-accent)')
   })
 
   for (const [name, body] of Object.entries(themes)) {
@@ -94,17 +89,32 @@ describe('texto na cor de destaque', () => {
       for (const [, selector, on] of ACCENT_TEXT) {
         for (const where of on) expect(contrast(text, bg[where]), `${selector} sobre ${where}`).toBeGreaterThanOrEqual(4.5)
       }
-      expect(contrast(WHITE, token(body, 'accent-strong').rgb), 'o hover do "limpar"').toBeGreaterThanOrEqual(4.5)
+      expect(contrast(token(body, 'on-accent').rgb, token(body, 'accent-strong').rgb), 'o hover do "limpar"').toBeGreaterThanOrEqual(4.5)
     })
   }
 })
 
-// O marca-texto (==texto==) herda a cor do texto; numa citação, o --text-muted com alpha sobre o
-// amarelo dava 3:1 no escuro. Na citação, o texto marcado é --text.
-describe('marca-texto numa citação', () => {
-  it('a regra pinta o texto marcado de --text', () => {
-    expect(prop(block(content, '.vault-article blockquote mark, .vault-blockquote mark'), 'color')).toBe('var(--text)')
+// A citação tem o texto na cor do corpo (em --text-muted ficava apagada) e a barra na cor dos links.
+// O marca-texto (==texto==) herda a cor do texto: com a citação em --text-muted, o cinza com alpha
+// sobre o amarelo dava 3:1 no escuro.
+describe('citação e marca-texto', () => {
+  const quote = block(globals, '.vault-article blockquote,\n.vault-blockquote')
+
+  it('a citação pinta o texto de --text e a barra de --link', () => {
+    expect(prop(quote, 'color')).toBe('var(--text)')
+    expect(prop(quote, 'border-left')).toBe('3px solid var(--link)')
   })
+
+  it('o marca-texto herda essa cor, sem regra que o repinte na citação', () => {
+    expect(prop(block(content, '.vault-article mark, .vault-callout mark, .canvas-text mark'), 'color')).toBe('inherit')
+    expect(content).not.toMatch(/blockquote mark/)
+  })
+
+  for (const [name, body] of Object.entries(themes)) {
+    it(`no tema ${name}, a barra da citação passa em 3:1`, () => {
+      for (const where of ANY_BG) expect(contrast(token(body, 'link').rgb, surfaces(body)[where]), where).toBeGreaterThanOrEqual(3)
+    })
+  }
 
   for (const [name, body] of Object.entries(themes)) {
     it(`no tema ${name}, passa em 4,5:1 sobre o amarelo`, () => {
@@ -118,10 +128,11 @@ describe('marca-texto numa citação', () => {
 })
 
 // O título do callout é texto na cor do tipo, sobre o fundo do próprio callout. A cor da borda não
-// serve ao texto (no claro, de 1,5 a 4,2:1; no escuro, o índigo dava 4,1:1): o título lê
-// --callout-title, com um tom por tipo e por tema, e a borda segue em --callout-accent. A conta
-// resolve a cascata das variáveis como o navegador, a partir do próprio CSS, então um tom fraco
-// escrito em hex falha aqui. O `userinput` esconde o texto do título (só o ícone fica) e não entra.
+// serve ao texto (no claro, de 1,5 a 3,3:1): o título lê --callout-title, com um tom por tipo e por
+// tema, e a borda segue em --callout-accent. O padrão lê os tokens do tema (--link no título,
+// --content-accent na borda). A conta resolve a cascata das variáveis como o navegador, a partir do
+// próprio CSS, então um tom fraco escrito em hex falha aqui. O `userinput` esconde o texto do título
+// (só o ícone fica) e não entra.
 describe('título dos callouts', () => {
   type Rule = { selectors: string[]; body: string; order: number }
   // As regras do CSS do conteúdo, na ordem do arquivo (a de dentro de um @media sai sem o @media,
@@ -133,16 +144,17 @@ describe('título dos callouts', () => {
   }))
 
   // Os seletores que alcançam um callout do tipo, com a especificidade de cada um (classes e
-  // atributos): o do tipo empata com o `.dark` do padrão, e o empate vai para o que vem depois.
+  // atributos). O padrão não tem regra própria no escuro: lê os tokens do tema.
   function matching(type: string, dark: boolean): [string, number][] {
     const own = `.vault-callout[data-callout="${type}"]`
     const sel: [string, number][] = [['.vault-callout', 1], [own, 2]]
-    if (dark) sel.push(['.dark .vault-callout', 2], [`.dark ${own}`, 3])
+    if (dark) sel.push([`.dark ${own}`, 3])
     return sel
   }
 
   // O valor de uma variável num callout do tipo: a declaração do seletor mais específico, a última
-  // no empate; um `var()` é resolvido no mesmo callout.
+  // no empate; um `var()` é resolvido no mesmo callout. A que nenhuma regra de callout declara é um
+  // token do tema.
   function custom(name: string, type: string, dark: boolean): string {
     let best: { spec: number; order: number; value: string } | null = null
     for (const r of RULES) {
@@ -153,7 +165,11 @@ describe('título dos callouts', () => {
         if (!best || spec > best.spec || (spec === best.spec && r.order > best.order)) best = { spec, order: r.order, value }
       }
     }
-    if (!best) throw new Error(`${name} sem valor no callout "${type}"`)
+    if (!best) {
+      const fromTheme = prop(themes[dark ? 'escuro' : 'claro'], name) || prop(themes.claro, name)
+      if (!fromTheme) throw new Error(`${name} sem valor no callout "${type}"`)
+      return fromTheme
+    }
     const ref = /^var\((--[\w-]+)\)$/.exec(best.value)
     return ref ? custom(ref[1], type, dark) : best.value
   }
@@ -209,54 +225,65 @@ describe('título dos callouts', () => {
 })
 
 // O texto colorido do admin e do login: uma classe por cor, com um tom por tema (o `dark:` do
-// Tailwind segue a mídia, não a classe `.dark`). No claro, os tons 300 e 400 davam de 1,3 a 2,9:1;
-// no escuro, cada classe repete o tom do Tailwind que estava lá.
+// Tailwind segue a mídia, não a classe `.dark`). No claro, os tons 300 e 400 davam de 1,3 a 2,9:1.
+// A classe da cor de destaque lê o --accent-text do tema; as outras têm um tom por tema.
 describe('texto colorido do admin', () => {
-  const INDIGO_500 = paint('#615fff')
   const RED_500 = paint('#fb2c36')
   const tint = (p: ReturnType<typeof paint>, alpha: number) => ({ rgb: p.rgb, alpha })
-  const SELECTED_ROW = paint('rgba(99, 102, 241, 0.1)')
   const HOVER_ROW = paint('rgba(127, 127, 127, 0.06)')
 
   // Os fundos em que cada classe aparece, montados como o navegador pinta.
   function grounds(body: string): Record<string, Record<string, RGB>> {
     const bg = token(body, 'bg').rgb
     const bg2 = token(body, 'bg-secondary').rgb
-    const rows = { '--bg': bg, 'linha selecionada': over(SELECTED_ROW, bg), 'linha no hover': over(HOVER_ROW, bg) }
-    const on = (alpha: number, under: Record<string, RGB>, color = INDIGO_500) =>
-      Object.fromEntries(Object.entries(under).map(([k, v]) => [`${color === RED_500 ? 'red' : 'indigo'}-500/${alpha * 100} sobre ${k}`, over(tint(color, alpha), v)]))
+    const accentBg = token(body, 'accent-bg')
+    // A linha da tabela: em repouso, selecionada (uma parte do --accent-bg) e no hover.
+    const part = /^color-mix\(in srgb, var\(--accent-bg\) ([\d.]+)%, transparent\)$/.exec(prop(block(globals, '.admin-row-selected'), 'background'))
+    if (!part) throw new Error('a linha selecionada mudou de forma')
+    const selected: Paint = { rgb: accentBg.rgb, alpha: accentBg.alpha * Number(part[1]) / 100 }
+    const rows = { '--bg': bg, 'linha selecionada': over(selected, bg), 'linha no hover': over(HOVER_ROW, bg) }
+    const tinted = (under: Record<string, RGB>) =>
+      Object.fromEntries(Object.entries(under).map(([k, v]) => [`--accent-bg sobre ${k}`, over(accentBg, v)]))
+    const red = (alpha: number, under: Record<string, RGB>) =>
+      Object.fromEntries(Object.entries(under).map(([k, v]) => [`red-500/${alpha * 100} sobre ${k}`, over(tint(RED_500, alpha), v)]))
     return {
-      // O ativo da barra lateral, o selo "Admin" e os chips de vault da tabela.
-      '.admin-indigo-text': { ...on(0.18, { '--bg-secondary': bg2 }), ...on(0.2, rows), ...on(0.12, rows) },
+      // O ativo da barra lateral (sobre --bg-secondary), o selo "Admin" e os chips de vault da
+      // tabela (sobre a linha, em qualquer estado dela).
+      '.admin-accent-text': { ...tinted({ '--bg-secondary': bg2 }), ...tinted(rows) },
       // "Gerar build de todos" (linha sobre --bg) e o rebuild do painel (--bg-secondary).
       '.admin-ok-text': { '--bg': bg, '--bg-secondary': bg2 },
       // Os mesmos, mais o erro do login (red-500/10 sobre --bg-secondary).
-      '.admin-error-text': { '--bg': bg, '--bg-secondary': bg2, ...on(0.1, { '--bg-secondary': bg2 }, RED_500) },
+      '.admin-error-text': { '--bg': bg, '--bg-secondary': bg2, ...red(0.1, { '--bg-secondary': bg2 }) },
       // O Excluir dos painéis, em repouso e no hover.
-      '.admin-danger-text': { ...on(0.15, { '--bg-secondary': bg2 }, RED_500), ...on(0.25, { '--bg-secondary': bg2 }, RED_500) },
+      '.admin-danger-text': { ...red(0.15, { '--bg-secondary': bg2 }), ...red(0.25, { '--bg-secondary': bg2 }) },
     }
   }
 
-  const DARK_AS_BEFORE: Record<string, string> = {
-    '.admin-indigo-text': '#a3b3ff', // indigo-300
-    '.admin-ok-text': '#00d492', // emerald-400
-    '.admin-error-text': '#ff6467', // red-400
-    '.admin-danger-text': '#ffa2a2', // red-300
-  }
+  // O tom de cada classe no tema: o do `.dark`, quando há, senão o do claro.
+  const shade = (cls: string, dark: boolean) => (dark && color(globals, `.dark ${cls}`)) || color(globals, cls)
 
-  it('no escuro, cada classe tem o tom de antes', () => {
-    for (const [cls, hex] of Object.entries(DARK_AS_BEFORE)) expect(color(globals, `.dark ${cls}`), cls).toBe(hex)
+  it('a classe da cor de destaque lê o token; no escuro, as outras têm o tom claro do Tailwind', () => {
+    expect(color(globals, '.admin-accent-text')).toBe('var(--accent-text)')
+    expect(color(globals, '.dark .admin-accent-text')).toBe('')
+    const DARK: Record<string, string> = {
+      '.admin-ok-text': '#00d492', // emerald-400
+      '.admin-error-text': '#ff6467', // red-400
+      '.admin-danger-text': '#ffa2a2', // red-300
+    }
+    for (const [cls, hex] of Object.entries(DARK)) expect(color(globals, `.dark ${cls}`), cls).toBe(hex)
   })
 
   for (const [name, body] of Object.entries(themes)) {
     it(`no tema ${name}, cada classe passa em 4,5:1 em cada fundo em que aparece`, () => {
-      const prefix = name === 'escuro' ? '.dark ' : ''
+      const weak: string[] = []
       for (const [cls, under] of Object.entries(grounds(body))) {
-        const text = paint(color(globals, prefix + cls)).rgb
+        const text = themed(shade(cls, name === 'escuro'), body).rgb
         for (const [where, rgb] of Object.entries(under)) {
-          expect(contrast(text, rgb), `${prefix}${cls} sobre ${where}`).toBeGreaterThanOrEqual(4.5)
+          const ratio = contrast(text, rgb)
+          if (ratio < 4.5) weak.push(`${cls} sobre ${where}: ${ratio.toFixed(2)}:1`)
         }
       }
+      expect(weak).toEqual([])
     })
   }
 
@@ -265,19 +292,33 @@ describe('texto colorido do admin', () => {
   })
 })
 
-// O "Abrir" do cartão de vault (sobre --accent-bg, no cartão de --bg-secondary): o lilás claro de
-// antes dava 1,8:1 no claro. No claro, --accent-text; no escuro, o lilás de antes.
+// O "Abrir" do cartão de vault (no cartão de --bg-secondary): um lilás claro fixo dava 1,8:1 no
+// claro. Lê --accent-text nos dois temas.
 describe('o "Abrir" do cartão de vault', () => {
-  it('usa --accent-text no claro e o lilás de antes no escuro', () => {
-    expect(color(globals, '.vault-card-open')).toBe('var(--accent-text)')
-    expect(color(globals, '.dark .vault-card-open')).toBe('rgb(165, 168, 255)')
+  const REST = block(globals, '.vault-card-open')
+  const LIT = block(globals, '.vault-card:focus-visible .vault-card-open')
+
+  // Com tinta dourada translúcida o botão ficava malva sobre o azul do cartão: em repouso é só
+  // contorno, e o cartão sob o mouse ou o foco o enche de ouro, como o botão primário.
+  it('em repouso é contorno, sem tinta; com o mouse ou o foco no cartão, enche de ouro', () => {
+    expect(prop(REST, 'color')).toBe('var(--accent-text)')
+    expect(prop(REST, 'background')).toBe('transparent')
+    expect(prop(REST, 'border')).toBe('1px solid var(--accent)')
+    expect(color(globals, '.dark .vault-card-open')).toBe('')
+    expect(globals).toMatch(/\.vault-card:hover \.vault-card-open,\s*\.vault-card:focus-visible \.vault-card-open \{/)
+    expect(prop(LIT, 'background')).toBe('var(--accent-strong)')
+    expect(prop(LIT, 'color')).toBe('var(--on-accent)')
+    const card = readFileSync(join(ROOT, 'components/vault-list/VaultCard.tsx'), 'utf8')
+    expect(card).toContain('vault-card group')
+    expect(card).not.toContain('accent-bg')
   })
 
   for (const [name, body] of Object.entries(themes)) {
-    it(`no tema ${name}, passa em 4,5:1`, () => {
-      const raw = name === 'escuro' ? color(globals, '.dark .vault-card-open') : 'var(--accent-text)'
-      const text = raw === 'var(--accent-text)' ? token(body, 'accent-text').rgb : paint(raw).rgb
-      expect(contrast(text, surfaces(body)['--accent-bg sobre --bg-secondary'])).toBeGreaterThanOrEqual(4.5)
+    it(`no tema ${name}, o texto passa em 4,5:1 e o contorno em 3:1, em repouso e aceso`, () => {
+      const ground = token(body, 'bg-secondary').rgb
+      expect(contrast(token(body, 'accent-text').rgb, ground)).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(token(body, 'accent').rgb, ground)).toBeGreaterThanOrEqual(3)
+      expect(contrast(token(body, 'on-accent').rgb, token(body, 'accent-strong').rgb)).toBeGreaterThanOrEqual(4.5)
     })
   }
 })
@@ -288,7 +329,11 @@ describe('o "Abrir" do cartão de vault', () => {
 describe('o horário do cartão de vault', () => {
   it('passa em 4,5:1 na pílula, sobre qualquer capa', () => {
     const body = block(globals, '.vault-card-built')
-    const pill = paint(prop(body, 'background'))
+    // A pílula é a noite da marca (--night-rgb, igual nos dois temas) com alpha.
+    const night = /--night-rgb:\s*(\d+) (\d+) (\d+);/.exec(themes.claro)
+    const alpha = /^rgb\(var\(--night-rgb\) \/ ([\d.]+)\)$/.exec(prop(body, 'background'))
+    expect([night, alpha].every(Boolean), 'a pílula mudou de forma').toBe(true)
+    const pill = paint(`rgba(${night![1]}, ${night![2]}, ${night![3]}, ${alpha![1]})`)
     const text = paint(prop(body, 'color'))
     for (const [where, under] of [['capa branca', WHITE], ['capa preta', [0, 0, 0] as RGB]] as const) {
       const ground = over(pill, under)
@@ -297,15 +342,17 @@ describe('o horário do cartão de vault', () => {
   })
 })
 
-// A frase sob o título do login fica no painel da constelação, escuro nos dois temas: o
-// `text-white/38` de antes dava 3,45:1.
+// A frase sob o título do login fica no painel da constelação, a noite da marca nos dois temas
+// (`.brand-night`): um branco a 38% dava 3,45:1. O nome e a frase leem as cores dessa classe.
 describe('a frase do login', () => {
   it('passa em 4,5:1 sobre o painel escuro', () => {
     const page = readFileSync(join(ROOT, 'app/(auth)/login/page.tsx'), 'utf8')
-    const panel = /bg-\[(#[0-9a-f]{6})\][^"]*sm:flex/.exec(page)?.[1]
-    const alpha = /text-white\/(\d+)">\s*\{t\('login\.tagline'\)\}/.exec(page)?.[1]
-    expect([panel, alpha].every(Boolean), 'o painel e a frase mudaram de forma').toBe(true)
-    const bg = paint(panel!).rgb
-    expect(contrast(over({ rgb: WHITE, alpha: Number(alpha) / 100 }, bg), bg)).toBeGreaterThanOrEqual(4.5)
+    expect(page).toMatch(/className="brand-night [^"]*sm:flex/)
+    expect(page).toMatch(/className="brand-night-dim [^"]*">\s*\{t\('login\.tagline'\)\}/)
+    const night = block(globals, '.brand-night')
+    const bg = paint(prop(night, 'background')).rgb
+    expect(contrast(paint(prop(night, 'color')).rgb, bg), 'o nome').toBeGreaterThanOrEqual(4.5)
+    const dim = paint(prop(block(globals, '.brand-night-dim'), 'color'))
+    expect(contrast(over(dim, bg), bg), 'a frase').toBeGreaterThanOrEqual(4.5)
   })
 })

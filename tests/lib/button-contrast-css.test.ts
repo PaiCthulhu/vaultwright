@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  WHITE, block, brightness, content, contrast, over, paint, prop, surfaces, themes, token,
+  block, brightness, content, contrast, over, paint, prop, surfaces, themed, themes, token,
 } from './contrast-helpers'
 
 const SEC = '.vault-comment-btn,\n.vault-properties .vault-prop-btn'
@@ -16,7 +16,7 @@ describe('botões da faixa de operações, das propriedades e dos comentários',
     expect(prop(block(content, SEC_HOVER), 'background')).toBe('var(--accent-bg)')
     expect(prop(block(content, PRIMARY), 'background')).toBe('var(--accent-strong)')
     expect(prop(block(content, PRIMARY), 'border-color')).toBe('var(--accent-strong)')
-    expect(prop(block(content, PRIMARY), 'color')).toBe('#fff')
+    expect(prop(block(content, PRIMARY), 'color')).toBe('var(--on-accent)')
     expect(prop(block(content, PRIMARY_HOVER), 'background')).toBe('var(--accent-strong)')
     // O fator é lido daqui para a conta do hover: em outra forma (110%, var), a conta não o leria.
     expect(prop(block(content, PRIMARY_HOVER), 'filter')).toMatch(/^brightness\([\d.]+\)$/)
@@ -36,24 +36,25 @@ describe('botões da faixa de operações, das propriedades e dos comentários',
       const factor = /^brightness\(([\d.]+)\)$/.exec(prop(block(content, PRIMARY_HOVER), 'filter'))
       if (!factor) throw new Error('o hover do primário mudou de forma')
       const k = Number(factor[1])
-      expect(contrast(WHITE, fill)).toBeGreaterThanOrEqual(4.5)
-      expect(contrast(WHITE, brightness(fill, k))).toBeGreaterThanOrEqual(4.5)
+      const text = token(body, 'on-accent').rgb
+      expect(contrast(text, fill)).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(text, brightness(fill, k))).toBeGreaterThanOrEqual(4.5)
     })
   }
 
   it('o perigo dos comentários passa em 4,5:1 em repouso e no hover, nos dois temas', () => {
+    // As duas regras leem os tokens de perigo, com um tom por tema (app/globals.css).
+    const restRaw = prop(block(content, '.vault-comment-btn.is-danger'), 'color')
     const hoverBody = block(content, '.vault-comment-btn.is-danger:hover:not(:disabled)')
+    const hoverRaw = prop(hoverBody, 'color')
+    expect(restRaw).toBe('var(--danger-text)')
+    expect(hoverRaw).toBe('var(--danger-text-hover)')
     const tint = paint(prop(hoverBody, 'background'))
-    const cases: [string, string, string][] = [
-      ['claro', '.vault-comment-btn.is-danger', '.vault-comment-btn.is-danger:hover:not(:disabled)'],
-      ['escuro', '.dark .vault-comment-btn.is-danger', '.dark .vault-comment-btn.is-danger:hover:not(:disabled)'],
-    ]
-    for (const [name, rest, hover] of cases) {
-      const body = themes[name as keyof typeof themes]
+    for (const [name, body] of Object.entries(themes)) {
       const bg = token(body, 'bg').rgb
       const bg2 = token(body, 'bg-secondary').rgb
-      const restColor = paint(prop(block(content, rest), 'color')).rgb
-      const hoverColor = paint(prop(block(content, hover), 'color')).rgb
+      const restColor = themed(restRaw, body).rgb
+      const hoverColor = themed(hoverRaw, body).rgb
       expect(contrast(restColor, bg), `${name} em repouso sobre --bg`).toBeGreaterThanOrEqual(4.5)
       expect(contrast(restColor, bg2), `${name} em repouso sobre --bg-secondary`).toBeGreaterThanOrEqual(4.5)
       expect(contrast(hoverColor, over(tint, bg)), `${name} no hover sobre --bg`).toBeGreaterThanOrEqual(4.5)

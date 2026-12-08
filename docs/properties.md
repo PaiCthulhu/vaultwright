@@ -213,7 +213,7 @@ A long option name is cut with an ellipsis in the options list and in the select
 
 **Custom color…** opens a picker with the browser's color input, a hex field and an opacity from 0 to 100 %, with a preview in the light and the dark theme side by side. An option without a custom color starts from the pure tone of its named color at 41 %, the opacity at which each pure tone looks like its palette color in both themes.
 
-- The chip's background is the hex mixed with each theme's page background at the chosen opacity; at 100 % it is the hex itself.
+- The chip's background is the hex mixed with each theme's page background at the chosen opacity; at 100 % it is the hex itself. The mix is computed when the vault is built, so after a change to the app's page colors the chips of a vault keep the old mix until its next build.
 - The text is pure black or pure white, whichever contrasts more with that background; one of the two always clears 4.5:1.
 - The file stores `custom: { hex, opacity }` next to `color`, the named color nearest to the hex (by color distance to each palette color's pure tone), for readers that don't know custom colors. Picking a named color later removes the custom one.
 

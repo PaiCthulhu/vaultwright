@@ -40,6 +40,12 @@ export function token(body: string, name: string): Paint {
   return paint(raw)
 }
 
+// Uma cor escrita numa regra: literal, ou `var(--token)` lido do tema.
+export function themed(raw: string, body: string): Paint {
+  const ref = /^var\(--([\w-]+)\)$/.exec(raw.trim())
+  return ref ? token(body, ref[1]) : paint(raw)
+}
+
 export function prop(body: string, name: string): string {
   return new RegExp(`(?:^|[;\\s])${name}:\\s*([^;]+);`).exec(body)?.[1].trim() ?? ''
 }

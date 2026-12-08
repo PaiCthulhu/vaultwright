@@ -31,13 +31,8 @@ export function VaultsTable({ vaults, selectedSlug, onSelect }: Props) {
               tabIndex={0}
               onClick={() => onSelect(v)}
               onKeyDown={openOnKey(() => onSelect(v))}
-              className="admin-row cursor-pointer border-b transition"
-              style={{
-                borderColor: 'var(--border)',
-                background: selectedSlug === v.slug ? 'rgba(99,102,241,0.1)' : undefined,
-              }}
-              onMouseEnter={(e) => { if (selectedSlug !== v.slug) (e.currentTarget as HTMLElement).style.background = 'rgba(127,127,127,0.06)' }}
-              onMouseLeave={(e) => { if (selectedSlug !== v.slug) (e.currentTarget as HTMLElement).style.background = '' }}
+              className={`admin-row cursor-pointer border-b transition${selectedSlug === v.slug ? ' admin-row-selected' : ''}`}
+              style={{ borderColor: 'var(--border)' }}
             >
               <td className="px-4 py-3">
                 <div className="font-semibold text-[var(--text)]">{v.name}</div>

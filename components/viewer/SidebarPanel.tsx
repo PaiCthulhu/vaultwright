@@ -226,7 +226,8 @@ export function SidebarPanel({ slug, currentPath, pages, tree, onOpenGlobalGraph
               href={hrefFor(p.path)}
               onClick={onNavClick(p.path)}
               className={`filetree-node w-full text-left${p.path === currentPath ? ' active' : ''}`}
-              style={{ textDecoration: 'none', color: 'inherit' }}
+              aria-current={p.path === currentPath ? 'page' : undefined}
+              style={{ textDecoration: 'none', color: p.path === currentPath ? undefined : 'inherit' }}
             >
               📄 {p.title}
             </a>
@@ -387,7 +388,8 @@ function TreeNodeItem({
           if (node.folderPath) onExpandFolder(node.folderPath)
         }}
         className={`filetree-node is-folder w-full text-left${isActive ? ' active' : ''}`}
-        style={{ paddingLeft: `${8 + indent}px`, textDecoration: 'none', color: 'inherit' }}
+        aria-current={isActive ? 'page' : undefined}
+        style={{ paddingLeft: `${8 + indent}px`, textDecoration: 'none', color: isActive ? undefined : 'inherit' }}
       >
         <span
           role="button"
@@ -421,7 +423,8 @@ function TreeNodeItem({
           }
         }}
         className={`filetree-node is-folder w-full text-left${isActive ? ' active' : ''}`}
-        style={{ paddingLeft: `${8 + indent}px`, textDecoration: 'none', color: 'inherit' }}
+        aria-current={isActive ? 'page' : undefined}
+        style={{ paddingLeft: `${8 + indent}px`, textDecoration: 'none', color: isActive ? undefined : 'inherit' }}
       >
         <span
           role="button"
@@ -471,7 +474,8 @@ function TreeNodeItem({
       href={hrefFor(node.path as string)}
       onClick={onNavClick(node.path as string)}
       className={`filetree-node w-full text-left${isActive ? ' active' : ''}`}
-      style={{ paddingLeft: `${8 + indent}px`, textDecoration: 'none', color: 'inherit' }}
+      aria-current={isActive ? 'page' : undefined}
+      style={{ paddingLeft: `${8 + indent}px`, textDecoration: 'none', color: isActive ? undefined : 'inherit' }}
     >
       <span style={chevronStyle(false)} />
       <span style={iconStyle}>📄</span>

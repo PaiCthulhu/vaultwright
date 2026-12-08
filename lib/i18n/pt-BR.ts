@@ -364,7 +364,7 @@ export const ptBR: Record<string, string> = {
   'vaultCard.daysAgo': 'Há {n}d',
   'vaultCard.notes': '📄 {n} notas',
   'vaultCard.folders': '📁 {n} pastas',
-  'vaultCard.open': 'Abrir vault →',
+  'vaultCard.open': 'Abrir vault',
 
   // ── Admin: navegação ──
   'admin.nav.section': 'Administração',
@@ -468,12 +468,12 @@ export const ptBR: Record<string, string> = {
 
   // ── Login ──
   'login.title': 'Vaultwright',
-  'login.tagline': 'Seu conhecimento organizado, acessível de qualquer lugar.',
+  'login.tagline': 'Erga mundos que ficam de pé sozinhos.',
   'login.heading': 'Entrar',
   'login.subtitle': 'Use suas credenciais de acesso',
   'login.username': 'Usuário',
   'login.password': 'Senha',
-  'login.submit': 'Entrar →',
+  'login.submit': 'Entrar',
   'login.submitting': 'Entrando…',
   'login.invalid': 'Usuário ou senha inválidos',
 

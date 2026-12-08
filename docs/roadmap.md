@@ -8,6 +8,8 @@ Vault Viewer started as a reader: it takes Obsidian vaults from disk and publish
 
 The project is now **Vaultwright**: a manager for vaults, not only a reader of them. The goal is a Notion interface that stays compatible with Obsidian: a place where people read, discuss and write notes and their properties in the browser the way they would in Notion, with no third-party service in the loop.
 
+It is made first for people who build worlds: a setting for a novel, a tabletop campaign, a long-running game. That shapes what it needs to be good at. Not many people editing the same page at once, with tasks, deadlines and agents, which is where the hosted tools are heading; but one person writing, a few people each keeping a page of their own, and many people reading. Being an interface for Obsidian vaults comes first. The tools a world needs come on top of it: see "Worldbuilding and campaigns" below.
+
 Three principles hold through that change:
 
 - **The vault stays the source of truth.** Whatever the app writes is a plain markdown file with frontmatter inside the vault folder. It stays readable and editable in Obsidian, by a script or by an agent, and it survives the app. There is no second database holding content.
@@ -27,8 +29,18 @@ The first steps away from a read-only viewer:
 - **Single select, chosen colors and relations.** A vault's `.vaultwright/properties.json` can make a text property a single choice from a list of options, pick the chip color of a value, and make a list property cite the notes of a folder through a Notion-style picker whose notes show by their titles.
 - **Dataview output.** What Dataview tables and lists, and the text DataviewJS writes, show of a property value is sanitized, so a value an editor saves never becomes markup or script on a page.
 - **Properties per base.** An Obsidian `.base` file groups notes the way a Notion database does, and on vaults that turn the `manageProperties` option on, the notes of a base share their properties: an editor creates, renames, duplicates, deletes and changes the type of a property in every note of the base at once, from a menu on the property's name or from a script. Multi-select, URL, email and phone joined the property types. Each property has a visibility (always shown, hidden when empty, always hidden), the base has an order set by dragging, and a note that lacks a property of its base shows it empty, ready to fill. The options of a select or multi-select are edited in the interface: created, reordered, renamed, deleted and colored with the palette or a custom color. Every change that rewrites notes shows a preview counting the notes that would lose a value, refuses what would break the base, and can be continued or abandoned when it stops halfway. The settings Obsidian has no place for live in version 2 of `.vaultwright/properties.json`, a format outside tools can rely on.
+- **An identity of its own.** A symbol, two typefaces that ship with the app and a palette of ultramarine and gold, with the rules for using them in [brand.md](brand.md).
 
 ## What comes next
+
+### Worldbuilding and campaigns
+
+None of these exists yet. They are the reason the rest is being built, and each will read the same notes and properties the vault already has, with nothing stored outside it.
+
+- **Timeline.** Notes placed on a line of time by a date property, for the history of a world or the sessions of a campaign.
+- **Family and organization trees.** People and groups drawn by the relations between their notes: who descends from whom, who answers to whom.
+- **Factions and their relations.** A view of groups and what stands between them (allied, at war, in debt), read from relation properties.
+- **Fictional calendars.** Dates in a calendar that is not ours: its own months, weeks and years, so a timeline can be told in the world's own time.
 
 ### Writing notes
 
@@ -63,7 +75,3 @@ The first steps away from a read-only viewer:
 - **Idempotency key on comment creation.** A request that times out after the file was written can be sent again and create the same comment twice.
 - **Strip state while the global graph is open.** Opening the global graph resets the comment strip, so a comment being typed is lost.
 - **Ghost comment in a hidden tab.** If a user posts a comment and switches browser tabs before the page refreshes, and meanwhile the build publishes that comment and someone else deletes it, the strip still shows it when the user comes back, until a reload. Editing it fails with "no longer exists". Telling "not built yet" from "built and then deleted" needs information the page output doesn't carry today.
-
-### The rename
-
-- **Vaultwright everywhere.** The name is adopted in the documentation, the package and the app itself. The repository, the local folder, the process name under the process manager and the local dashboard entry still say vault-viewer; they change together, in one step.

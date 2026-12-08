@@ -50,6 +50,7 @@ This file is the index. The behavior of each piece, in detail, lives in a doc pe
 - [`docs/properties-internals.md`](docs/properties-internals.md): how properties are implemented: the builder's `properties.ts` (types, values, locks, select, colors, relation, formats, visibility, missing keys); the Properties block, its inline editors, the property menu, the reordering and the operation strip; the Property API, the `.vaultwright` store and the frontmatter edits; the structure operations (engine, routes, script).
 - [`docs/comments.md`](docs/comments.md): comments in the build, the restricted render, the comment strip, the comment API and the display names resolved at request time.
 - [`docs/auth-and-hosting.md`](docs/auth-and-hosting.md): auth and users, `display_name`, the per-vault level, vault sessions; the admin permissions API and deleting a vault; the image route and its deploy note; `better-sqlite3`, the build state and the rebuild queue; the internal rebuild route; `vaults.config.json` and its flags, the admin UI and `.viewerignore`.
+- [`docs/brand.md`](docs/brand.md): the name, the symbol and its files, the color tokens and the rule that splits gold from blue, the two typefaces, and the voice of the interface.
 - [`docs/roadmap.md`](docs/roadmap.md): direction and open items.
 - [`README.md`](README.md): installing, configuring and running the app.
 
@@ -103,6 +104,7 @@ Each rule here broke something, or protects against something, when ignored. The
 - **The internal rebuild route trusts loopback only:** the viewer listens on loopback, the reverse proxy forwards the original `Host`, and the route refuses forwarded or non-loopback requests before checking the key. ([auth-and-hosting](docs/auth-and-hosting.md))
 - **Confirmations stay inside the page and the focus never falls on `body`:** a delete, a conversion or an operation asks in the row, the strip, the menu or the admin panel, never with `confirm()`, and each control that goes away hands the focus to a neighbor. ([properties-internals](docs/properties-internals.md), [comments](docs/comments.md), [auth-and-hosting](docs/auth-and-hosting.md))
 - **`better-sqlite3`'s install script stays denied** in `allowScripts`: the package ships N-API binaries (13 and later survive Node upgrades; 12.x broke login when the host's Node changed). ([auth-and-hosting](docs/auth-and-hosting.md))
+- **Gold is the app's interface, blue is the vault's content.** `--accent` and its family mark the primary action, the active item and the focus; links, callouts and Obsidian's aliases (`--text-accent`, `--interactive-accent`) take `--link` and `--content-accent`, because a vault's CSS puts white text on the accent fill and gold doesn't hold it. A change to `--bg` moves the chip palette and `LIGHT_BG`/`DARK_BG` with it, and asks for a rebuild of every vault. ([brand](docs/brand.md), [viewer](docs/viewer.md))
 - **Screen text lives in both dictionaries** (`lib/i18n/en.ts` and `lib/i18n/pt-BR.ts`); a string the builder bakes into HTML carries `data-i18n` and is relabeled on the client. ([viewer](docs/viewer.md))
 
 ## Where to document

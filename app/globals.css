@@ -1,62 +1,98 @@
 @import "tailwindcss";
+@import "./fonts.css";
 @import "./vault-content.css";
 
+/* A paleta é a da marca (docs/brand.md): ultramar e ouro. O tema claro é o mesmo céu de dia,
+   um cinza-azulado frio. O ouro (--accent e os seus) significa uma coisa só: onde a mão está,
+   ou seja, a ação principal, o item ativo e o foco. O que é conteúdo do vault (links, citações,
+   callouts, o acento que o CSS do vault pede) fica no azul: --link e --content-accent. */
 :root {
-  --bg: #ffffff;
-  --bg-rgb: 255 255 255;
-  --bg-secondary: #f8f8f8;
-  --border: #e5e7eb;
-  --text: #111827;
-  /* O texto apagado passa em 4,5:1 até nos fundos com tinta: 4,6:1 no hover do valor editável
-     (--background-modifier-hover sobre --bg-secondary), o pior deles; 5,7:1 no --bg. */
-  --text-muted: #606775;
-  --accent: rgb(99, 102, 241);
-  --accent-bg: rgba(99, 102, 241, 0.1);
-  /* O acento dos botões (a faixa de operações, as propriedades e os comentários), no matiz do
-     --accent, que não passa em 4,5:1 com texto (4,47:1 com branco). --accent-strong é o fundo do
-     primário, sob texto branco: 5,5:1, e 4,7:1 no hover (brightness 1.1). --accent-text é o texto
-     e a borda do secundário: no claro o mesmo tom, com 4,6:1 no pior fundo (o hover, --accent-bg
-     sobre --bg-secondary). */
-  --accent-strong: rgb(87, 90, 212);
-  --accent-text: rgb(87, 90, 212);
-  /* Cor dos links do conteúdo (corpo, propriedades, tabela Dataview, canvas, backlinks). No claro é um
-     índigo mais escuro que o lilás do escuro, que aqui dava 2:1: este dá 5,4:1 no
-     --bg-secondary, 5,7:1 no --bg e 3,1:1 contra o --text, porque o link só se sublinha no hover. */
-  --link: rgb(84, 80, 232);
+  --bg: #eef0f6;
+  --bg-rgb: 238 240 246;
+  --bg-secondary: #f8f9fc;
+  --border: #d3d8e6;
+  --text: #161b38;
+  /* O texto apagado passa em 4,5:1 até nos fundos com tinta: 4,9:1 no pior deles, o hover
+     (--background-modifier-hover) sobre o --bg; 5,3:1 no hover do valor editável sobre o
+     --bg-secondary e 5,7:1 no --bg. */
+  --text-muted: #565d7a;
+  /* O ouro em quatro papéis. --accent é traço (anel de foco, borda, a linha da aba ativa): no
+     claro é um ouro escuro, 3,4:1 no --bg, porque o ouro da marca dava 2,4:1. --accent-strong é o
+     fundo do botão primário, sob --on-accent: 8,2:1, e 9,9:1 no hover (brightness 1.1).
+     --accent-text é o texto e a borda do secundário, um bronze: 5,0:1 no pior fundo (o
+     --accent-bg sobre o --bg). --accent-border é a borda das etiquetas em --accent-bg.
+     --accent-bg, a tinta sob o item ativo e o hover, é azul e não ouro: ouro translúcido sobre
+     o azul da página vira um malva acinzentado. O ouro entra cheio ou como traço e texto. */
+  --accent: #a97810;
+  --accent-bg: rgba(73, 92, 213, 0.09);
+  --accent-border: rgba(169, 120, 16, 0.4);
+  --accent-strong: #ddae45;
+  --on-accent: #161b38;
+  --accent-text: #7a5a0f;
+  /* Cor dos links do conteúdo (corpo, propriedades, tabela Dataview, canvas, backlinks): 4,9:1
+     no --bg, 5,3:1 no --bg-secondary, 4,6:1 no hover sobre ele, e 3,0:1 contra o --text, porque
+     o link só se sublinha no hover. A janela é estreita: um tom mais escuro some no texto, um
+     mais claro falha no hover. */
+  --link: #495cd5;
+  /* O acento do conteúdo, como preenchimento: aguenta texto branco (5,6:1), que é o que o CSS
+     de um vault escrito para o Obsidian põe sobre --interactive-accent. */
+  --content-accent: #495cd5;
+  /* O vermelho de erro e de ação destrutiva, como texto: 5,0:1 no --bg. No hover dos botões o
+     texto fica sobre uma tinta do mesmo vermelho e escurece um tom (4,7:1 no pior fundo). */
+  --danger-text: #c81e1e;
+  --danger-text-hover: #b91c1c;
+  /* O azul-noite da marca, igual nos dois temas: o degradê sob o texto branco das capas. */
+  --night-rgb: 14 20 51;
+  /* As cores do símbolo (components/shared/BrandMark.tsx). */
+  --mark-rib: #9aa2c2;
+  --mark-rib-hi: #2a3263;
+  --mark-boss: #c8962b;
 }
 
 .dark {
-  --bg: #0f0f1a;
-  --bg-rgb: 15 15 26;
-  --bg-secondary: #13132a;
-  --border: rgba(255, 255, 255, 0.08);
-  --text: #e2e8f0;
-  /* 4,7:1 no pior fundo (o hover do valor editável sobre --bg-secondary); com 0.45 o
-     --bg-secondary dava 4,49:1. */
-  --text-muted: rgba(255, 255, 255, 0.48);
-  --accent: rgb(99, 102, 241);
-  --accent-bg: rgba(99, 102, 241, 0.15);
-  /* O primário é o mesmo do claro (o texto é branco nos dois temas). O secundário, no escuro,
-     precisa de um tom mais claro que o --accent (4,26:1 no --bg): 4,55:1 no pior fundo, o hover. */
-  --accent-strong: rgb(87, 90, 212);
-  --accent-text: rgb(124, 126, 243);
-  --link: rgb(165, 168, 255);
+  --bg: #0e1433;
+  --bg-rgb: 14 20 51;
+  --bg-secondary: #161d45;
+  --border: rgba(174, 187, 242, 0.14);
+  --text: #ece8dd;
+  /* 5,0:1 no hover do valor editável sobre o --bg-secondary e 4,8:1 no pior fundo, o
+     --accent-bg sobre o --bg-secondary. */
+  --text-muted: rgba(236, 232, 221, 0.6);
+  /* No escuro o ouro da marca serve aos quatro papéis: 9,7:1 no --bg como traço e como texto,
+     6,8:1 no pior fundo (o --accent-bg sobre o --bg-secondary), e 9,1:1 sob --on-accent. A
+     tinta --accent-bg é o azul das estrelas, pelo mesmo motivo do tema claro. */
+  --accent: #e3b85c;
+  --accent-bg: rgba(174, 187, 242, 0.12);
+  --accent-border: rgba(227, 184, 92, 0.35);
+  --accent-strong: #e3b85c;
+  --on-accent: #141a3a;
+  --accent-text: #e3b85c;
+  --link: #aebbf2;
+  /* 4,9:1 sob texto branco, 3,3:1 como traço no --bg-secondary. */
+  --content-accent: #5565d8;
+  /* 6,5:1 no --bg e 5,5:1 no pior fundo com a tinta do hover, sem precisar de outro tom. */
+  --danger-text: #f87171;
+  --danger-text-hover: #f87171;
+  --mark-rib: #5a6496;
+  --mark-rib-hi: #d9dcec;
+  --mark-boss: #e3b85c;
 }
 
 /* Obsidian's variable names, so vault CSS written for the app (a DataviewJS
    view.css, the <style> a gallery script injects) resolves here too. Defined
    once on :root: next-themes puts `.dark` on <html> as well, so the var()s
-   below pick up the active theme. --text-accent is text, so it takes the
-   accent's text tone (--accent-text): --accent itself fails 4.5:1 as text.
-   --interactive-accent is a fill, and the text on it is the vault's. */
+   below pick up the active theme. Vault content takes the blue, not the gold:
+   --text-accent is text, so it takes the link color; --interactive-accent is
+   a fill, and the text on it is the vault's (usually white), which the gold
+   would not hold. */
 :root {
   --background-primary: var(--bg);
   --background-secondary: var(--bg-secondary);
   --background-modifier-border: var(--border);
   --background-modifier-hover: color-mix(in srgb, var(--text) 7.5%, transparent);
   --text-normal: var(--text);
-  --text-accent: var(--accent-text);
-  --interactive-accent: var(--accent);
+  --text-accent: var(--link);
+  --interactive-accent: var(--content-accent);
   --font-ui-small: 13px;
   --font-ui-smaller: 12px;
 }
@@ -70,13 +106,41 @@
   src: url('./fonts/vault-symbols.woff2') format('woff2');
   unicode-range: U+2605-2606, U+2BE8-2BEB;
   font-display: swap;
+  /* O mesmo ajuste da Alegreya Sans (app/fonts.css): a estrela acompanha o texto ao lado. */
+  size-adjust: 107%;
+}
+
+/* As duas letras da marca (app/fonts.css). --font-ui é a da interface e do corpo das notas;
+   --font-display é a do nome e dos títulos. A Marcellus tem um peso só: quem a usa pede 400, e
+   font-synthesis impede o navegador de engrossá-la por conta própria. */
+:root {
+  --font-ui: 'Vault Symbols', 'Alegreya Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Marcellus', Georgia, 'Times New Roman', serif;
 }
 
 body {
   background: var(--bg);
   color: var(--text);
-  font-family: 'Vault Symbols', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: var(--font-ui);
 }
+
+.font-display {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-synthesis: none;
+}
+
+/* A noite da marca, igual nos dois temas: o painel do login. Fixa as cores do símbolo nas do tema
+   escuro e o vão da versão pequena na cor deste fundo. */
+.brand-night {
+  background: #0a0e26;
+  color: #ece8dd;
+  --mark-rib: #5a6496;
+  --mark-rib-hi: #d9dcec;
+  --mark-boss: #e3b85c;
+  --mark-gap: #0a0e26;
+}
+.brand-night-dim { color: rgba(236, 232, 221, 0.62); }
 
 /* ─── Vaultwright Layout ───────────────────────────────────── */
 
@@ -303,17 +367,26 @@ body.vault-resizing * {
   );
 }
 
+/* O título fica sobre o véu do gradiente, que é a cor da página. No claro o véu é claro e a letra
+   branca sumia nele: o título é da cor do texto. O véu do banner tem altura fixa e um título de
+   várias linhas passa dele, então no claro o título leva um véu próprio, da altura das suas linhas,
+   e um halo da cor da página. No escuro, branco com sombra, sem véu próprio. */
 .vault-banner-title {
   position: absolute;
-  bottom: 1.5rem;
-  left: 2rem;
-  right: 2rem;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding: 3rem 2rem 1.5rem;
+  font-family: var(--font-display);
   font-size: 3em;
-  font-weight: 800;
-  color: #fff;
-  text-shadow: 0 2px 8px rgba(0,0,0,.6);
+  font-weight: 400;
+  font-synthesis: none;
+  color: var(--text);
+  background: linear-gradient(to top, rgb(var(--bg-rgb) / 0.6) 0%, rgb(var(--bg-rgb) / 0.6) calc(100% - 3rem), rgb(var(--bg-rgb) / 0) 100%);
+  text-shadow: 0 0 2px rgb(var(--bg-rgb)), 0 0 6px rgb(var(--bg-rgb)), 0 0 14px rgb(var(--bg-rgb));
   z-index: 1;
 }
+.dark .vault-banner-title { color: #fff; background: none; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
 
 /* ─── Tab bar (child notes, note_type: tab) ──────────────────── */
 /* Full-width strip at the top of the content pane, above the banner and the
@@ -374,26 +447,35 @@ body.vault-resizing * {
 
 /* Título da página (h1 especial em páginas sem banner) */
 .vault-article .vault-page-title {
+  font-family: var(--font-display);
   font-size: 3em;
-  font-weight: 800;
+  font-weight: 400;
+  font-synthesis: none;
   line-height: 1.15;
   margin: 0 0 1.25rem;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 
 /* So ToC anchor jumps don't sit flush at the top of the scroll container. */
 .vault-article :is(h1, h2, h3, h4, h5, h6) { scroll-margin-top: 1rem; }
 
-.vault-article h1 { font-size: 1.875rem; font-weight: 800; margin: 1.5rem 0 0.75rem; }
-.vault-article h2 { font-size: 1.5rem;   font-weight: 700; margin: 1.5rem 0 0.5rem; }
-.vault-article h3 { font-size: 1.25rem;  font-weight: 600; margin: 1.25rem 0 0.5rem; }
+/* Os três primeiros níveis vão na letra dos títulos, que tem um peso só: a hierarquia entre eles
+   é de tamanho. Do h4 em diante o título é do tamanho do texto e se distingue pelo peso. O
+   navegador não pode engrossar a letra por conta própria, mas pode incliná-la: um *itálico*
+   escrito no título de uma nota continua visível. */
+.vault-article :is(h1, h2, h3) { font-family: var(--font-display); font-weight: 400; font-synthesis: style; }
+.vault-article h1 { font-size: 2rem;     margin: 1.5rem 0 0.75rem; }
+.vault-article h2 { font-size: 1.625rem; margin: 1.5rem 0 0.5rem; }
+.vault-article h3 { font-size: 1.3125rem; margin: 1.25rem 0 0.5rem; }
 .vault-article h4, .vault-article h5, .vault-article h6 { font-size: 1rem; font-weight: 600; margin: 1rem 0 0.4rem; }
 .vault-article p  { margin: 0.75rem 0; }
 .vault-article ul { list-style: disc; padding-left: 1.5rem; margin: 0.75rem 0; }
 .vault-article ol { list-style: decimal; padding-left: 1.5rem; margin: 0.75rem 0; }
 .vault-article li { margin: 0.25rem 0; }
-.vault-article blockquote { border-left: 3px solid var(--accent); padding: 0.5rem 1rem; color: var(--text-muted); margin: 1rem 0; font-style: italic; }
-.vault-blockquote { border-left: 3px solid var(--accent); padding: 0.5rem 1rem; color: var(--text-muted); margin: 1rem 0; font-style: italic; }
+/* A citação: o texto na cor do corpo (em --text-muted ela ficava apagada, 4,8:1 no escuro), em
+   itálico, e a barra na cor dos links, que no escuro é o azul claro. */
+.vault-article blockquote,
+.vault-blockquote { border-left: 3px solid var(--link); padding: 0.5rem 1rem; color: var(--text); margin: 1rem 0; font-style: italic; }
 .vault-blockquote .vault-callout { font-style: normal; }
 .vault-article code { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 3px; padding: 0.15em 0.4em; font-size: 0.88em; }
 .vault-article pre  { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 6px; padding: 1rem; overflow-x: auto; margin: 1rem 0; }
@@ -507,12 +589,12 @@ body.vault-resizing * {
 }
 .dv-filter-chips { display: contents; }
 
-/* "+ Adicionar filtro" pill */
+/* "+ Adicionar filtro". Os controles da barra têm o canto dos botões do app (6px), não de pílula. */
 .dv-filter-add {
   font-size: 0.8rem; font-weight: 500;
   color: var(--accent-text); cursor: pointer;
   border: 1px dashed var(--accent); background: transparent;
-  border-radius: 999px; padding: 0.3rem 0.8rem;
+  border-radius: 6px; padding: 0.3rem 0.8rem;
   transition: background 0.12s, color 0.12s;
 }
 .dv-filter-add:hover { background: var(--accent-bg); }
@@ -539,7 +621,7 @@ body.vault-resizing * {
 .dv-filter-chip {
   display: inline-flex; align-items: center; gap: 0.35rem;
   border: 1px solid var(--accent); background: var(--accent-bg);
-  border-radius: 999px; padding: 0.2rem 0.35rem 0.2rem 0.7rem;
+  border-radius: 6px; padding: 0.2rem 0.35rem 0.2rem 0.7rem;
 }
 .dv-filter-chip-label {
   font-size: 0.78rem; font-weight: 600; color: var(--accent-text);
@@ -547,7 +629,7 @@ body.vault-resizing * {
 .dv-filter-chip select {
   appearance: none; -webkit-appearance: none;
   padding: 0.2rem 1.5rem 0.2rem 0.55rem;
-  border-radius: 999px; font-size: 0.78rem; font-weight: 500;
+  border-radius: 4px; font-size: 0.78rem; font-weight: 500;
   border: 1px solid var(--border); background-color: var(--bg);
   color: var(--text); cursor: pointer; max-width: 230px;
   background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
@@ -561,7 +643,7 @@ body.vault-resizing * {
   display: inline-flex; align-items: center; justify-content: center;
   width: 1.1rem; height: 1.1rem; font-size: 0.7rem; line-height: 1;
   color: var(--text-muted); cursor: pointer;
-  background: transparent; border: none; border-radius: 999px;
+  background: transparent; border: none; border-radius: 4px;
   transition: color 0.12s;
 }
 .dv-filter-chip-remove:hover { color: var(--accent-text); }
@@ -572,14 +654,14 @@ body.vault-resizing * {
    search, the count and "Clear" to the right. */
 .dv-filter-search {
   margin-left: auto; display: inline-flex; align-items: center; gap: 0.2rem;
-  max-width: 100%; border: 1px solid var(--border); border-radius: 999px;
+  max-width: 100%; border: 1px solid var(--border); border-radius: 6px;
   background: var(--bg); padding-right: 0.3rem;
 }
 .dv-filter-search:focus-within { outline: 2px solid var(--accent); }
 .dv-filter-search-icon, .dv-filter-search-clear {
   display: inline-flex; align-items: center; justify-content: center;
   border: 0; background: transparent; color: var(--text-muted);
-  padding: 0.3rem 0.45rem; border-radius: 999px;
+  padding: 0.3rem 0.45rem; border-radius: 4px;
   font-size: 0.78rem; line-height: 1;
 }
 .dv-filter-search-icon { cursor: text; padding-right: 0.15rem; }
@@ -592,10 +674,10 @@ body.vault-resizing * {
 .dv-filter-clear {
   font-size: 0.78rem; font-weight: 600; color: var(--accent-text);
   cursor: pointer; border: 1px solid var(--accent);
-  background: var(--accent-bg); border-radius: 999px;
+  background: var(--accent-bg); border-radius: 6px;
   padding: 0.25rem 0.8rem; transition: background 0.12s, color 0.12s;
 }
-.dv-filter-clear:hover { background: var(--accent-strong); color: #fff; }
+.dv-filter-clear:hover { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--on-accent); }
 
 /* ─── Vault Content: Custom elements ────────────────────────── */
 
@@ -749,7 +831,8 @@ body.vault-resizing * {
   background: rgba(239,68,68,0.1);
   border: 1px solid rgba(239,68,68,0.3);
   border-radius: 6px;
-  color: #f87171;
+  /* O texto fica sobre a tinta vermelha da caixa: o tom mais escuro, como no hover dos botões. */
+  color: var(--danger-text-hover);
   font-size: 0.85rem;
   font-family: monospace;
 }
@@ -873,6 +956,20 @@ body.vault-resizing * {
 
 .filetree-node:hover { background: var(--bg-secondary); color: var(--text); }
 .filetree-node.active { color: var(--accent-text); background: var(--accent-bg); }
+/* A nota aberta leva a estrela do símbolo, em ouro, no fim da linha: no grafo ela é o ponto
+   dourado. É enfeite; quem diz qual é a nota aberta é o texto em ouro e o `aria-current`. O link
+   da árvore traz `color: inherit` inline, menos no item ativo, senão a cor desta regra não pegava. */
+.filetree-node.active::after,
+.admin-nav-active::after {
+  content: '';
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-left: auto;
+  background: var(--accent);
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+}
+.admin-nav-active { display: flex; align-items: center; gap: 0.5rem; }
 .filetree-node.is-folder { font-weight: 500; }
 
 /* ─── Página pendente: tela de "aguarde" e faixa "atualizando…" ───────── */
@@ -906,7 +1003,7 @@ body.vault-resizing * {
   color: var(--text-muted);
   background: var(--bg-secondary);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 6px;
   pointer-events: none;
 }
 
@@ -928,10 +1025,10 @@ body.vault-resizing * {
 
 /* ─── Admin: colored text per theme ──────────────────────────── */
 /* Tailwind's `dark:` follows the media query, not next-themes' `.dark` class, and
-   its light shades (300, 400) fail 4.5:1 as text on the light theme. Each class is
-   a 700 (800 for danger) shade on light and keeps the old shade on dark. */
-.admin-indigo-text { color: #432dd7; }
-.dark .admin-indigo-text { color: #a3b3ff; }
+   its light shades (300, 400) fail 4.5:1 as text on the light theme. The accent class
+   reads the theme token; the others are a 700 (800 for danger) shade on light and a
+   300 or 400 shade on dark. */
+.admin-accent-text { color: var(--accent-text); }
 .admin-ok-text { color: #007a55; }
 .dark .admin-ok-text { color: #00d492; }
 .admin-error-text { color: #c10007; }
@@ -939,20 +1036,61 @@ body.vault-resizing * {
 .admin-danger-text { color: #9f0712; }
 .dark .admin-danger-text { color: #ffa2a2; }
 
+/* The selected row is a lighter wash than the chips that sit on it (the "Admin" badge, the
+   vault chips): with the full --accent-bg under them, the chip text fell to 4.4:1 on light. */
+.admin-row-selected { background: color-mix(in srgb, var(--accent-bg) 60%, transparent); }
+/* The hover lives here, not in a mouse handler: an inline background would beat the class above
+   and leave the clicked row gray instead of selected. */
+.admin-row:hover:not(.admin-row-selected) { background: rgba(127,127,127,0.06); }
+
 /* Table rows open the detail panel with Enter or Space. */
 .admin-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* ─── Vault list: the card's "Open" label ────────────────────── */
-/* Its light lavender only reads on the dark theme; on light it takes the accent's text tone. */
-.vault-card-open { color: var(--accent-text); }
-.dark .vault-card-open { color: rgb(165, 168, 255); }
+/* Contorno em repouso; com o mouse ou o foco no cartão (que é o link inteiro), enche de ouro como
+   o botão primário. Não leva tinta translúcida: ouro a 14% sobre o azul do cartão dava malva. */
+.vault-card-open {
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent-text);
+  transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+}
+.vault-card:hover .vault-card-open,
+.vault-card:focus-visible .vault-card-open {
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
+  color: var(--on-accent);
+}
+
+/* ─── Vault list: the sky above the cards ────────────────────── */
+/* components/vault-list/CelestialSky.tsx. O desenho tem largura fixa e fica preso à direita, para
+   o arco da carta celeste não mudar de tamanho com a janela. Some para baixo e fica mais ralo à
+   esquerda, atrás do título. No claro é o mesmo céu de dia: traço escuro, bem mais leve. */
+.vault-sky {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 320px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0.5;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.6) 45%, transparent 100%), linear-gradient(to right, rgba(0, 0, 0, 0.3) 0%, rgba(0, 0, 0, 0.3) 30%, #000 62%);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.6) 45%, transparent 100%), linear-gradient(to right, rgba(0, 0, 0, 0.3) 0%, rgba(0, 0, 0, 0.3) 30%, #000 62%);
+  mask-composite: intersect;
+}
+.dark .vault-sky { opacity: 1; }
+.vault-sky svg { position: absolute; top: 0; right: 0; display: block; max-width: none; }
+.vault-sky-star { fill: var(--mark-rib-hi); }
+.vault-sky-gold { fill: var(--accent); }
+.vault-sky-links { stroke: #7886c8; }
+.vault-sky-chart { stroke: var(--mark-rib); }
 
 /* The last-build time sits on the cover, over a light image or the light theme's empty cover
    too, where the gradient alone leaves white text under 4.5:1: a pill in the gradient's color
    keeps it readable on any cover. On the dark theme's empty cover the pill alone would vanish,
    so a thin light outline and a soft glow on the text set it apart on every cover. */
 .vault-card-built {
-  background: rgba(19, 19, 42, 0.75);
+  background: rgb(var(--night-rgb) / 0.75);
   color: rgba(255, 255, 255, 0.85);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22);
   text-shadow: 0 0 6px rgba(255, 255, 255, 0.35);

@@ -42,7 +42,7 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
           {/* Toolbar */}
           {/* Abaixo do md o painel cobre o main: o que fica atrás sai do Tab e da árvore de acessibilidade. */}
           <div className={'flex flex-shrink-0 flex-wrap items-center gap-3 border-b px-5 py-3.5 md:flex-nowrap' + covered} style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}>
-            <h2 className="text-[1.05rem] font-bold text-[var(--text)]">{t('admin.vaults.title')}</h2>
+            <h2 className="font-display text-xl text-[var(--text)]">{t('admin.vaults.title')}</h2>
             <div className="flex flex-1 justify-center">
               {vaults.length >= 1 && (
                 <button
@@ -55,7 +55,7 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
             </div>
             <button
               onClick={() => setSelected('new')}
-              className="ml-auto rounded-md bg-indigo-500 md:ml-0 px-4 py-1.5 text-sm font-semibold text-white hover:bg-indigo-600 transition"
+              className="ml-auto rounded-md bg-[var(--accent-strong)] md:ml-0 px-4 py-1.5 text-sm font-semibold text-[var(--on-accent)] hover:brightness-110 transition"
             >
               {t('admin.vaults.new')}
             </button>

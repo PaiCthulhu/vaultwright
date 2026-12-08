@@ -8,9 +8,10 @@
 import { PROPERTY_COLORS, chipColor, type ChipColor, type ChosenColors, type PropertyColor } from '@/lib/property-color'
 import { nfc } from '@/lib/nfc'
 
-/** O `--bg` de cada tema (app/globals.css): o bloco de propriedades não tem fundo próprio. */
-export const LIGHT_BG = '#ffffff'
-export const DARK_BG = '#0f0f1a'
+/** O `--bg` de cada tema (app/globals.css), com que a cor escolhida é misturada. A paleta com nome
+ *  (app/vault-content.css) é calibrada contra o mesmo fundo. */
+export const LIGHT_BG = '#eef0f6'
+export const DARK_BG = '#0e1433'
 
 /**
  * A opacidade inicial do seletor. Calibrada com as cores puras abaixo: a 41%, cada uma fica a

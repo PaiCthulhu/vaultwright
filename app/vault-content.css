@@ -1,16 +1,16 @@
 /* ─── Properties block (collapsible frontmatter) ──────────────────────────── */
 .vault-properties {
   --vault-chip-text: var(--text);
-  --vault-chip-gray: rgb(227 226 224);
-  --vault-chip-brown: rgb(238 224 218);
-  --vault-chip-orange: rgb(250 222 201);
-  --vault-chip-yellow: rgb(253 236 200);
-  --vault-chip-green: rgb(219 237 219);
-  --vault-chip-blue: rgb(211 229 239);
-  --vault-chip-purple: rgb(232 222 238);
-  --vault-chip-pink: rgb(245 224 233);
-  --vault-chip-red: rgb(255 226 221);
-  --vault-chip-default: rgb(238 238 236);
+  --vault-chip-gray: rgb(217 217 219);
+  --vault-chip-brown: rgb(228 215 213);
+  --vault-chip-orange: rgb(242 211 190);
+  --vault-chip-yellow: rgb(243 227 195);
+  --vault-chip-green: rgb(209 228 214);
+  --vault-chip-blue: rgb(201 220 234);
+  --vault-chip-purple: rgb(222 213 233);
+  --vault-chip-pink: rgb(235 215 228);
+  --vault-chip-red: rgb(245 217 216);
+  --vault-chip-default: rgb(228 229 231);
   margin: 0 0 1.5rem;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -146,7 +146,7 @@
 .vault-prop-handle:focus-visible,
 .vault-prop.is-drag-source .vault-prop-handle { opacity: 0.8; }
 .vault-prop-handle:hover { color: var(--text); }
-.vault-prop-handle:focus-visible { outline: 2px solid var(--link); outline-offset: 0; }
+.vault-prop-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
 .vault-prop-handle[aria-disabled="true"] { cursor: not-allowed; }
 .vault-prop:hover .vault-prop-handle[aria-disabled="true"] { opacity: 0.35; }
 .is-reordering .vault-prop-handle { cursor: grabbing; }
@@ -191,7 +191,7 @@
 .vault-prop + .vault-prop-more,
 .vault-prop-more + .vault-prop { border-top: 1px solid var(--border); }
 .vault-prop-more:hover { color: var(--text); }
-.vault-prop-more:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.vault-prop-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Nota em duas ou mais bases: o aviso para quem edita. Caminho longo quebra, sem rolagem. */
 .vault-prop-conflict {
@@ -224,20 +224,23 @@
 
 .dark .vault-properties {
   --vault-chip-text: var(--text);
-  --vault-chip-gray: rgb(90 90 90);
-  --vault-chip-brown: rgb(96 59 44);
-  --vault-chip-orange: rgb(133 76 29);
-  --vault-chip-yellow: rgb(130 94 38);
-  --vault-chip-green: rgb(43 89 63);
-  --vault-chip-blue: rgb(40 69 108);
-  --vault-chip-purple: rgb(73 47 100);
-  --vault-chip-pink: rgb(105 49 76);
-  --vault-chip-red: rgb(110 54 48);
-  --vault-chip-default: rgb(58 58 58);
+  --vault-chip-gray: rgb(89 93 105);
+  --vault-chip-brown: rgb(95 62 59);
+  --vault-chip-orange: rgb(129 78 45);
+  --vault-chip-yellow: rgb(129 97 53);
+  --vault-chip-green: rgb(42 92 78);
+  --vault-chip-blue: rgb(39 72 123);
+  --vault-chip-purple: rgb(72 50 115);
+  --vault-chip-pink: rgb(104 52 91);
+  --vault-chip-red: rgb(109 57 63);
+  --vault-chip-default: rgb(57 61 73);
 }
 /* Item de uma propriedade de lista. A cor vem do builder (lib/property-color.ts):
    a mesma etiqueta tem sempre a mesma. A paleta é por tema (fundos opacos tipo
-   Notion), em variáveis sob .vault-properties; o editor de propriedades as reusa. */
+   Notion), em variáveis sob .vault-properties; o editor de propriedades as reusa.
+   Cada tom é uma tinta sobre o --bg do tema: quando o --bg muda, a paleta anda junto
+   (59% do que ele andou), senão a cor personalizada, que lib/custom-color.ts mistura
+   com o --bg, deixa de bater com a cor de mesmo nome. */
 .vault-prop-chip {
   display: inline-block;
   margin: 0.1rem 0.3rem 0.1rem 0;
@@ -348,8 +351,7 @@
 .vault-properties .vault-prop-saving { font-size: 0.75rem; color: var(--text-muted); }
 .vault-properties .vault-prop-current { color: var(--text-muted); }
 .vault-properties .vault-prop-checkbox + .vault-prop-current { margin-left: 0.5rem; }
-.vault-properties .vault-prop-error { display: block; font-size: 0.8rem; color: #dc2626; }
-.dark .vault-properties .vault-prop-error { color: #f87171; }
+.vault-properties .vault-prop-error { display: block; font-size: 0.8rem; color: var(--danger-text); }
 .vault-properties .vault-prop-confirm {
   display: flex;
   flex-wrap: wrap;
@@ -652,8 +654,8 @@
 }
 
 /* Também os botões da confirmação do bloco Propriedades (.vault-prop-btn). As cores são os tokens
-   dos botões (--accent-text e --accent-strong, em globals.css), que passam em 4,5:1 em repouso e
-   no hover nos dois temas; o --accent puro não passa. */
+   dos botões (--accent-text, e --accent-strong sob --on-accent, em globals.css), que passam em
+   4,5:1 em repouso e no hover nos dois temas; no claro o --accent puro não passa como texto. */
 .vault-comment-btn,
 .vault-properties .vault-prop-btn {
   font-size: 0.8rem;
@@ -661,21 +663,21 @@
   color: var(--accent-text);
   background: transparent;
   border: 1px solid var(--accent-text);
-  border-radius: 999px;
-  padding: 0.25rem 0.8rem;
+  border-radius: 6px;
+  padding: 0.3rem 0.75rem;
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
 .vault-comment-btn:hover:not(:disabled),
 .vault-properties .vault-prop-btn:hover:not(:disabled) { background: var(--accent-bg); }
 .vault-comment-btn.is-primary,
-.vault-properties .vault-prop-btn.is-primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+.vault-properties .vault-prop-btn.is-primary { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--on-accent); }
 .vault-comment-btn.is-primary:hover:not(:disabled),
 .vault-properties .vault-prop-btn.is-primary:hover:not(:disabled) { background: var(--accent-strong); filter: brightness(1.1); }
-.vault-comment-btn.is-danger { color: #dc2626; border-color: #dc2626; }
-/* No claro, o vermelho sobre a tinta do hover dava 4,0:1: o texto escurece no mesmo matiz (4,8:1).
-   O escuro mantém o seu, mais abaixo. */
-.vault-comment-btn.is-danger:hover:not(:disabled) { background: rgba(220, 38, 38, 0.12); color: #c42222; }
+.vault-comment-btn.is-danger { color: var(--danger-text); border-color: var(--danger-text); }
+/* No claro, o vermelho sobre a tinta do hover dava 4,2:1: o texto escurece no mesmo matiz
+   (--danger-text-hover, 4,7:1). No escuro os dois tokens são o mesmo tom. */
+.vault-comment-btn.is-danger:hover:not(:disabled) { background: rgba(220, 38, 38, 0.12); color: var(--danger-text-hover); }
 .vault-comment-btn:disabled { opacity: 0.45; cursor: default; }
 .vault-comment-btn:focus-visible,
 .vault-properties .vault-prop-btn:focus-visible,
@@ -718,32 +720,29 @@
   gap: 0.45rem;
 }
 .vault-comments .vault-comment-confirm-text { margin: 0; color: var(--text); }
-.vault-comments .vault-comment-error { margin: 0; font-size: 0.8rem; color: #dc2626; }
-.dark .vault-comments .vault-comment-error { color: #f87171; }
-.dark .vault-comment-btn.is-danger { color: #f87171; border-color: #f87171; }
-.dark .vault-comment-btn.is-danger:hover:not(:disabled) { color: #f87171; }
+.vault-comments .vault-comment-error { margin: 0; font-size: 0.8rem; color: var(--danger-text); }
 
 /* ─── Vault Content: Callouts & Canvas ─── */
 
 /* ── Highlight (==texto==) ────────────────────────────────────────────────── */
+/* O marca-texto herda a cor do texto, então só fica sobre texto em --text: a citação pinta em
+   --text (globals.css). Em --text-muted, o cinza com alpha sobre o amarelo dá 3:1 no escuro. */
 .vault-article mark, .vault-callout mark, .canvas-text mark {
   background: rgba(255, 208, 0, 0.35);
   color: inherit;
   padding: 0 0.15em;
   border-radius: 3px;
 }
-/* A citação pinta o texto em --text-muted, e o marca-texto herdaria: no escuro, o cinza com alpha
-   sobre o amarelo dá 3:1. O texto marcado volta ao --text. */
-.vault-article blockquote mark, .vault-blockquote mark { color: var(--text); }
 
 /* ── Callouts ───────────────────────────────────────────────────────────── */
-/* Duas cores por tipo: --callout-accent pinta a borda, igual nos dois temas; --callout-title pinta o
-   título (e o ícone de dobrar), num tom do mesmo tipo que passa em 4,5:1 sobre o --bg-secondary do
-   tema. A cor da borda como texto dava de 1,5 a 4,2:1 no claro e 4,1:1 no índigo do escuro. Sem
-   tom próprio, o tipo usa o índigo do padrão (o tipo desconhecido também). */
+/* Duas cores por tipo: --callout-accent pinta a borda; --callout-title pinta o título (e o ícone de
+   dobrar), num tom do mesmo tipo que passa em 4,5:1 sobre o --bg-secondary do tema. A cor da borda
+   como texto dá de 1,5 a 3,3:1 no claro. Sem tom próprio, o tipo usa o azul do conteúdo (o tipo
+   desconhecido também): a borda em --content-accent e o título na cor dos links, que dá 5,3:1 no
+   claro e 8,6:1 no escuro. */
 .vault-callout {
-  --callout-accent: #6366f1;
-  --callout-title: #4f46e5;
+  --callout-accent: var(--content-accent);
+  --callout-title: var(--link);
   margin: 1rem 0;
   padding: 0.75rem 1rem;
   border: 1px solid var(--border);
@@ -799,32 +798,26 @@ details.vault-callout:not([open]) .vault-callout-fold {
   margin-bottom: 0;
 }
 
-/* Cores por tipo: a borda e, no tema claro, o título (a medida é sobre o #f8f8f8). Os tipos índigo
-   ficam com o título do padrão. */
-.vault-callout[data-callout="note"],
-.vault-callout[data-callout="info"],
-.vault-callout[data-callout="tip"],
-.vault-callout[data-callout="hint"] {
-  --callout-accent: #6366f1;
-}
+/* Cores por tipo: a borda, igual nos dois temas, e, no tema claro, o título (a medida é sobre o
+   --bg-secondary, #f8f9fc). note, info, tip e hint ficam com as cores do padrão. */
 
 .vault-callout[data-callout="warning"],
 .vault-callout[data-callout="caution"] {
   --callout-accent: #e9973f;
-  --callout-title: #b45309; /* 4,7:1 */
+  --callout-title: #b45309; /* 4,8:1 */
 }
 
 .vault-callout[data-callout="danger"],
 .vault-callout[data-callout="error"] {
   --callout-accent: #fb464c;
-  --callout-title: #c81e1e; /* 5,4:1 */
+  --callout-title: #c81e1e; /* 5,5:1 */
 }
 
 .vault-callout[data-callout="success"],
 .vault-callout[data-callout="check"],
 .vault-callout[data-callout="done"] {
   --callout-accent: #44cf6e;
-  --callout-title: #15803d; /* 4,7:1 */
+  --callout-title: #15803d; /* 4,8:1 */
 }
 
 .vault-callout[data-callout="quote"],
@@ -838,17 +831,11 @@ details.vault-callout:not([open]) .vault-callout-fold {
 .vault-callout[data-callout="faq"],
 .vault-callout[data-callout="example"] {
   --callout-accent: #53dfdd;
-  --callout-title: #0e7490; /* 5,0:1 */
+  --callout-title: #0e7490; /* 5,1:1 */
 }
 
-/* No escuro (sobre o #13132a), o índigo da borda dava 4,1:1: o padrão, e com ele os tipos índigo,
-   clareia o título (6,1:1). Os outros tipos passam com a cor da borda (de 5,3 a 11,2:1) e voltam a
-   ela. Os seletores `.dark` com o tipo pesam mais que os do claro acima; o `.dark .vault-callout`
-   empata com eles e vence só por vir depois, então fica aqui embaixo. */
-.dark .vault-callout {
-  --callout-title: #818cf8;
-}
-
+/* No escuro (sobre o --bg-secondary, #161d45) os tipos com cor própria passam com a cor da borda
+   (de 4,7 a 10,0:1) e voltam a ela. Estes seletores pesam mais que os do claro acima. */
 .dark .vault-callout[data-callout="warning"],
 .dark .vault-callout[data-callout="caution"],
 .dark .vault-callout[data-callout="danger"],
@@ -865,7 +852,8 @@ details.vault-callout:not([open]) .vault-callout-fold {
   --callout-title: var(--callout-accent);
 }
 
-/* userinput: caixa azulada, título só com ícone (texto oculto) */
+/* userinput: caixa azulada, título só com ícone (texto oculto). O ícone é da cor dos links: o azul
+   da caixa como ícone dava 2,9:1 sobre ela no claro. */
 .vault-callout[data-callout="userinput"] {
   background: rgba(45, 126, 255, 0.13);
   border: 1px solid rgba(45, 126, 255, 0.28);
@@ -876,7 +864,7 @@ details.vault-callout:not([open]) .vault-callout-fold {
 }
 
 .vault-callout[data-callout="userinput"] .vault-callout-icon {
-  color: rgb(45, 126, 255);
+  color: var(--link);
 }
 
 .vault-callout[data-callout="userinput"] .vault-callout-content {
@@ -1118,8 +1106,10 @@ details.vault-callout:not([open]) .vault-callout-fold {
 /* O ✓ do item marcado (os submenus Tipo e Visibilidade) fica no fim da linha, como nas cores: antes
    dos ícones, ele tiraria do alinhamento o ícone da linha marcada. */
 .vault-properties .vault-prop-keymenu-item[aria-checked="true"]::after { content: '✓'; flex: none; }
-.vault-properties .vault-prop-keymenu-item.is-danger:not([aria-disabled="true"]) { color: #dc2626; }
-.dark .vault-properties .vault-prop-keymenu-item.is-danger:not([aria-disabled="true"]) { color: #f87171; }
+.vault-properties .vault-prop-keymenu-item.is-danger:not([aria-disabled="true"]) { color: var(--danger-text); }
+/* Sob o cursor ou o foco o item ganha a tinta dourada, e o vermelho escurece um tom para seguir em
+   4,5:1 no claro (5,0:1; com o tom de repouso dava 4,45:1). */
+.vault-properties .vault-prop-keymenu-item.is-danger:not([aria-disabled="true"]):is(:hover, :focus-visible) { color: var(--danger-text-hover); }
 .vault-properties .vault-prop-keymenu-item.is-back { margin-top: 0.25rem; border-top: 1px solid var(--border); border-radius: 0; }
 .vault-properties .vault-prop-keymenu-why {
   display: block;
@@ -1169,7 +1159,7 @@ details.vault-callout:not([open]) .vault-callout-fold {
   -webkit-user-select: none;
 }
 .vault-properties .vault-prop-option-handle:hover { color: var(--text); }
-.vault-properties .vault-prop-option-handle:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+.vault-properties .vault-prop-option-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .vault-properties .vault-prop-option-handle[aria-disabled="true"] { opacity: 0.35; cursor: not-allowed; }
 .vault-properties .vault-prop-optrow-btn {
   flex: 1 1 auto;
@@ -1325,7 +1315,7 @@ details.vault-callout:not([open]) .vault-callout-fold {
   background: var(--bg-secondary);
   cursor: pointer;
 }
-.vault-properties .vault-prop-picker-native:focus-visible { outline: 2px solid var(--link); }
+.vault-properties .vault-prop-picker-native:focus-visible { outline: 2px solid var(--accent); }
 .vault-properties .vault-prop-picker-hex {
   flex: 1 1 6rem;
   width: auto;
@@ -1387,8 +1377,7 @@ details.vault-callout:not([open]) .vault-callout-fold {
 .vault-properties .vault-prop-op-confirm { font-size: 0.82rem; overflow-wrap: anywhere; }
 .vault-properties .vault-prop-op-confirm p { margin: 0.2rem 0; }
 .vault-properties .vault-prop-op-counts { margin: 0.25rem 0; padding-left: 1.1rem; }
-.vault-properties .vault-prop-op-lost { color: #dc2626; font-weight: 600; }
-.dark .vault-properties .vault-prop-op-lost { color: #f87171; }
+.vault-properties .vault-prop-op-lost { color: var(--danger-text); font-weight: 600; }
 .vault-properties .vault-prop-op-warning { color: var(--text-muted); }
 .vault-properties .vault-prop-op-actions {
   display: flex;

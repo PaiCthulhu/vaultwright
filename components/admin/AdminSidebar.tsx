@@ -19,9 +19,10 @@ export function AdminSidebar() {
         <Link
           key={item.href}
           href={item.href}
+          aria-current={pathname === item.href ? 'page' : undefined}
           className={`rounded-md px-3 py-2 text-[0.88rem] transition ${
             pathname === item.href
-              ? 'bg-indigo-500/18 font-semibold admin-indigo-text'
+              ? 'admin-nav-active bg-[var(--accent-bg)] font-semibold admin-accent-text'
               : 'text-[var(--text-muted)] hover:bg-[var(--accent-bg)] hover:text-[var(--text)]'
           }`}
         >

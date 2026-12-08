@@ -4,7 +4,10 @@ import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import type { BuildGraph } from '@/builder/types'
+import { graphStylesheet, readGraphColors, restyleGraph, watchGraphTheme, type GraphSizes } from '@/lib/graph-theme'
 import type cytoscape from 'cytoscape'
+
+const SIZES: GraphSizes = { node: 8, current: 14, font: 5, currentFont: 8, labelMargin: 2, labelWidth: 60 }
 
 interface GlobalGraphProps {
   slug: string
@@ -45,11 +48,6 @@ export function GlobalGraph({ slug, graphData, currentPath, onClose }: GlobalGra
       })),
     ]
 
-    // Resolve concrete colors from the document — cytoscape does NOT support CSS vars.
-    const styles = getComputedStyle(document.documentElement)
-    const accent = styles.getPropertyValue('--accent').trim() || '#6366f1'
-    const text = styles.getPropertyValue('--text').trim() || '#e2e8f0'
-
     let cancelled = false
     let raf1 = 0
     let raf2 = 0
@@ -64,48 +62,9 @@ export function GlobalGraph({ slug, graphData, currentPath, onClose }: GlobalGra
       cyRef.current = cytoscape({
         container: containerRef.current,
         elements,
-        style: [
-          {
-            selector: 'node',
-            style: {
-              'background-color': accent,
-              label: 'data(label)' as string,
-              color: text,
-              'font-size': '5px' as unknown as string,
-              width: 8,
-              height: 8,
-              'text-valign': 'bottom' as const,
-              'text-margin-y': 2,
-              'text-wrap': 'ellipsis' as const,
-              'text-max-width': '60px' as unknown as string,
-              opacity: 0.65,
-            },
-          },
-          {
-            selector: 'node[current > 0]',
-            style: {
-              'background-color': '#ffffff' as string,
-              'border-color': accent,
-              'border-width': 2,
-              width: 14,
-              height: 14,
-              opacity: 1,
-              'font-size': '8px' as unknown as string,
-            },
-          },
-          {
-            selector: 'edge',
-            style: {
-              width: 1,
-              'line-color': 'rgba(99,102,241,0.2)' as string,
-              'curve-style': 'bezier' as const,
-              opacity: 0.5,
-              'arrow-scale': 0.5,
-              'target-arrow-shape': 'triangle' as const,
-              'target-arrow-color': 'rgba(99,102,241,0.3)' as string,
-            },
-          },
-        ],
+        // As cores são lidas aqui, e não no começo do efeito: nesta hora a classe do tema já está no
+        // documento (ver `watchGraphTheme`).
+        style: graphStylesheet(readGraphColors(), SIZES) as unknown as cytoscape.StylesheetJson,
         layout: {
           // Force-directed layout for the full graph. Non-deterministic per run,
           // but acceptable for an explicit global view (not the local graph).
@@ -164,6 +123,9 @@ export function GlobalGraph({ slug, graphData, currentPath, onClose }: GlobalGra
       }
     }
   }, [graphData, currentPath, slug, router])
+
+  // Troca de tema: só o estilo muda, sem pagar outro layout de força.
+  useEffect(() => watchGraphTheme(() => restyleGraph(cyRef.current, SIZES)), [])
 
   return (
     <div className="global-graph" style={{ position: 'relative' }}>

@@ -33,7 +33,7 @@ export function VaultCard({ slug, name, description, coverImage, pageCount, fold
   return (
     <Link
       href={`/vault/${slug}`}
-      className="group flex flex-col overflow-hidden rounded-xl border transition"
+      className="vault-card group flex flex-col overflow-hidden rounded-xl border transition"
       style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
     >
       {/* Cover */}
@@ -50,7 +50,7 @@ export function VaultCard({ slug, name, description, coverImage, pageCount, fold
         {/* Gradient over bottom 20% — z-index: 1 ensures it stays above img during scale transform */}
         <div
           className="pointer-events-none absolute inset-0"
-          style={{ zIndex: 1, background: 'linear-gradient(to top, rgba(19,19,42,.9) 0%, rgba(19,19,42,.3) 20%, transparent 40%)' }}
+          style={{ zIndex: 1, background: 'linear-gradient(to top, rgb(var(--night-rgb) / 0.9) 0%, rgb(var(--night-rgb) / 0.3) 20%, transparent 40%)' }}
         />
         <span
           className="vault-card-built absolute bottom-3 right-4 rounded px-1.5 py-0.5 text-xs"
@@ -63,7 +63,7 @@ export function VaultCard({ slug, name, description, coverImage, pageCount, fold
 
       {/* Info */}
       <div className="flex flex-1 flex-col gap-2 p-5">
-        <h2 className="text-xl font-bold tracking-tight text-[var(--text)]">{name}</h2>
+        <h2 className="font-display text-2xl text-[var(--text)]">{name}</h2>
         <p className="text-[0.88rem] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
           {description}
         </p>
@@ -72,10 +72,7 @@ export function VaultCard({ slug, name, description, coverImage, pageCount, fold
           {folderCount > 0 && <span className="text-[0.78rem]" style={{ color: 'var(--text-muted)' }}>{t('vaultCard.folders', { n: folderCount })}</span>}
         </div>
         <div className="mt-auto pt-4">
-          <span
-            className="vault-card-open inline-block rounded-md border px-4 py-1.5 text-[0.85rem] font-semibold"
-            style={{ background: 'var(--accent-bg)', borderColor: 'rgba(99,102,241,0.3)' }}
-          >
+          <span className="vault-card-open inline-block rounded-md px-4 py-1.5 text-[0.85rem] font-semibold">
             {t('vaultCard.open')}
           </span>
         </div>
