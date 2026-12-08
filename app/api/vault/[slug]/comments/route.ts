@@ -3,6 +3,7 @@ import {
   bodyField, commentSession, errorResponse, json, pathField, readJsonObject, requestRebuild,
 } from '@/lib/comment-api'
 import { createComment, deleteComment, editComment } from '@/lib/comment-store'
+import { writeGate } from '@/lib/write-limit'
 
 type Ctx = { params: Promise<{ slug: string }> }
 
@@ -12,6 +13,8 @@ export async function POST(request: NextRequest, { params }: Ctx) {
   const { slug } = await params
   const session = await commentSession(slug)
   if (session instanceof NextResponse) return session
+  const limited = writeGate(session, { slug, operation: true })
+  if (limited) return limited
   const data = await readJsonObject(request)
   if (data instanceof NextResponse) return data
 
@@ -34,6 +37,8 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
   const { slug } = await params
   const session = await commentSession(slug)
   if (session instanceof NextResponse) return session
+  const limited = writeGate(session, { slug, operation: true })
+  if (limited) return limited
   const data = await readJsonObject(request)
   if (data instanceof NextResponse) return data
 
@@ -61,6 +66,8 @@ export async function DELETE(request: NextRequest, { params }: Ctx) {
   const { slug } = await params
   const session = await commentSession(slug)
   if (session instanceof NextResponse) return session
+  const limited = writeGate(session, { slug, operation: true })
+  if (limited) return limited
   const data = await readJsonObject(request)
   if (data instanceof NextResponse) return data
 

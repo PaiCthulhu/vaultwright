@@ -160,6 +160,9 @@
   .vault-prop-handle { left: -1.55rem; width: 1.5rem; opacity: 0.6; }
 }
 .vault-properties .vault-prop-order-error { margin: 0.3rem 0; }
+/* Uma mudança da configuração ou um pedido de operação esperando para reenviar (429): estado, não
+   ação, então texto apagado e nada de dourado. */
+.vault-properties .vault-prop-wait { margin: 0.3rem 0; font-size: 0.8rem; color: var(--text-muted); }
 
 /* Texto só para o leitor de tela: a dica da alça e o anúncio do arrasto. */
 .vault-prop-sr {
@@ -721,6 +724,8 @@
 }
 .vault-comments .vault-comment-confirm-text { margin: 0; color: var(--text); }
 .vault-comments .vault-comment-error { margin: 0; font-size: 0.8rem; color: var(--danger-text); }
+/* O envio esperando para reenviar (429), no lugar do erro: estado, não ação. */
+.vault-comments .vault-comment-wait { margin: 0; font-size: 0.8rem; color: var(--text-muted); }
 
 /* ─── Vault Content: Callouts & Canvas ─── */
 

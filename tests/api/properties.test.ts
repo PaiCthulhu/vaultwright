@@ -52,6 +52,7 @@ import { PATCH } from '@/app/api/vault/[slug]/properties/route'
 import { buildVault } from '@/builder/pipeline'
 import { MAX_EDIT_ATTEMPTS, propertyHooks } from '@/lib/property-store'
 import { afterPropertyWrite } from '@/lib/property-api'
+import { resetWriteLimit } from '@/lib/write-limit'
 
 const NOTE = 'Notas/Minha Nota'
 const NOTE_TEXT = [
@@ -124,6 +125,7 @@ const writeLogs = () =>
   vi.mocked(console.log).mock.calls.map(c => c[0]).filter(m => typeof m === 'string' && m.startsWith('[properties]'))
 
 beforeEach(async () => {
+  resetWriteLimit()
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'properties-api-'))
   vaultDir = path.join(root, 'vault')
   vault = {
@@ -1427,5 +1429,40 @@ describe('comparação em NFC', () => {
     expect(read('Notas/Acento')).toContain('status: "novo"')
     const list = await patch({ path: 'Notas/Acento', key: 'genres', value: ['x'], expected: [nfd] })
     expect(list.status).toBe(200)
+  })
+})
+
+describe('limite de escrita', () => {
+  async function drain() {
+    for (let i = 0; i < 30; i++) expect((await patch({})).status).toBe(400)
+  }
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now()) // sem reposição de fichas durante o teste
+  })
+
+  it('a 31ª requisição seguida do mesmo usuário é 429 com Retry-After e a nota não muda', async () => {
+    await drain()
+    const before = snapshot()
+    const res = await edit('status', 'novo', 'ok')
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Retry-After')).toBe('1')
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    expect(res.json.retryAfterMs).toBeGreaterThan(0)
+    expect(snapshot()).toEqual(before)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('a checagem vem antes do corpo: Content-Type errado com o balde vazio é 429, não 415', async () => {
+    await drain()
+    const res = await patch(undefined, { headers: { 'content-type': 'text/plain' }, raw: '{}' })
+    expect(res.status).toBe(429)
+  })
+
+  it('sem sessão é 401 e não consome ficha', async () => {
+    mockToken = undefined
+    for (let i = 0; i < 5; i++) expect((await patch({})).status).toBe(401)
+    mockToken = 'ana'
+    await drain()
+    expect((await patch({})).status).toBe(429)
   })
 })

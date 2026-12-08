@@ -2,6 +2,7 @@
 // `/property-values`). Cada uma devolve o resultado ou a chave i18n de um erro curto.
 // Só tipos de `builder/`: os módulos de valor de lá puxam `node:fs`.
 import type { PageProperty, PropertyValue, RelationEntry } from '@/builder/types'
+import { withBusyRetry, type BusyOptions } from '@/lib/retry-busy'
 import { IMAGE_VALUE_ERROR, TYPE_CHANGE_ERROR } from '@/lib/property-messages'
 
 const REQUEST_TIMEOUT_MS = 30_000
@@ -28,7 +29,7 @@ const KEY_PREFIX = 'properties.error.'
 // Toda chave que `propertyErrorKey` e `textDraftValue` (lib/property-edit.ts) podem devolver.
 export const PROPERTY_ERROR_KEYS: readonly string[] = [
   'network', 'session', 'forbidden', 'gone', 'conflict', 'clearChangesType', 'valueChangesType',
-  'image', 'invalid', 'number', 'date', 'tooLong', 'unsupported', 'unavailable', 'generic',
+  'image', 'invalid', 'number', 'date', 'tooLong', 'unsupported', 'unavailable', 'busy', 'generic',
 ].map((k) => KEY_PREFIX + k)
 
 export function propertyErrorKey(status: number, error: string | null, sentNull: boolean): string {
@@ -39,6 +40,7 @@ export function propertyErrorKey(status: number, error: string | null, sentNull:
     case 404: return KEY_PREFIX + 'gone'
     case 409: return KEY_PREFIX + 'conflict'
     case 422: return KEY_PREFIX + 'unsupported'
+    case 429: return KEY_PREFIX + 'busy'
     case 503: return KEY_PREFIX + 'unavailable'
     case 400:
       if (error === TYPE_CHANGE_ERROR) return KEY_PREFIX + (sentNull ? 'clearChangesType' : 'valueChangesType')
@@ -89,16 +91,18 @@ async function request(
   }
 }
 
-export async function patchProperty(slug: string, patch: PropertyPatch): Promise<PropertyResult> {
+export async function patchProperty(
+  slug: string, patch: PropertyPatch, busy?: BusyOptions,
+): Promise<PropertyResult> {
   const payload: Record<string, unknown> = {
     path: patch.path, key: patch.key, value: patch.value, expected: patch.expected,
   }
   if (patch.confirm === true) payload.confirm = true
-  const { status, data } = await request('/api/vault/' + encodeURIComponent(slug) + '/properties', {
+  const { status, data } = await withBusyRetry(() => request('/api/vault/' + encodeURIComponent(slug) + '/properties', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  }, REQUEST_TIMEOUT_MS)
+  }, REQUEST_TIMEOUT_MS), REQUEST_TIMEOUT_MS, busy)
 
   if (status === 200) {
     if (data && isPageProperty(data.property)) return { ok: true, property: data.property }

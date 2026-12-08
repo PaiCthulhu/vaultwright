@@ -12,7 +12,8 @@ vi.mock('next/headers', () => ({
 }))
 
 import { signToken } from '@/lib/auth'
-import { requireAdmin } from '@/lib/admin-guard'
+import { NextResponse } from 'next/server'
+import { adminSession, requireAdmin } from '@/lib/admin-guard'
 
 beforeAll(() => {
   process.env.JWT_SECRET = 'test-secret-32-chars-long-for-vitest-ok'
@@ -44,5 +45,20 @@ describe('requireAdmin', () => {
     mockToken = await signToken({ userId: 1, username: 'will', isAdmin: true })
     const res = await requireAdmin()
     expect(res).toBeNull()
+  })
+})
+
+describe('adminSession', () => {
+  it('devolve userId e username do token de um admin', async () => {
+    mockToken = await signToken({ userId: 7, username: 'will', isAdmin: true })
+    expect(await adminSession()).toEqual({ userId: 7, username: 'will' })
+  })
+
+  it('401 sem token e 403 para quem não é admin', async () => {
+    const none = await adminSession()
+    expect(none instanceof NextResponse && none.status).toBe(401)
+    mockToken = await signToken({ userId: 2, username: 'reader', isAdmin: false })
+    const denied = await adminSession()
+    expect(denied instanceof NextResponse && denied.status).toBe(403)
   })
 })

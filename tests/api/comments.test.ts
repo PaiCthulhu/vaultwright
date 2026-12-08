@@ -52,6 +52,7 @@ import { extractFrontmatter } from '@/builder/frontmatter'
 import { commentVersion } from '@/lib/comment-version'
 import { commentHooks } from '@/lib/comment-store'
 import { renderComment } from '@/builder/comment-render'
+import { resetWriteLimit } from '@/lib/write-limit'
 
 // O `renderComment` real, espionado: um teste o faz lançar.
 vi.mock('@/builder/comment-render', async importOriginal => {
@@ -127,6 +128,7 @@ async function create(parent: string, body = 'oi', token = 'ana'): Promise<PageC
 }
 
 beforeEach(async () => {
+  resetWriteLimit()
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'comments-api-'))
   vaultDir = path.join(root, 'vault')
   vault = {
@@ -951,5 +953,56 @@ describe('quem pode', () => {
     const res = await call('POST', { parent: MOTHER, body: 'do admin' })
     expect(res.status).toBe(201)
     expect(res.json.comment.author).toBe('root')
+  })
+})
+
+describe('limite de escrita', () => {
+  // Pedidos baratos (400 por falta de `parent`) que gastam as 30 fichas sem escrever nada.
+  async function drain() {
+    for (let i = 0; i < 30; i++) expect((await call('POST', {})).status).toBe(400)
+  }
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now()) // sem reposição de fichas durante o teste
+  })
+
+  it('a 31ª requisição seguida do mesmo usuário é 429 com Retry-After e nada vai ao disco', async () => {
+    await drain()
+    const before = allFiles().sort()
+    const res = await call('POST', { parent: MOTHER, body: 'oi' })
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Retry-After')).toBe('1')
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    expect(res.json.retryAfterMs).toBeGreaterThan(0)
+    expect(allFiles().sort()).toEqual(before)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('PATCH e DELETE dividem o mesmo balde do POST', async () => {
+    const c = await create(MOTHER, 'primeiro') // gasta uma ficha
+    for (let i = 0; i < 29; i++) expect((await call('POST', {})).status).toBe(400)
+    const before = allFiles().sort()
+    expect((await call('PATCH', { path: c.path, body: 'novo', version: commentVersion(c) })).status).toBe(429)
+    expect((await call('DELETE', { path: c.path, version: commentVersion(c) })).status).toBe(429)
+    expect(allFiles().sort()).toEqual(before)
+  })
+
+  it('a checagem vem antes do corpo: Content-Type errado com o balde vazio é 429, não 415', async () => {
+    await drain()
+    const res = await call('POST', undefined, { headers: { 'content-type': 'text/plain' }, raw: '{}' })
+    expect(res.status).toBe(429)
+  })
+
+  it('sem sessão é 401 e não consome ficha', async () => {
+    mockToken = undefined
+    for (let i = 0; i < 5; i++) expect((await call('POST', {})).status).toBe(401)
+    mockToken = 'ana'
+    await drain()
+    expect((await call('POST', {})).status).toBe(429)
+  })
+
+  it('o balde é por usuário: outro usuário ainda escreve', async () => {
+    await drain()
+    mockToken = 'bia'
+    expect((await call('POST', {})).status).toBe(400)
   })
 })

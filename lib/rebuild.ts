@@ -3,6 +3,45 @@ import { spawn as nodeSpawn } from 'child_process'
 export const REBUILD_TIMEOUT_MS = 300_000
 const TAIL_CHARS = 600
 
+// Folga entre dois builds do mesmo vault: a duração do build que terminou, entre estes limites.
+export const REST_MIN_MS = 2_000
+export const REST_MAX_MS = 30_000
+
+/** Folga depois de um build que levou `durationMs`. */
+export function restFor(durationMs: number): number {
+  return Math.min(REST_MAX_MS, Math.max(REST_MIN_MS, durationMs))
+}
+
+type RestRule = (durationMs: number) => number
+
+// A regra fica em globalThis pelo mesmo motivo do estado (ver STATE_KEY): trocada num runtime,
+// vale nos outros.
+const REST_KEY = Symbol.for('vault-viewer.rebuild-rest')
+type GlobalWithRest = typeof globalThis & { [REST_KEY]?: RestRule }
+
+/** Troca a regra da folga para o processo inteiro; `null` volta à `restFor`. Existe para os testes. */
+export function setRebuildRest(fn: RestRule | null): void {
+  const g = globalThis as GlobalWithRest
+  if (fn) g[REST_KEY] = fn
+  else delete g[REST_KEY]
+}
+
+function restRule(): RestRule {
+  return (globalThis as GlobalWithRest)[REST_KEY] ?? restFor
+}
+
+// A folga depois de um build. Regra trocada que lança erro, ou que não devolve um número finito
+// >= 0, vale REST_MIN_MS: o fim de um build sempre solta a trava e agenda o extra, senão quem
+// espera por ele ficaria pendurado.
+function restAfter(durationMs: number): number {
+  try {
+    const ms = restRule()(durationMs)
+    return Number.isFinite(ms) && ms >= 0 ? ms : REST_MIN_MS
+  } catch {
+    return REST_MIN_MS
+  }
+}
+
 export interface RebuildResult {
   ok: boolean
   output: string
@@ -13,9 +52,9 @@ export interface RebuildResult {
 type SpawnFn = typeof nodeSpawn
 
 export interface BuildState {
-  /** Build em andamento (ms epoch, gravado logo antes do spawn). */
+  /** Build em andamento (ms epoch, gravado logo antes do spawn); null na folga entre builds. */
   running: { startedAt: number } | null
-  /** Há um build extra pedido para depois do atual. */
+  /** Há um build extra pedido para depois do atual ou para o fim da folga. */
   queued: boolean
   /** Caminhos da frente do build extra. */
   first: string[]
@@ -26,6 +65,10 @@ export interface BuildState {
 interface VaultState extends BuildState {
   /** Resolves with the result of the extra build; created by the first coalesced `wait` request. */
   next?: { promise: Promise<RebuildResult>; resolve: (r: RebuildResult) => void }
+  /** Folga do último build que terminou: até quando (ms epoch) e quanto ela dura. */
+  rest?: { until: number; ms: number }
+  /** Build extra agendado para o fim da folga. */
+  timer?: ReturnType<typeof setTimeout>
 }
 
 const MAX_FIRST = 20
@@ -33,7 +76,7 @@ const MAX_FIRST = 20
 // O estado fica em globalThis porque páginas e route handlers rodam em runtimes
 // diferentes do Turbopack, cada um com seu próprio cache de módulos: uma variável
 // de módulo seria uma cópia por runtime e os dois não veriam o mesmo build.
-// O registro de um vault não sai do mapa ao fim do build, para guardar lastAttemptStartedAt.
+// O registro de um vault não sai do mapa ao fim do build, para guardar lastAttemptStartedAt e a folga.
 const STATE_KEY = Symbol.for('vault-viewer.rebuild')
 type GlobalWithState = typeof globalThis & { [STATE_KEY]?: Map<string, VaultState> }
 
@@ -136,7 +179,7 @@ function logFailure(slug: string, r: RebuildResult): void {
 
 // buildOnce settles through the child's events or the timer, but a throw it doesn't foresee
 // (a different spawnFn, an error inside the executor) would reject. That counts as a failed
-// build, so the lock is released (or the next extra build starts) and whoever waits gets
+// build, so the lock is released (and the vault rests before any extra build) and whoever waits gets
 // ok:false instead of hanging. The timer, if it was set, still kills the child.
 // Every build, first or extra, ends here, so this is where a failure is logged.
 async function buildOrFail(slug: string, spawnFn: SpawnFn, first: string[]): Promise<RebuildResult> {
@@ -150,14 +193,64 @@ async function buildOrFail(slug: string, spawnFn: SpawnFn, first: string[]): Pro
   return r
 }
 
+// How much of the vault's rest is left (0 or less: not resting). Never more than the rest the
+// last build gave, so a system clock that goes back can't keep the vault idle beyond it.
+function restLeft(st: VaultState): number {
+  if (!st.rest) return 0
+  return Math.min(st.rest.until - Date.now(), st.rest.ms)
+}
+
+// One build, holding the lock (`running`) only while the builder process exists. When it ends,
+// however it ends, the vault rests; a request that arrived meanwhile gets its build at the end
+// of the rest.
+async function buildAndRest(slug: string, st: VaultState, spawnFn: SpawnFn, first: string[]): Promise<RebuildResult> {
+  const startedAt = Date.now()
+  st.running = { startedAt }
+  const result = await buildOrFail(slug, spawnFn, first)
+  const endedAt = Date.now()
+  st.running = null
+  st.lastAttemptStartedAt = startedAt
+  const ms = restAfter(endedAt - startedAt)
+  st.rest = { until: endedAt + ms, ms }
+  if (st.queued) schedule(slug, st, spawnFn, restLeft(st))
+  return result
+}
+
+// Starts the queued build after `delay` ms (at once when there is no rest left). No unref() on
+// the timer: a process that asked for a build without waiting for it must stay alive until it runs.
+function schedule(slug: string, st: VaultState, spawnFn: SpawnFn, delay: number): void {
+  if (delay > 0) {
+    st.timer = setTimeout(() => {
+      st.timer = undefined
+      startQueued(slug, st, spawnFn)
+    }, delay)
+    return
+  }
+  startQueued(slug, st, spawnFn)
+}
+
+// The extra build takes every request queued so far: their `first` and their waiters.
+function startQueued(slug: string, st: VaultState, spawnFn: SpawnFn): void {
+  st.queued = false
+  const waiters = st.next
+  st.next = undefined
+  const first = st.first
+  st.first = []
+  void buildAndRest(slug, st, spawnFn, first).then((r) => waiters?.resolve(r))
+}
+
 /**
- * Rebuilds one vault, never two builds of the same vault at once. A request that
- * arrives while that vault is building returns `{ok:true, coalesced:true}` at
- * once and makes ONE more build run after the current one (however many arrive).
- * Different vaults do not block each other. `first` lists notes the builder
- * should write before the rest; those of coalesced requests are merged (arrival
- * order, no repeats, at most 20) into the extra build. A failed build is logged
- * here, once; callers must not log the result again.
+ * Rebuilds one vault, never two builds of the same vault at once, and with a rest
+ * between two builds of it (`restFor`: the length of the build that ended, from 2 s
+ * to 30 s). A request that arrives while that vault is building, resting or
+ * waiting for a scheduled build returns `{ok:true, coalesced:true}` at once and
+ * makes ONE more build run (however many arrive), when the build ends and its rest
+ * is over. A vault idle for longer than its rest builds at once. Different vaults
+ * do not block each other. `first` lists notes the builder should write before
+ * the others; those of coalesced requests are merged (arrival order, no repeats, at
+ * most 20) into the extra build. With `wait`, a coalesced request gets the result
+ * of that extra build. A failed build is logged here, once; callers must not log
+ * the result again.
  */
 export async function runRebuild(
   slug: string,
@@ -171,8 +264,9 @@ export async function runRebuild(
   }
   const spawnFn = opts.spawnFn ?? nodeSpawn
   const st = stateOf(slug)
+  const left = st.running || st.timer ? 0 : restLeft(st)
 
-  if (st.running) {
+  if (st.running || st.timer || left > 0) {
     st.queued = true
     for (const p of opts.first ?? []) {
       if (st.first.length >= MAX_FIRST) break
@@ -183,40 +277,12 @@ export async function runRebuild(
       const promise = new Promise<RebuildResult>((res) => { resolve = res })
       st.next = { promise, resolve }
     }
+    // Resting with nothing scheduled yet: this request schedules the build for the end of the rest.
+    if (!st.running && !st.timer) schedule(slug, st, spawnFn, left)
     // With `wait`, the caller gets the result of the build that covers its request.
     if (opts.wait) return st.next.promise
     return { ok: true, output: '', coalesced: true }
   }
 
-  const startedAt = Date.now()
-  st.running = { startedAt }
-  const result = await buildOrFail(slug, spawnFn, (opts.first ?? []).slice(0, MAX_FIRST))
-  st.lastAttemptStartedAt = startedAt
-
-  if (!st.queued) {
-    st.running = null
-    return result
-  }
-
-  // Follow-up builds run detached, still holding the lock (`running`).
-  void (async () => {
-    try {
-      while (st.queued) {
-        st.queued = false
-        const waiters = st.next
-        st.next = undefined
-        const first = st.first
-        st.first = []
-        const extraStartedAt = Date.now()
-        st.running = { startedAt: extraStartedAt }
-        const r = await buildOrFail(slug, spawnFn, first)
-        st.lastAttemptStartedAt = extraStartedAt
-        waiters?.resolve(r)
-      }
-    } finally {
-      st.running = null
-    }
-  })()
-
-  return result
+  return buildAndRest(slug, st, spawnFn, (opts.first ?? []).slice(0, MAX_FIRST))
 }

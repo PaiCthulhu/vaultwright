@@ -53,6 +53,7 @@ import { opHooks, operationDone, startOperation } from '@/lib/property-ops'
 import { CONFIG_BUSY } from '@/lib/property-config'
 import { nearestChipColor } from '@/lib/custom-color'
 import { withVaultLock } from '@/lib/vault-write'
+import { resetWriteLimit } from '@/lib/write-limit'
 
 const BASE = 'Notes/My Base.base'
 const OTHER = 'Notes/Other.base'
@@ -70,6 +71,7 @@ let root: string
 
 beforeEach(async () => {
   forgetOpsState()
+  resetWriteLimit()
   runRebuild.mockClear()
   root = makeRoot()
   vi.spyOn(process, 'cwd').mockReturnValue(root)
@@ -889,5 +891,44 @@ describe('opções', () => {
     v.write('Games/N2.md', note('status: todo\nrating: 2\ngenre:\n  - novo\n'))
     const r = await get()
     expect(r.json.options.genre.map((o: { name: string }) => o.name)).toContain('novo')
+  })
+})
+
+describe('limite de escrita', () => {
+  async function drain() {
+    for (let i = 0; i < 30; i++) expect((await patch({})).status).toBe(400)
+  }
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now()) // sem reposição de fichas durante o teste
+  })
+
+  it('a 31ª requisição seguida do mesmo usuário é 429 com Retry-After e o arquivo não muda', async () => {
+    const ver = await version()
+    await drain()
+    const before = configText()
+    const res = await patch({ base: BASE, version: ver, change: { kind: 'visibility', key: 'rating', visibility: 'hidden' } })
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Retry-After')).toBe('1')
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    expect(res.json.retryAfterMs).toBeGreaterThan(0)
+    expect(configText()).toBe(before)
+  })
+
+  it('a checagem vem antes do corpo: Content-Type errado com o balde vazio é 429, não 415', async () => {
+    await drain()
+    expect((await patch(undefined, { headers: { 'content-type': 'text/plain' }, raw: '{}' })).status).toBe(429)
+  })
+
+  it('sem sessão é 401 e não consome ficha', async () => {
+    mockToken = undefined
+    for (let i = 0; i < 5; i++) expect((await patch({})).status).toBe(401)
+    mockToken = 'ana'
+    await drain()
+    expect((await patch({})).status).toBe(429)
+  })
+
+  it('o GET não passa pelo limite: com o balde vazio segue 200', async () => {
+    await drain()
+    expect((await get()).status).toBe(200)
   })
 })

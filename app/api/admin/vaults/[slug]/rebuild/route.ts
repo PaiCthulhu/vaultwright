@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import fs from 'fs'
 import path from 'path'
-import { requireAdmin } from '@/lib/admin-guard'
+import { adminSession } from '@/lib/admin-guard'
 import { runRebuild } from '@/lib/rebuild'
+import { writeGate } from '@/lib/write-limit'
 import type { VaultsConfigFile } from '@/types'
 
 export async function POST(
@@ -10,8 +11,10 @@ export async function POST(
   { params }: { params: Promise<{ slug: string }> },
 ) {
   // --- Auth guard (admin-only) ---
-  const denied = await requireAdmin()
-  if (denied) return denied
+  const admin = await adminSession()
+  if (admin instanceof NextResponse) return admin
+  const limited = writeGate(admin)
+  if (limited) return limited
 
   const { slug } = await params
 

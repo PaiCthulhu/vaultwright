@@ -1410,6 +1410,7 @@ describe('seleção múltipla: editar a opção pelo seletor', () => {
       slug: 'my-vault', base: BASE, status: null, shown: null, config: config as unknown as BaseConfigState,
       started: vi.fn(), refresh: vi.fn(), dismiss: vi.fn(),
       loadConfig: vi.fn(async () => null), changeConfig: vi.fn(async () => null),
+      waiting: false, retry: () => ({ signal: new AbortController().signal, onWait: () => {} }),
     }
     const alone = render(
       <I18nProvider locale="pt-BR">

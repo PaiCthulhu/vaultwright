@@ -189,3 +189,38 @@ describe('dicionários', () => {
     expect(ptBR['properties.error.valueChangesType']).toBe('Esse valor mudaria o tipo da propriedade')
   })
 })
+
+describe('patchProperty: 429', () => {
+  it('reenvia a mesma requisição e devolve o sucesso; repassa onWait', async () => {
+    vi.useFakeTimers()
+    const answers = [
+      { status: 429, body: { error: 'busy', retryAfterMs: 500 } },
+      { status: 200, body: { property: ROW } },
+    ]
+    const fn = vi.fn(async () => {
+      const a = answers.shift()!
+      return { status: a.status, type: 'basic', json: async () => a.body } as unknown as Response
+    })
+    vi.stubGlobal('fetch', fn)
+    const onWait = vi.fn()
+    const p = patchProperty('v', { path: 'a', key: 'status', value: 'ok', expected: 'x' }, { onWait })
+    await vi.advanceTimersByTimeAsync(600)
+    expect(await p).toEqual({ ok: true, property: ROW })
+    expect(fn).toHaveBeenCalledTimes(2)
+    const [a, b] = fn.mock.calls as unknown as [string, RequestInit][]
+    expect(b[0]).toBe(a[0])
+    expect(b[1].method).toBe('PATCH')
+    expect(b[1].body).toBe(a[1].body)
+    expect(onWait.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('429 até o fim devolve a chave busy, que existe nos dois dicionários', async () => {
+    vi.useFakeTimers()
+    const fn = mockFetch(429, { error: 'busy', retryAfterMs: 5000 })
+    const p = patchProperty('v', { path: 'a', key: 'k', value: 'x', expected: 'y' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(await p).toEqual({ ok: false, status: 429, errorKey: 'properties.error.busy' })
+    expect(fn.mock.calls.length).toBe(6)
+    expect(PROPERTY_ERROR_KEYS).toContain('properties.error.busy')
+  })
+})

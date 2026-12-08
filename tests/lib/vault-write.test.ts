@@ -3,7 +3,7 @@ import fs from 'fs'
 import fsp from 'fs/promises'
 import os from 'os'
 import path from 'path'
-import { overLocks, replaceFile, replaceFileIfUnchanged, withVaultLock, markWrote, wroteFirst } from '@/lib/vault-write'
+import { overLocks, replaceFile, replaceFileIfUnchanged, withVaultLock, waitingWrites, markWrote, wroteFirst } from '@/lib/vault-write'
 
 const dirs: string[] = []
 function tmp(): string {
@@ -220,6 +220,51 @@ describe('withVaultLock', () => {
   it('um fn que rejeita não trava o próximo', async () => {
     await expect(withVaultLock('w', async () => { throw new Error('x') })).rejects.toThrow('x')
     await expect(withVaultLock('w', async () => 'ok')).resolves.toBe('ok')
+  })
+})
+
+describe('waitingWrites', () => {
+  it('um fn que lança de forma síncrona também desconta', async () => {
+    let release!: () => void
+    const hold = new Promise<void>(r => (release = r))
+    const first = withVaultLock('my-vault', () => hold)
+    const bad = withVaultLock('my-vault', () => { throw new Error('sync') })
+    const after = withVaultLock('my-vault', async () => 'ok')
+    await new Promise(r => setTimeout(r, 10))
+    expect(waitingWrites('my-vault')).toBe(2)
+    release()
+    await first
+    await expect(bad).rejects.toThrow('sync')
+    await expect(after).resolves.toBe('ok')
+    expect(waitingWrites('my-vault')).toBe(0)
+  })
+
+  it('conta as que esperam, sem a que roda, por vault', async () => {
+    let release!: () => void
+    const hold = new Promise<void>(r => (release = r))
+    const first = withVaultLock('my-vault', () => hold)
+    const rest = [1, 2, 3].map(() => withVaultLock('my-vault', async () => undefined))
+    await new Promise(r => setTimeout(r, 10))
+    expect(waitingWrites('my-vault')).toBe(3)
+    expect(waitingWrites('other-vault')).toBe(0)
+    release()
+    await Promise.all([first, ...rest])
+    expect(waitingWrites('my-vault')).toBe(0)
+  })
+
+  it('uma escrita que rejeita também desconta', async () => {
+    let release!: () => void
+    const hold = new Promise<void>(r => (release = r))
+    const first = withVaultLock('my-vault', () => hold)
+    const bad = withVaultLock('my-vault', async () => { throw new Error('x') })
+    const after = withVaultLock('my-vault', async () => 'ok')
+    await new Promise(r => setTimeout(r, 10))
+    expect(waitingWrites('my-vault')).toBe(2)
+    release()
+    await first
+    await expect(bad).rejects.toThrow('x')
+    await after
+    expect(waitingWrites('my-vault')).toBe(0)
   })
 })
 

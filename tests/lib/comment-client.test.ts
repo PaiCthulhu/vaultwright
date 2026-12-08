@@ -102,3 +102,39 @@ describe('comment-client', () => {
     expect(normalizeDraft('  a\r\nb\rc \n')).toBe('a\nb\nc')
   })
 })
+
+describe('comment-client: 429', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('reenvia a mesma requisição e devolve o sucesso; repassa onWait', async () => {
+    vi.useFakeTimers()
+    const answers = [
+      { status: 429, body: { error: 'busy', retryAfterMs: 500 } },
+      { status: 201, body: { comment: COMMENT, replyTo: null } },
+    ]
+    const fn = vi.fn(async () => {
+      const a = answers.shift()!
+      return { status: a.status, type: 'basic', json: async () => a.body } as unknown as Response
+    })
+    vi.stubGlobal('fetch', fn)
+    const onWait = vi.fn()
+    const p = postComment('v', 'Notas/Minha Nota', 'oi', { onWait })
+    await vi.advanceTimersByTimeAsync(600)
+    expect(await p).toEqual({ ok: true, comment: COMMENT, replyTo: null })
+    expect(fn).toHaveBeenCalledTimes(2)
+    const [a, b] = fn.mock.calls as unknown as [string, RequestInit][]
+    expect(b[0]).toBe(a[0])
+    expect(b[1].method).toBe(a[1].method)
+    expect(b[1].body).toBe(a[1].body)
+    expect(onWait.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('429 até o fim devolve a chave busy', async () => {
+    vi.useFakeTimers()
+    const fn = mockFetch(429, { error: 'busy', retryAfterMs: 5000 })
+    const p = deleteComment('v', COMMENT.path)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(await p).toEqual({ ok: false, status: 429, errorKey: 'comments.error.busy' })
+    expect(fn.mock.calls.length).toBe(6)
+  })
+})

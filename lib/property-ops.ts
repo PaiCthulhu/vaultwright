@@ -1483,6 +1483,11 @@ export function operationToken(slug: string): object | undefined {
   return state().slots.get(slug)
 }
 
+/** Há operação de estrutura rodando neste processo no vault (pendência em disco não conta). */
+export function operationRunning(slug: string): boolean {
+  return state().slots.get(slug)?.running === true
+}
+
 /** Espera a operação do vault que está rodando neste processo terminar (script e testes). */
 export function operationDone(slug: string): Promise<OpStatus> {
   return state().slots.get(slug)?.done ?? Promise.resolve(getOperation(slug))
@@ -1898,7 +1903,9 @@ function finishRun(
     `[properties] ${what} ${yamlString(by ?? pending.username)} ${yamlString(vault.slug)} ${yamlString(pending.base)} ${plan ? describe(plan) : '(plano ilegível)'} ` +
       `${pending.written.length}/${pending.notes.length} falhas ${failures}`,
   )
-  slot.rebuild = runRebuild(vault.slug, { first: pending.written.slice(0, 20) })
+  // `wait`: quem lê este build (o script) recebe o resultado do build que cobre a operação, mesmo
+  // quando ele fica para o fim da folga ou para depois de um build que já rodava.
+  slot.rebuild = runRebuild(vault.slug, { first: pending.written.slice(0, 20), wait: true })
   slot.rebuild.catch(() => undefined)
 }
 

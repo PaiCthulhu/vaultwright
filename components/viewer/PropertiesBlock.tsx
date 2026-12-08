@@ -2,6 +2,8 @@
 
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
+import { useBusyOptions } from '@/components/shared/useBusyOptions'
+import { useUnmountSignal } from '@/components/shared/useUnmountSignal'
 import type { PageProperty, PropertyType, PropertyValue } from '@/builder/types'
 import {
   ConfirmReplace, ListEditor, ScalarEditor, SelectEditor, type EditorManage,
@@ -243,6 +245,12 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   const [showHidden, setShowHidden] = useState(false)
 
   const [local, setLocal] = useState<LocalProperties>(NO_LOCAL_PROPERTIES)
+  // As linhas cuja gravação espera para reenviar (o servidor respondeu 429).
+  const [waitingKeys, setWaitingKeys] = useState<ReadonlySet<string>>(() => new Set())
+  // As opções do reenvio de uma gravação; e, para a ordem (que não espera aqui, e sim em `ops`), só
+  // o sinal de quando o bloco sai da tela.
+  const busyOptions = useBusyOptions()
+  const unmounted = useUnmountSignal()
   const [active, setActive] = useState<Active | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [visLocal, setVisLocal] = useState<ReadonlyMap<string, LocalVisibility>>(() => new Map())
@@ -402,8 +410,10 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     setOrderLocal(mine)
     setOrderFail(null)
     setOrderSaving(true)
+    const signal = unmounted()
     void (async () => {
       const fail = (await ops.loadConfig()) ?? (await ops.changeConfig({ kind: 'order', order: keys }))
+      if (signal.aborted) return
       setOrderSaving(false)
       if (!fail) return
       setOrderLocal(o => (o === mine ? prev : o))
@@ -553,7 +563,9 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   }
 
   // Mostra o valor novo na hora e grava. A linha provisória fica até a resposta; depois, a
-  // que a API devolveu, enquanto o servidor ainda mostrar um valor de antes (`stale`).
+  // que a API devolveu, enquanto o servidor ainda mostrar um valor de antes (`stale`). Num 429 o
+  // cliente reenvia sozinho, e a linha diz que a edição aguarda; com o bloco fora da tela, a espera
+  // acaba e nada vai para o estado.
   async function save(base: PageProperty, value: PropertyValue) {
     if (!edit) return
     const key = base.key
@@ -569,9 +581,17 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     setActive(null)
     setNotice(null)
 
+    const busy = busyOptions(w => setWaitingKeys(s => {
+      if (s.has(key) === w) return s
+      const next = new Set(s)
+      if (w) next.add(key)
+      else next.delete(key)
+      return next
+    }))
     const res = await patchProperty(edit.slug, {
       path: edit.pagePath, key, value, expected: base.value, confirm: base.mismatch === true || undefined,
-    })
+    }, busy)
+    if (busy.signal.aborted) return
     // Comparado com o servidor de agora: se o build já trouxe o valor, o local sai. Sem refresh
     // desde que a gravação começou, a entrada fica mesmo que o servidor (a linha de antes) já
     // seja igual ao valor: o build da gravação anterior ainda pode chegar com um valor
@@ -640,6 +660,8 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     }
 
     const saving = isSaving(p.key)
+    // A gravação espera para reenviar (429): `.is-waiting` segura o refresh da aba (`isUserBusy`).
+    const waiting = saving && waitingKeys.has(p.key)
     const mine = active?.key === p.key ? active : null
     const scalar = scalarType(p.type)
     const shown = isEmpty(p)
@@ -728,14 +750,19 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     return (
       <div
         key={'p:' + p.key}
-        className={'vault-prop' + (mine ? ' is-editing' : '') + (saving ? ' is-saving' : '') + drag.className}
+        className={
+          'vault-prop' + (mine ? ' is-editing' : '') + (saving ? ' is-saving' : '') + (waiting ? ' is-waiting' : '') +
+          drag.className
+        }
         aria-busy={saving ? 'true' : undefined}
         {...drag.attrs}
       >
         {keyCell}
         <div className="vault-prop-val-wrap">
           {value}
-          {saving ? <span className="vault-prop-saving">{t('properties.edit.saving')}</span> : null}
+          {saving ? (
+            <span className="vault-prop-saving">{t(waiting ? 'properties.edit.waiting' : 'properties.edit.saving')}</span>
+          ) : null}
           {mine?.mode === 'confirm' ? (
             <ConfirmReplace
               typeLabel={t('properties.type.' + mine.base.type)}
@@ -766,6 +793,11 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
           <p className="vault-prop-conflict">{t('properties.baseConflict', { bases: baseConflict.join(', ') })}</p>
         ) : null}
         {ops ? <PropertyOperation ops={ops} /> : null}
+        {/* Uma mudança da configuração (ordem, visibilidade, opções) ou um pedido de operação (prévia,
+            início, retomada) espera para reenviar (429). Um aviso só, aqui, junto da faixa: o menu
+            que pediu pode já ter fechado (a linha foi para trás do "Mais N"). Não pega o foco, e
+            `.is-waiting` segura o refresh da aba (`isUserBusy`). */}
+        {ops?.waiting ? <p className="vault-prop-wait is-waiting" role="status">{t('properties.edit.waiting')}</p> : null}
         {orderFail ? (
           <p className="vault-prop-error vault-prop-order-error" role="alert">
             {t('properties.reorder.failed', { reason: failureText(t, orderFail) })}

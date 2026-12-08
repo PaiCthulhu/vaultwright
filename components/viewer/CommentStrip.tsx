@@ -3,6 +3,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import { useHydrated } from '@/components/shared/useHydrated'
+import { useBusyOptions } from '@/components/shared/useBusyOptions'
 import type { CommentThread, PageComment } from '@/builder/types'
 import {
   NO_LOCAL, authorLabel, findComment, localAdd, localDelete, localEdit, mergeThreads, pruneLocal,
@@ -67,8 +68,14 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
   const [action, setAction] = useState<Action | null>(null)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
+  // O servidor respondeu 429 e o cliente espera para reenviar: o aviso de aguarde no lugar do erro.
+  const [waiting, setWaiting] = useState(false)
   const [errorKey, setErrorKey] = useState<string | null>(null)
   const sectionRef = useRef<HTMLElement>(null)
+  // As opções do reenvio de um pedido: o aviso de aguarde, e a espera acaba se a faixa sai da tela.
+  // Depois disso, nada vai para o estado.
+  const busyOptions = useBusyOptions()
+  const retry = () => busyOptions(setWaiting)
   // O destino do foco do último `close`; `undefined` = nenhum pendente.
   const focusAfter = useRef<FocusTarget | undefined>(undefined)
 
@@ -171,6 +178,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
 
   async function submit() {
     if (!action || action.kind === 'delete' || !canSend) return
+    const opts = retry()
     setBusy(true)
     setErrorKey(null)
     try {
@@ -180,7 +188,8 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
           setErrorKey('comments.error.gone')
           return
         }
-        const res = await patchComment(slug, current, normalized)
+        const res = await patchComment(slug, current, normalized, opts)
+        if (opts.signal.aborted) return
         const now = serverRef.current
         if (res.ok) {
           setLocal(l => localEdit(l, res.comment, now))
@@ -195,7 +204,8 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
         return
       }
       const parent = action.kind === 'reply' ? action.path : pagePath
-      const res = await postComment(slug, parent, normalized)
+      const res = await postComment(slug, parent, normalized, opts)
+      if (opts.signal.aborted) return
       if (res.ok) {
         // Se o refresh chegou antes desta resposta, o servidor já traz o comentário: guardar
         // a cópia local o faria voltar caso alguém o apagasse depois.
@@ -206,17 +216,19 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
         setErrorKey(res.errorKey)
       }
     } finally {
-      setBusy(false)
+      if (!opts.signal.aborted) setBusy(false)
     }
   }
 
   async function confirmDelete() {
     if (!action || action.kind !== 'delete' || busy) return
     const path = action.path
+    const opts = retry()
     setBusy(true)
     setErrorKey(null)
     try {
-      const res = await deleteComment(slug, path)
+      const res = await deleteComment(slug, path, opts)
+      if (opts.signal.aborted) return
       // 404: o comentário já não existe; para a faixa dá no mesmo que apagado.
       if (res.ok || res.status === 404) {
         // O botão que abriu sumiu com o comentário: era resposta, vai ao Responder do principal.
@@ -227,9 +239,15 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
         setErrorKey(res.errorKey)
       }
     } finally {
-      setBusy(false)
+      if (!opts.signal.aborted) setBusy(false)
     }
   }
+
+  // O aviso de que o pedido espera para reenviar, no lugar do erro. `.is-waiting` segura o refresh
+  // da aba (`isUserBusy`).
+  const waitNote = waiting
+    ? <p className="vault-comment-wait is-waiting" role="status">{t('comments.waiting')}</p>
+    : null
 
   // A conversa em que o usuário está mexendo não some atrás do "Ver todos" se a ordem mudar.
   const pinned = action && action.kind !== 'new' ? action.path : null
@@ -278,6 +296,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
           </p>
         )}
         {errorKey && <p className="vault-comment-error" role="alert">{t(errorKey)}</p>}
+        {waitNote}
         <div className="vault-comment-form-actions">
           <button type="submit" className="vault-comment-btn is-primary" disabled={!canSend}>{sendLabel}</button>
           <button type="button" className="vault-comment-btn" disabled={busy} onClick={() => action && close(origin(action))}>{t('common.cancel')}</button>
@@ -330,6 +349,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
                 : t(n === 1 ? 'comments.deleteConfirmOne' : 'comments.deleteConfirmMany', { count: n })}
             </p>
             {errorKey && <p className="vault-comment-error" role="alert">{t(errorKey)}</p>}
+            {waitNote}
             <div className="vault-comment-form-actions">
               <button type="button" className="vault-comment-btn is-danger" disabled={busy} onClick={() => void confirmDelete()}>
                 {t(busy ? 'comments.deleting' : 'comments.delete')}

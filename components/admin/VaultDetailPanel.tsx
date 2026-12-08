@@ -6,6 +6,7 @@ import { useI18n } from '@/components/i18n/I18nProvider'
 import { useReturnFocus } from './useReturnFocus'
 import { DeleteConfirm, useDeleteConfirm } from './DeleteConfirm'
 import { lastOutputLine, summaryReason } from '@/lib/build-failure'
+import { retrySeconds } from '@/lib/retry-seconds'
 import type { VaultRow } from '@/lib/vault-admin'
 
 interface Props {
@@ -117,7 +118,10 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
     try {
       const res = await fetch(`/api/admin/vaults/${vault.slug}/rebuild`, { method: 'POST' })
       const data = await res.json().catch(() => ({}))
-      if (res.ok && data.ok) {
+      if (res.status === 429) {
+        // Nenhum build rodou: o pedido foi recusado antes. Sem "build falhou".
+        setRebuildMsg({ kind: 'error', text: t('admin.rebuild.tooMany', { n: retrySeconds(res, data) }) })
+      } else if (res.ok && data.ok) {
         const tail = lastOutputLine(data.output)
         setRebuildMsg({ kind: 'ok', text: t('admin.vaultDetail.buildDone', { tail: tail ? ' ' + tail : '' }) })
       } else {

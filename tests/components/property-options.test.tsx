@@ -85,10 +85,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function defer(): { promise: Promise<Reply>; resolve: (r: Reply) => void } {
+// `reject` faz o fetch falhar, como uma tentativa que fica sem resposta (rede, prazo esgotado).
+function defer(): { promise: Promise<Reply>; resolve: (r: Reply) => void; reject: (e: Error) => void } {
   let resolve!: (r: Reply) => void
-  const promise = new Promise<Reply>(r => { resolve = r })
-  return { promise, resolve }
+  let reject!: (e: Error) => void
+  const promise = new Promise<Reply>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
 }
 
 async function flush() {
@@ -841,6 +843,71 @@ describe('a edição da opção', () => {
       expect(container.querySelector('.vault-prop-op')).not.toBeNull()
     } finally {
       outside.remove()
+    }
+  })
+
+  // O início no servidor fica sem resposta (rede, prazo) depois de a edição fechar: o estado é relido,
+  // e a operação que começou fecha o menu como o início que responde, acima.
+  it('o início sem resposta depois de a edição fechar (Esc): o estado é relido e a operação fecha o menu', async () => {
+    const { container } = render(view())
+    await openOption(container, 'todo')
+    replies.push({ status: 200, body: PREVIEW })
+    fireEvent.click(editButton(container, 'Excluir opção')!)
+    await flush()
+    const answer = defer()
+    replies.push(answer.promise, { status: 200, body: RUNNING })
+    fireEvent.click(button(editor(container)!, 'Confirmar')!)
+    await flush()
+    fireEvent.keyDown(button(editor(container)!, 'Cancelar')!, { key: 'Escape' })
+    expect(editor(container)).toBeNull()
+    answer.reject(new Error('sem resposta'))
+    await flush()
+    expect(calls.slice(-2).map(c => [c.method, c.url])).toEqual([
+      ['POST', '/api/vault/my-vault/property-ops'], ['GET', '/api/vault/my-vault/property-ops'],
+    ])
+    expect(popup(container)).toBeNull()
+    expect(document.activeElement).toBe(keyButton(container, 'status'))
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Excluir a opção "todo" de "status"')
+  })
+
+  // O servidor recusou o início com 429 e o cliente espera para reenviar: fechar a edição é desistir.
+  // Nenhuma tentativa nova, nenhuma operação, e o menu fica como estava (ao contrário do início que já
+  // estava no servidor, acima). O estado é relido uma vez (um GET): o cliente não distingue a espera
+  // interrompida de uma tentativa sem resposta.
+  it('Esc durante a espera de um 429 no início: nenhuma tentativa nova e nada começa', async () => {
+    const { container } = render(view())
+    await openOption(container, 'todo')
+    replies.push({ status: 200, body: PREVIEW })
+    fireEvent.click(editButton(container, 'Excluir opção')!)
+    await flush()
+    vi.useFakeTimers()
+    try {
+      const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      replies.push(
+        { status: 429, body: { error: 'busy', retryAfterMs: 500 } },
+        { status: 200, body: { state: 'idle', done: 0, written: 0, total: 0, failures: [] } },
+        { status: 202, body: RUNNING },
+      )
+      fireEvent.click(button(editor(container)!, 'Confirmar')!)
+      await tick(0)
+      expect(container.querySelector('.vault-prop-wait.is-waiting')).not.toBeNull()
+      fireEvent.keyDown(button(editor(container)!, 'Cancelar')!, { key: 'Escape' })
+      await tick(0)
+      expect(editor(container)).toBeNull()
+      expect(container.querySelector('.vault-prop-wait')).toBeNull()
+      // O Esc fecha só a edição, e o foco volta à opção, como sem a espera.
+      expect(document.activeElement).toBe(optionOpen(container, 'todo'))
+      await tick(60_000)
+      expect(calls.slice(2).map(c => [c.method, c.url])).toEqual([
+        ['POST', '/api/vault/my-vault/property-ops'], ['GET', '/api/vault/my-vault/property-ops'],
+      ])
+      expect(replies).toHaveLength(1)
+      expect(popup(container)).not.toBeNull()
+      expect(container.querySelector('.vault-prop-op')).toBeNull()
+      expect(popup(container)!.querySelector('.vault-prop-error')).toBeNull()
+      expect(document.activeElement).toBe(optionOpen(container, 'todo'))
+    } finally {
+      vi.useRealTimers()
     }
   })
 

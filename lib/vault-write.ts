@@ -129,10 +129,31 @@ export function wroteFirst(e: unknown): string | null | undefined {
 const LOCK_KEY = Symbol.for('vault-viewer.comment-locks')
 type GlobalWithLocks = typeof globalThis & { [LOCK_KEY]?: Map<string, Promise<void>> }
 
+// Quantas chamadas de `withVaultLock` de cada vault ainda não começaram a rodar.
+const WAIT_KEY = Symbol.for('vault-viewer.write-waiting')
+type GlobalWithWaiting = typeof globalThis & { [WAIT_KEY]?: Map<string, number> }
+
+export function waitingWrites(slug: string): number {
+  return (globalThis as GlobalWithWaiting)[WAIT_KEY]?.get(slug) ?? 0
+}
+
+function countWaiting(slug: string, delta: 1 | -1): void {
+  const g = globalThis as GlobalWithWaiting
+  const waiting = (g[WAIT_KEY] ??= new Map<string, number>())
+  const n = (waiting.get(slug) ?? 0) + delta
+  if (n > 0) waiting.set(slug, n)
+  else waiting.delete(slug)
+}
+
 export function withVaultLock<T>(slug: string, fn: () => Promise<T>): Promise<T> {
   const g = globalThis as GlobalWithLocks
   const locks = (g[LOCK_KEY] ??= new Map<string, Promise<void>>())
-  const run = (locks.get(slug) ?? Promise.resolve()).then(fn, fn)
+  countWaiting(slug, 1)
+  const start = () => {
+    countWaiting(slug, -1)
+    return fn()
+  }
+  const run = (locks.get(slug) ?? Promise.resolve()).then(start, start)
   const tail = run.then(
     () => undefined,
     () => undefined,

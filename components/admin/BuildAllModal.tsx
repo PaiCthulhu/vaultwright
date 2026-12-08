@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import { summarizeStatuses, type BuildStatus } from '@/lib/build-all-status'
 import { lastOutputLine, summaryReason } from '@/lib/build-failure'
+import { retrySeconds } from '@/lib/retry-seconds'
 import { useReturnFocus } from './useReturnFocus'
 
 interface VaultRef {
@@ -83,7 +84,10 @@ export function BuildAllModal({ vaults, onClose, onFinished }: Props) {
         try {
           const res = await fetch(`/api/admin/vaults/${v.slug}/rebuild`, { method: 'POST' })
           const data = await res.json().catch(() => ({}))
-          if (res.ok && data.ok) {
+          if (res.status === 429) {
+            // Recusado antes de buildar: não é um build que falhou. A fila segue para o próximo vault.
+            patch(v.slug, { status: 'error', detail: t('admin.rebuild.tooMany', { n: retrySeconds(res, data) }) })
+          } else if (res.ok && data.ok) {
             patch(v.slug, { status: 'ok' })
           } else {
             patch(v.slug, { status: 'error', detail: data.error || failureDetail(data.output) })

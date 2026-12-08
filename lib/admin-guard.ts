@@ -17,10 +17,19 @@ import { verifyToken, COOKIE_NAME } from '@/lib/auth'
  *     if (denied) return denied
  */
 export async function requireAdmin(): Promise<NextResponse | null> {
+  const session = await adminSession()
+  return session instanceof NextResponse ? session : null
+}
+
+/**
+ * Como `requireAdmin`, mas devolve quem é o admin (`userId` e `username` do token, de propósito:
+ * as rotas de admin confiam no JWT) ou a resposta 401/403.
+ */
+export async function adminSession(): Promise<{ userId: number; username: string } | NextResponse> {
   const cookieStore = await cookies()
   const token = cookieStore.get(COOKIE_NAME)?.value
   const payload = token ? await verifyToken(token) : null
   if (!payload) return NextResponse.json({ error: 'Não autenticado' }, { status: 401 })
   if (!payload.isAdmin) return NextResponse.json({ error: 'Acesso negado' }, { status: 403 })
-  return null
+  return { userId: payload.userId, username: payload.username }
 }

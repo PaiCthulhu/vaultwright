@@ -9,6 +9,7 @@ import { isValidOptionName } from '@/builder/vaultwright'
 import { isChipColor } from '@/lib/property-color'
 import { validCustom } from '@/lib/custom-color'
 import { nfc } from '@/lib/nfc'
+import { writeGate } from '@/lib/write-limit'
 
 type Ctx = { params: Promise<{ slug: string }> }
 
@@ -101,6 +102,8 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
   const { slug } = await params
   const session = await manageSession(slug)
   if (session instanceof NextResponse) return session
+  const limited = writeGate(session, { slug, operation: false })
+  if (limited) return limited
   const data = await readJsonObject(request)
   if (data instanceof NextResponse) return data
   if (!onlyFields(data, ['base', 'version', 'change'])) return json({ error: 'Campos ausentes ou a mais' }, 400)

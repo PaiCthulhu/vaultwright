@@ -19,6 +19,7 @@ function opsWith(config: BaseConfigState | null, status: OpStatus | null = null)
     slug: 'my-vault', base: BASE, status, shown: null, config,
     started: vi.fn(), refresh: vi.fn(), dismiss: vi.fn(),
     loadConfig: vi.fn(async () => null), changeConfig: vi.fn(async () => null),
+    waiting: false, retry: () => ({ signal: new AbortController().signal, onWait: () => {} }),
   }
 }
 

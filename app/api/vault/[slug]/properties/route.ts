@@ -3,6 +3,7 @@ import { editorSession, json } from '@/lib/vault-session'
 import { pathField, readJsonObject } from '@/lib/comment-api'
 import { afterPropertyWrite, propertyErrorResponse } from '@/lib/property-api'
 import { editProperty } from '@/lib/property-store'
+import { writeGate } from '@/lib/write-limit'
 
 type Ctx = { params: Promise<{ slug: string }> }
 
@@ -14,6 +15,8 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
   const { slug } = await params
   const session = await editorSession(slug)
   if (session instanceof NextResponse) return session
+  const limited = writeGate(session, { slug, operation: true })
+  if (limited) return limited
   const data = await readJsonObject(request)
   if (data instanceof NextResponse) return data
 

@@ -119,3 +119,65 @@ describe('Painel do vault: o motivo do rebuild que falhou', () => {
     expect(await panelMessage()).toBe(expected)
   })
 })
+
+// Um 429 não é um build que falhou: nenhum build rodou. Mostra o aviso de "muitos pedidos".
+function stubTooMany(body: unknown, retryAfter: string | null = null) {
+  vi.stubGlobal('fetch', vi.fn((url: string) => {
+    if (url.endsWith('/rebuild')) {
+      return Promise.resolve({
+        ok: false,
+        status: 429,
+        headers: { get: (h: string) => (h.toLowerCase() === 'retry-after' ? retryAfter : null) },
+        json: async () => { if (body === undefined) throw new Error('sem corpo'); return body },
+      })
+    }
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({ vaults: [vault] }) })
+  }))
+}
+
+describe('Um 429 no rebuild do admin', () => {
+  it.each([
+    ['en', 'Too many requests. Try again in 3 s.'],
+    ['pt-BR', 'Muitos pedidos. Tente de novo em 3 s.'],
+  ])('painel (%s): mensagem própria com os segundos, sem "build falhou"', async (locale, expected) => {
+    i18n.locale = locale
+    stubTooMany({ error: 'Muitas requisições. Tente de novo em instantes.', retryAfterMs: 2100 })
+    expect(await panelMessage()).toBe(expected)
+  })
+
+  it.each([
+    ['en', 'Test Vault: Too many requests. Try again in 3 s.'],
+    ['pt-BR', 'Test Vault: Muitos pedidos. Tente de novo em 3 s.'],
+  ])('build-all (%s): o vault fica com a mensagem própria, sem "build falhou"', async (locale, expected) => {
+    i18n.locale = locale
+    stubTooMany({ error: 'x', retryAfterMs: 2100 })
+    expect(await buildAllDetail()).toBe(expected)
+  })
+
+  it('sem corpo legível, usa o Retry-After; sem nada, 1', async () => {
+    stubTooMany(undefined, '7')
+    expect(await panelMessage()).toBe('Muitos pedidos. Tente de novo em 7 s.')
+    cleanup()
+    stubTooMany(undefined, null)
+    expect(await panelMessage()).toBe('Muitos pedidos. Tente de novo em 1 s.')
+  })
+
+  it('build-all segue para o próximo vault depois de um 429', async () => {
+    const second = { ...vault, slug: 'my-vault', name: 'My Vault' } as VaultRow
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/rebuild')) {
+        calls++
+        return Promise.resolve(calls === 1
+          ? { ok: false, status: 429, headers: { get: () => null }, json: async () => ({ retryAfterMs: 1000 }) }
+          : { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, output: '' }) })
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ vaults: [vault, second] }) })
+    }))
+    render(<VaultsPageClient initialVaults={[vault, second]} currentUsername="admin" isAdmin />)
+    await click(label('admin.vaults.buildAll'))
+    await click(label('admin.buildAll.confirm'))
+    expect(calls).toBe(2)
+    expect(screen.getByRole('dialog').textContent).toContain('Test Vault: Muitos pedidos. Tente de novo em 1 s.')
+  })
+})

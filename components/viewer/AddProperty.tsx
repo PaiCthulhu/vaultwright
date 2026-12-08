@@ -53,8 +53,8 @@ export function AddProperty({ ops }: { ops: BaseOps }) {
     const op = { kind: 'create' as const, key, format }
     void ask({
       title: t('propertyOps.confirm.create', { key, type: t('properties.type.' + format) }),
-      preview: () => previewOp(ops.slug, ops.base, op),
-      start: lost => startOp(ops.slug, ops.base, op, lost),
+      preview: busy => previewOp(ops.slug, ops.base, op, busy),
+      start: (lost, busy) => startOp(ops.slug, ops.base, op, lost, busy),
     })
   }
 

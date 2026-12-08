@@ -5,6 +5,7 @@ import { manageSession, onlyFields, opsErrorResponse, readOpBody } from '@/lib/p
 import { NO_PENDING, previewContinue, previewOperation } from '@/lib/property-ops'
 import { readPending } from '@/lib/property-pending'
 import { PropertyError } from '@/lib/property-messages'
+import { writeGate } from '@/lib/write-limit'
 
 type Ctx = { params: Promise<{ slug: string }> }
 
@@ -16,6 +17,8 @@ export async function POST(request: NextRequest, { params }: Ctx) {
   const { slug } = await params
   const session = await manageSession(slug)
   if (session instanceof NextResponse) return session
+  const limited = writeGate(session, { slug, operation: false })
+  if (limited) return limited
   const data = await readJsonObject(request)
   if (data instanceof NextResponse) return data
   try {

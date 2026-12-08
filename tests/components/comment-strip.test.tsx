@@ -572,6 +572,115 @@ describe('CommentStrip: apagar', () => {
   })
 })
 
+// O servidor recusa com 429 antes de gravar, e o cliente reenvia sozinho: enquanto espera, um aviso
+// no lugar do erro, o texto no campo e o botão desligado.
+describe('CommentStrip: servidor ocupado (429)', () => {
+  const BUSY = (retryAfterMs: number) => ({ status: 429, body: { error: 'busy', retryAfterMs } })
+  const waitNote = (el: HTMLElement) => el.querySelector<HTMLElement>('.vault-comment-wait')
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const confirmBtn = (el: HTMLElement) =>
+    el.querySelector<HTMLButtonElement>('.vault-comment-confirm .vault-comment-btn.is-danger')!
+
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('enviar: o aviso aparece no lugar do erro, o texto fica no campo, e o comentário entra sozinho', async () => {
+    let n = 0
+    mockApi(() => (n++ === 0 ? BUSY(1000) : { status: 201, body: { comment: c('novo', D(20)), replyTo: null } }))
+    const { container } = render(strip({ threads: convs(1) }))
+    fireEvent.click(writeBtn(container))
+    await type(container, 'meu texto')
+    await send(container)
+    await tick(0)
+
+    const note = waitNote(container)!
+    expect(note.getAttribute('role')).toBe('status')
+    expect(note.classList.contains('is-waiting')).toBe(true)
+    expect(note.textContent).toBe('Aguarde, seu comentário está sendo salvo…')
+    expect(note.closest('form.vault-comment-form')).not.toBeNull()
+    expect(container.querySelector('.vault-comment-error')).toBeNull()
+    expect(textarea(container).value).toBe('meu texto')
+    expect(submitBtn(container).disabled).toBe(true)
+
+    await tick(1000)
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(calls[0])
+    expect(waitNote(container)).toBeNull()
+    expect(textarea(container)).toBeNull()
+    expect(order(container)[0]).toEqual(['novo'])
+  })
+
+  it('429 até o prazo: o erro "ocupado" aparece e o texto fica no campo', async () => {
+    mockApi(() => BUSY(5000))
+    const { container } = render(strip())
+    fireEvent.click(writeBtn(container))
+    await type(container, 'meu texto')
+    await send(container)
+    await tick(0)
+    expect(waitNote(container)).not.toBeNull()
+
+    await tick(30_000)
+    expect(waitNote(container)).toBeNull()
+    expect(container.querySelector('.vault-comment-error')!.textContent).toBe(
+      'O servidor está ocupado. Tente de novo em instantes.',
+    )
+    expect(textarea(container).value).toBe('meu texto')
+    expect(submitBtn(container).disabled).toBe(false)
+    expect(threadEls(container)).toHaveLength(0)
+  })
+
+  it('editar: o aviso aparece no campo da edição e some quando salva', async () => {
+    const original = c('meu', D(2), { body: 'antes', html: '<p>antes</p>' })
+    let n = 0
+    mockApi(() => (n++ === 0
+      ? BUSY(500)
+      : { status: 200, body: { comment: { ...original, body: 'depois', html: '<p>depois</p>', updatedAt: D(22) } } }))
+    const { container } = render(strip({ threads: [th(original)] }))
+    fireEvent.click(action(container, 'meu', 'edit'))
+    await type(container, 'depois')
+    await send(container)
+    await tick(0)
+    expect(waitNote(container)!.closest('[data-comment-path]')).toBe(commentEl(container, 'meu'))
+    expect(textarea(container).value).toBe('depois')
+
+    await tick(500)
+    expect(waitNote(container)).toBeNull()
+    expect(commentEl(container, 'meu').querySelector('.vault-comment-body')!.innerHTML).toBe('<p>depois</p>')
+  })
+
+  it('apagar: o aviso aparece na confirmação e o comentário sai quando a exclusão passa', async () => {
+    let n = 0
+    mockApi(() => (n++ === 0 ? BUSY(500) : { status: 200, body: { deleted: 1 } }))
+    const { container } = render(strip({ threads: [th(c('p', D(5)))] }))
+    fireEvent.click(action(container, 'p', 'delete'))
+    await act(async () => { fireEvent.click(confirmBtn(container)) })
+    await tick(0)
+    const note = waitNote(container)!
+    expect(note.closest('.vault-comment-confirm')).not.toBeNull()
+    expect(note.getAttribute('role')).toBe('status')
+    expect(confirmBtn(container).disabled).toBe(true)
+
+    await tick(500)
+    expect(waitNote(container)).toBeNull()
+    expect(order(container)).toEqual([])
+  })
+
+  // Só o reenvio é observável: o React 19 descarta sem aviso um setState depois de desmontar.
+  it('desmontar durante a espera: nenhuma requisição nova', async () => {
+    mockApi(() => BUSY(1000))
+    const { container, unmount } = render(strip())
+    fireEvent.click(writeBtn(container))
+    await type(container, 'meu texto')
+    await send(container)
+    await tick(0)
+    expect(waitNote(container)).not.toBeNull()
+
+    unmount()
+    await tick(10_000)
+    expect(calls).toHaveLength(1)
+  })
+})
+
 // O controle que tinha o foco sai da tela (o campo, a confirmação): o foco vai para um vizinho que
 // faça sentido, nunca para o body. Volta a quem abriu; depois de apagar, ao Responder do principal
 // (era resposta) ou ao "Escrever comentário".

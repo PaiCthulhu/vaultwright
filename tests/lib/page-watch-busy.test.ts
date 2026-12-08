@@ -91,3 +91,27 @@ describe('isUserBusy com o menu de propriedade', () => {
     expect(idle()).toBe(false)
   })
 })
+
+// Uma escrita esperando para reenviar (429) marca o aviso com `.is-waiting`.
+describe('isUserBusy com uma escrita esperando', () => {
+  it('aviso de aguarde no bloco de propriedades conta, mesmo sem interação recente', () => {
+    document.body.innerHTML = '<details class="vault-properties"><div class="vault-prop is-saving is-waiting"></div></details>'
+    expect(idle()).toBe(true)
+    document.body.innerHTML = '<details class="vault-properties"><p class="vault-prop-wait is-waiting"></p></details>'
+    expect(idle()).toBe(true)
+  })
+
+  it('aviso de aguarde na faixa de comentários conta', () => {
+    document.body.innerHTML = '<section class="vault-comments"><p class="vault-comment-wait is-waiting"></p></section>'
+    expect(idle()).toBe(true)
+  })
+
+  it('sem a marca, ou fora dos dois lugares, não conta', () => {
+    document.body.innerHTML =
+      '<details class="vault-properties"><div class="vault-prop is-saving"></div></details>' +
+      '<section class="vault-comments"><p class="vault-comment-error"></p></section>'
+    expect(idle()).toBe(false)
+    document.body.innerHTML = '<div class="is-waiting"></div>'
+    expect(idle()).toBe(false)
+  })
+})

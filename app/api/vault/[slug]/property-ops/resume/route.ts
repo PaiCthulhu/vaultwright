@@ -3,6 +3,7 @@ import { json } from '@/lib/vault-session'
 import { readJsonObject } from '@/lib/comment-api'
 import { manageSession, onlyFields, opsErrorResponse } from '@/lib/property-ops-api'
 import { abandonOperation, continueOperation } from '@/lib/property-ops'
+import { writeGate } from '@/lib/write-limit'
 
 type Ctx = { params: Promise<{ slug: string }> }
 
@@ -16,6 +17,8 @@ export async function POST(request: NextRequest, { params }: Ctx) {
   const { slug } = await params
   const session = await manageSession(slug)
   if (session instanceof NextResponse) return session
+  const limited = writeGate(session, { slug, operation: false })
+  if (limited) return limited
   const data = await readJsonObject(request)
   if (data instanceof NextResponse) return data
   const lost = data.confirmedLost

@@ -54,6 +54,7 @@ import { POST as preview } from '@/app/api/vault/[slug]/property-ops/preview/rou
 import { POST as resume } from '@/app/api/vault/[slug]/property-ops/resume/route'
 import { opHooks, operationDone } from '@/lib/property-ops'
 import { main as script } from '@/scripts/properties'
+import { resetWriteLimit } from '@/lib/write-limit'
 
 const BASE = 'Notes/My Base.base'
 const MY_BASE = 'filters:\n  and:\n    - file.inFolder("Games")\n'
@@ -62,6 +63,7 @@ let root: string
 
 beforeEach(() => {
   forgetOpsState()
+  resetWriteLimit()
   runRebuild.mockClear()
   root = makeRoot()
   vi.spyOn(process, 'cwd').mockReturnValue(root)
@@ -481,5 +483,60 @@ describe('retomada', () => {
     const r = await call(start, 'POST', { base: BASE, op: { kind: 'delete', key: 'status' }, confirmedLost: 4 })
     expect(r.status).toBe(409)
     expect(r.json.code).toBe('pending')
+  })
+})
+
+describe('limite de escrita', () => {
+  async function drain() {
+    for (let i = 0; i < 30; i++) expect((await call(start, 'POST', {})).status).toBe(400)
+  }
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now()) // sem reposição de fichas durante o teste
+  })
+
+  it('a 31ª requisição seguida é 429 com Retry-After, em toda rota de escrita, e nada vai ao disco', async () => {
+    await drain()
+    const before = vaultFiles()
+    for (const [handler, body] of [
+      [start, { base: BASE, op: CREATE, confirmedLost: 0 }],
+      [preview, { base: BASE, op: CREATE }],
+      [resume, { action: 'abandon', id: null }],
+    ] as const) {
+      const res = await call(handler, 'POST', body)
+      expect(res.status).toBe(429)
+      expect(res.headers.get('Retry-After')).toBe('1')
+      expect(res.headers.get('Cache-Control')).toBe('no-store')
+      expect(res.json.retryAfterMs).toBeGreaterThan(0)
+    }
+    expect(vaultFiles()).toEqual(before)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('a checagem vem antes do corpo: Content-Type errado com o balde vazio é 429, não 415', async () => {
+    await drain()
+    const res = await call(start, 'POST', undefined, { headers: { 'content-type': 'text/plain' }, raw: '{}' })
+    expect(res.status).toBe(429)
+  })
+
+  it.each([['preview', preview], ['resume', resume]] as const)(
+    '%s: a checagem vem antes do corpo, Content-Type errado com o balde vazio é 429, não 415',
+    async (_, handler) => {
+      await drain()
+      const res = await call(handler, 'POST', undefined, { headers: { 'content-type': 'text/plain' }, raw: '{}' })
+      expect(res.status).toBe(429)
+    },
+  )
+
+  it('sem sessão é 401 e não consome ficha', async () => {
+    mockToken = undefined
+    for (let i = 0; i < 5; i++) expect((await call(start, 'POST', {})).status).toBe(401)
+    mockToken = 'ana'
+    await drain()
+    expect((await call(start, 'POST', {})).status).toBe(429)
+  })
+
+  it('o GET do estado não passa pelo limite: com o balde vazio segue 200', async () => {
+    await drain()
+    expect((await call(getState, 'GET')).status).toBe(200)
   })
 })

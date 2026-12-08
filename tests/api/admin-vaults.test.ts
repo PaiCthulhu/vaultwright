@@ -3,13 +3,23 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 
-vi.mock('@/lib/admin-guard', () => ({ requireAdmin: async () => null }))
+vi.mock('@/lib/admin-guard', () => ({
+  requireAdmin: async () => null,
+  adminSession: async () => ({ userId: 1, username: 'root' }),
+}))
+const runRebuild = vi.fn()
+vi.mock('@/lib/rebuild', async importActual => ({
+  ...(await importActual<typeof import('@/lib/rebuild')>()),
+  runRebuild: (...a: unknown[]) => runRebuild(...a),
+}))
 // Nunca o users.db de verdade: o DELETE do vault apaga os acessos pelo banco
 vi.mock('@/lib/db', () => ({ dbDeleteVaultPermissions: vi.fn(() => 0) }))
 
 import { dbDeleteVaultPermissions } from '@/lib/db'
 import { DELETE, PATCH } from '@/app/api/admin/vaults/[slug]/route'
 import { POST } from '@/app/api/admin/vaults/route'
+import { POST as rebuild } from '@/app/api/admin/vaults/[slug]/rebuild/route'
+import { resetWriteLimit } from '@/lib/write-limit'
 
 let tmp: string
 let vaultDir: string
@@ -33,6 +43,8 @@ function patch(body: unknown) {
 }
 
 beforeEach(() => {
+  resetWriteLimit()
+  runRebuild.mockReset()
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-vaults-'))
   vaultDir = path.join(tmp, 'vault')
   fs.mkdirSync(vaultDir)
@@ -208,5 +220,21 @@ describe('DELETE do vault', () => {
       error: 'Vault removido, mas os acessos a ele não foram apagados',
     })
     expect(readVaults()).toEqual([])
+  })
+})
+
+describe('limite de escrita do rebuild', () => {
+  const callRebuild = () => rebuild(req({}), { params: Promise.resolve({ slug: 'my-vault' }) })
+
+  it('a 31ª chamada seguida é 429 com Retry-After e não chama runRebuild', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now()) // sem reposição de fichas durante o teste
+    runRebuild.mockResolvedValue({ ok: true, output: '' })
+    for (let i = 0; i < 30; i++) expect((await callRebuild()).status).toBe(200)
+    expect(runRebuild).toHaveBeenCalledTimes(30)
+    const res = await callRebuild()
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Retry-After')).toBe('1')
+    expect((await res.json()).retryAfterMs).toBeGreaterThan(0)
+    expect(runRebuild).toHaveBeenCalledTimes(30)
   })
 })

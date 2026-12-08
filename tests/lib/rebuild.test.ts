@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
 import { EventEmitter } from 'events'
-import { runRebuild, getBuildState, REBUILD_TIMEOUT_MS, type RebuildResult } from '@/lib/rebuild'
+import {
+  runRebuild, getBuildState, setRebuildRest, restFor, REBUILD_TIMEOUT_MS, REST_MIN_MS, type RebuildResult,
+} from '@/lib/rebuild'
 
 type FakeChild = EventEmitter & {
   stdout: EventEmitter
@@ -46,8 +48,16 @@ const tick = () => new Promise((r) => setTimeout(r, 0))
 describe('runRebuild', () => {
   // A falha de build vai para o log: o spy deixa a saída limpa e é o que os testes de log contam.
   let consoleError: MockInstance<typeof console.error>
-  beforeEach(() => { consoleError = vi.spyOn(console, 'error').mockImplementation(() => {}) })
-  afterEach(() => { vi.restoreAllMocks() })
+  // Sem folga: estes testes tratam da fila e do log, e esperam o build extra colado no anterior.
+  // A folga tem os testes dela, em 'folga entre builds'.
+  beforeEach(() => {
+    consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    setRebuildRest(() => 0)
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    setRebuildRest(null)
+  })
 
   // Linhas de log que citam o vault. Os testes de log usam cada um o seu slug, então um build
   // de outro teste que termine depois não entra na conta.
@@ -370,5 +380,247 @@ describe('runRebuild', () => {
       expect(lines).toHaveLength(1)
       expect(lines[0]).toContain('Slug inválido')
     })
+  })
+})
+
+describe('folga entre builds', () => {
+  // Relógio falso: Date.now e setTimeout andam só com advanceTimersByTime. A regra é a de verdade
+  // (restFor); cada teste usa o seu slug, porque o estado dos vaults fica em globalThis.
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    setRebuildRest(null)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    setRebuildRest(null)
+  })
+
+  // Com o relógio falso não há setTimeout de verdade para esperar: só as microtarefas andam.
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  }
+
+  // Um build de `ms` que termina com `code`; volta o resultado dele.
+  async function buildFor(s: ReturnType<typeof makeSpawn>, slug: string, ms: number, code = 0) {
+    const i = s.calls.length
+    const r = runRebuild(slug, { spawnFn: s.spawnFn })
+    expect(s.calls).toHaveLength(i + 1)
+    vi.advanceTimersByTime(ms)
+    s.finish(i, code)
+    return r
+  }
+
+  it('restFor: a duração do build, entre 2 s e 30 s', () => {
+    expect(restFor(500)).toBe(2000)
+    expect(restFor(6000)).toBe(6000)
+    expect(restFor(300_000)).toBe(30_000)
+  })
+
+  it('pedido dentro da folga espera o fim dela', async () => {
+    const s = makeSpawn()
+    expect(await buildFor(s, 'folga1', 6000)).toEqual({ ok: true, output: '' })
+    expect(await runRebuild('folga1', { spawnFn: s.spawnFn })).toEqual({ ok: true, output: '', coalesced: true })
+    expect(s.calls).toHaveLength(1)
+    vi.advanceTimersByTime(5_999)
+    expect(s.calls).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(s.calls).toHaveLength(2)
+    s.finish(1)
+    await settle()
+  })
+
+  it('com wait, recebe o resultado do build que o cobre', async () => {
+    const s = makeSpawn()
+    await buildFor(s, 'folga2', 6000)
+    const waiter = runRebuild('folga2', { spawnFn: s.spawnFn, wait: true })
+    let done = false
+    void waiter.then(() => { done = true })
+    vi.advanceTimersByTime(6000)
+    expect(s.calls).toHaveLength(2)
+    await settle()
+    expect(done).toBe(false) // o build que o cobre começou, mas não terminou
+    s.finish(1)
+    const r = await waiter
+    expect(r).toEqual({ ok: true, output: '' })
+    expect(r.coalesced).toBeUndefined()
+  })
+
+  it('durante a folga com pedido, getBuildState mostra queued e running null', async () => {
+    const s = makeSpawn()
+    const t0 = Date.now()
+    await buildFor(s, 'folga3', 3000)
+    // Folga sem pedido: nada esperando.
+    expect(getBuildState('folga3')).toEqual({ running: null, queued: false, first: [], lastAttemptStartedAt: t0 })
+    await runRebuild('folga3', { spawnFn: s.spawnFn, first: ['A'] })
+    expect(getBuildState('folga3')).toEqual({ running: null, queued: true, first: ['A'], lastAttemptStartedAt: t0 })
+    vi.advanceTimersByTime(3000)
+    // Acabou a folga: o build agendado começou e é ele que está em running.
+    expect(getBuildState('folga3')).toEqual({
+      running: { startedAt: t0 + 6000 }, queued: false, first: [], lastAttemptStartedAt: t0,
+    })
+    s.finish(1)
+    await settle()
+    expect(getBuildState('folga3')).toMatchObject({ running: null, queued: false, lastAttemptStartedAt: t0 + 6000 })
+  })
+
+  it('pedidos na folga se juntam num build só e somam first', async () => {
+    const s = makeSpawn()
+    await buildFor(s, 'folga4', 2000)
+    for (const first of [['C'], ['A', 'C'], ['B']]) {
+      expect(await runRebuild('folga4', { spawnFn: s.spawnFn, first })).toMatchObject({ coalesced: true })
+    }
+    expect(s.calls).toHaveLength(1)
+    vi.advanceTimersByTime(2000)
+    expect(s.calls).toHaveLength(2)
+    expect(s.calls[1].args.slice(-8)).toEqual(['--first', 'C', '--first', 'A', '--first', 'B', '--vault', 'folga4'])
+    vi.advanceTimersByTime(60_000)
+    expect(s.calls).toHaveLength(2)
+    s.finish(1)
+    await settle()
+  })
+
+  it('vault parado além da folga builda na hora', async () => {
+    const s = makeSpawn()
+    await buildFor(s, 'folga5', 500) // folga mínima: 2 s
+    vi.advanceTimersByTime(2000)
+    const b = runRebuild('folga5', { spawnFn: s.spawnFn })
+    expect(s.calls).toHaveLength(2)
+    s.finish(1)
+    expect(await b).toEqual({ ok: true, output: '' })
+  })
+
+  it('o build extra espera a folga', async () => {
+    const s = makeSpawn()
+    const a = runRebuild('folga6', { spawnFn: s.spawnFn })
+    expect(await runRebuild('folga6', { spawnFn: s.spawnFn })).toMatchObject({ coalesced: true })
+    vi.advanceTimersByTime(4000)
+    s.finish(0)
+    expect(await a).toEqual({ ok: true, output: '' })
+    await settle()
+    expect(s.calls).toHaveLength(1)
+    expect(getBuildState('folga6')).toMatchObject({ running: null, queued: true })
+    vi.advanceTimersByTime(3_999)
+    expect(s.calls).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(s.calls).toHaveLength(2)
+    s.finish(1)
+    await settle()
+  })
+
+  it('build que falha ou estoura o tempo também dá folga', async () => {
+    const s = makeSpawn()
+    expect(await buildFor(s, 'folga7', 1000, 1)).toMatchObject({ ok: false })
+    expect(await runRebuild('folga7', { spawnFn: s.spawnFn })).toMatchObject({ coalesced: true })
+    vi.advanceTimersByTime(1_999)
+    expect(s.calls).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(s.calls).toHaveLength(2)
+    s.finish(1)
+    await settle()
+
+    const t = makeSpawn()
+    const a = runRebuild('folga8', { spawnFn: t.spawnFn })
+    await vi.advanceTimersByTimeAsync(REBUILD_TIMEOUT_MS)
+    expect(await a).toMatchObject({ ok: false, timedOut: true })
+    expect(await runRebuild('folga8', { spawnFn: t.spawnFn })).toMatchObject({ coalesced: true })
+    vi.advanceTimersByTime(29_999)
+    expect(t.calls).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(t.calls).toHaveLength(2)
+    t.finish(1)
+    await settle()
+  })
+
+  it('pedido com wait que se junta a um build rodando só resolve depois da folga e do build extra', async () => {
+    const s = makeSpawn()
+    const a = runRebuild('folga12', { spawnFn: s.spawnFn })
+    const waiter = runRebuild('folga12', { spawnFn: s.spawnFn, wait: true })
+    let done = false
+    void waiter.then(() => { done = true })
+    vi.advanceTimersByTime(4000)
+    s.finish(0)
+    expect(await a).toEqual({ ok: true, output: '' })
+    await settle()
+    expect(done).toBe(false) // o build que rodava não cobre o pedido
+    vi.advanceTimersByTime(3_999)
+    await settle()
+    expect(s.calls).toHaveLength(1)
+    expect(done).toBe(false)
+    vi.advanceTimersByTime(1)
+    expect(s.calls).toHaveLength(2)
+    await settle()
+    expect(done).toBe(false) // o build extra começou, mas não terminou
+    s.finish(1)
+    const r = await waiter
+    expect(r).toEqual({ ok: true, output: '' })
+    expect(r.coalesced).toBeUndefined()
+  })
+
+  it('build que lança erro também dá folga: o pedido seguinte espera', async () => {
+    const s = makeSpawn({ throwOn: { 0: new Error('stdout quebrado') } })
+    expect(await runRebuild('folga13', { spawnFn: s.spawnFn })).toEqual({ ok: false, output: 'stdout quebrado' })
+    expect(await runRebuild('folga13', { spawnFn: s.spawnFn })).toMatchObject({ coalesced: true })
+    expect(getBuildState('folga13')).toMatchObject({ running: null, queued: true })
+    vi.advanceTimersByTime(REST_MIN_MS - 1)
+    expect(s.calls).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(s.calls).toHaveLength(2)
+    s.finish(1)
+    await settle()
+  })
+
+  let ruleCase = 0
+  it.each([
+    ['lança erro', () => { throw new Error('regra quebrada') }],
+    ['devolve NaN', () => NaN],
+    ['devolve número negativo', () => -1],
+    ['devolve Infinity', () => Infinity],
+  ])('regra da folga que %s: ninguém fica pendurado e o vault descansa REST_MIN_MS', async (_, rule) => {
+    setRebuildRest(rule as (ms: number) => number)
+    const slug = `folga-regra-${++ruleCase}`
+    const s = makeSpawn()
+    const a = runRebuild(slug, { spawnFn: s.spawnFn })
+    const waiter = runRebuild(slug, { spawnFn: s.spawnFn, wait: true })
+    vi.advanceTimersByTime(10_000)
+    s.finish(0)
+    expect(await a).toEqual({ ok: true, output: '' })
+    expect(getBuildState(slug)).toMatchObject({ running: null, queued: true })
+    vi.advanceTimersByTime(REST_MIN_MS - 1)
+    expect(s.calls).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(s.calls).toHaveLength(2)
+    s.finish(1) // a regra falha de novo no fim do build extra: quem espera recebe o resultado mesmo assim
+    expect(await waiter).toEqual({ ok: true, output: '' })
+    expect(getBuildState(slug)).toMatchObject({ running: null, queued: false })
+  })
+
+  it('relógio do sistema que volta não estica a folga além da que o build deu', async () => {
+    const s = makeSpawn()
+    await buildFor(s, 'folga11', 6000)
+    vi.setSystemTime(Date.now() - 3_600_000) // o relógio volta uma hora; os timers não andam
+    expect(await runRebuild('folga11', { spawnFn: s.spawnFn })).toMatchObject({ coalesced: true })
+    vi.advanceTimersByTime(5_999)
+    expect(s.calls).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(s.calls).toHaveLength(2)
+    s.finish(1)
+    await settle()
+  })
+
+  it('vaults diferentes não compartilham folga', async () => {
+    const s = makeSpawn()
+    await buildFor(s, 'folga9', 3000)
+    const other = runRebuild('folga10', { spawnFn: s.spawnFn })
+    expect(s.calls.map((c) => c.slug)).toEqual(['folga9', 'folga10'])
+    expect(await runRebuild('folga9', { spawnFn: s.spawnFn })).toMatchObject({ coalesced: true })
+    expect(s.calls).toHaveLength(2)
+    s.finish(1)
+    expect(await other).toEqual({ ok: true, output: '' })
+    vi.advanceTimersByTime(3000)
+    expect(s.calls.map((c) => c.slug)).toEqual(['folga9', 'folga10', 'folga9'])
+    s.finish(2)
+    await settle()
   })
 })

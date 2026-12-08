@@ -1,23 +1,23 @@
 // O que as rotas de comentário têm em comum: quem pode escrever, a leitura do corpo JSON e
 // o disparo do rebuild. A escrita no disco fica em `lib/comment-store.ts`.
-import { NextRequest, NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import type { VaultConfig } from '@/types'
 import { json, vaultSession } from '@/lib/vault-session'
 import { runRebuild } from '@/lib/rebuild'
 import { CommentError, MAX_COMMENT_CHARS, normalizeBody, wroteMother } from '@/lib/comment-store'
 import { commentTooDeep } from '@/builder/comment-render'
 
-// Teto do corpo da requisição: 10.000 caracteres de comentário, no pior caso do JSON
-// (`\uXXXX` para cada um), mais os outros campos.
-const MAX_REQUEST_BYTES = 128 * 1024
 const MAX_PATH_CHARS = 1000
 
 export { json }
+// A leitura do corpo mora em `lib/json-body.ts`; reexportada para as rotas que já a pegam daqui.
+export { readJsonObject } from '@/lib/json-body'
 
 const fail = (status: number, error: string): NextResponse => json({ error }, status)
 
 export interface CommentSession {
   vault: VaultConfig
+  userId: number
   username: string
   isAdmin: boolean
 }
@@ -28,42 +28,7 @@ export async function commentSession(slug: string): Promise<CommentSession | Nex
   const session = await vaultSession(slug)
   if (session instanceof NextResponse) return session
   if (session.vault.comments !== true) return fail(403, 'Comentários desligados neste vault')
-  return { vault: session.vault, username: session.username, isAdmin: session.isAdmin }
-}
-
-// Corpo JSON obrigatório (`Content-Type: application/json`), com teto de tamanho, e tem de
-// ser um objeto. Um formulário de outro site não consegue mandar este tipo sem preflight.
-export async function readJsonObject(request: NextRequest): Promise<Record<string, unknown> | NextResponse> {
-  const type = (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
-  if (type !== 'application/json') return fail(415, 'O corpo tem de ser application/json')
-  if (Number(request.headers.get('content-length') ?? 0) > MAX_REQUEST_BYTES) {
-    return fail(413, 'Requisição grande demais')
-  }
-
-  const chunks: Uint8Array[] = []
-  let total = 0
-  const reader = request.body?.getReader()
-  if (reader) {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > MAX_REQUEST_BYTES) {
-        await reader.cancel().catch(() => undefined)
-        return fail(413, 'Requisição grande demais')
-      }
-      chunks.push(value)
-    }
-  }
-
-  let data: unknown
-  try {
-    data = JSON.parse(Buffer.concat(chunks).toString('utf-8'))
-  } catch {
-    return fail(400, 'JSON inválido')
-  }
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) return fail(400, 'Corpo inválido')
-  return data as Record<string, unknown>
+  return { vault: session.vault, userId: session.userId, username: session.username, isAdmin: session.isAdmin }
 }
 
 // Campo de caminho: texto não vazio e de tamanho razoável. A validação de verdade

@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useI18n } from '@/components/i18n/I18nProvider'
+import { retrySeconds } from '@/lib/retry-seconds'
 
 export function LoginForm() {
   const { t } = useI18n()
@@ -18,17 +19,32 @@ export function LoginForm() {
     setLoading(true)
 
     try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
-      })
-      const data = await res.json()
-
+      let res: Response
+      try {
+        res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        })
+      } catch {
+        // No connection, or the server is down.
+        setError(t('login.network'))
+        return
+      }
+      // A body that isn't JSON is never read on success, and on an error only the 429 reads it,
+      // tolerating that.
       if (!res.ok) {
-        // Use the localized message rather than the server's (pt-BR) text.
-        void data
-        setError(t('login.invalid'))
+        // Use the localized message rather than the server's (pt-BR) text. Only a 401 means a
+        // wrong username or password: a 5xx (or the proxy's empty 502 when the server is down)
+        // or a refused body is not the user's mistake.
+        if (res.status === 401) {
+          setError(t('login.invalid'))
+        } else if (res.status === 429) {
+          const data: unknown = await res.json().catch(() => null)
+          setError(t('login.tooMany', { n: retrySeconds(res, data) }))
+        } else {
+          setError(t('login.unavailable'))
+        }
         return
       }
 

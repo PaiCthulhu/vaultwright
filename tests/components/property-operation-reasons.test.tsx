@@ -25,6 +25,7 @@ function opsWith(failures: OpFailure[]): BaseOps {
     slug: 'my-vault', base: 'Notes/My Base.base', status: shown, shown,
     started: vi.fn(), refresh: vi.fn(), dismiss: vi.fn(), config: null,
     loadConfig: vi.fn(async () => null), changeConfig: vi.fn(async () => null),
+    waiting: false, retry: () => ({ signal: new AbortController().signal, onWait: () => {} }),
   }
 }
 

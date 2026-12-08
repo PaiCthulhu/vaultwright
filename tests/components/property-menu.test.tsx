@@ -58,10 +58,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function defer(): { promise: Promise<Reply>; resolve: (r: Reply) => void } {
+// `reject` faz o fetch falhar, como uma tentativa que fica sem resposta (rede, prazo esgotado).
+function defer(): { promise: Promise<Reply>; resolve: (r: Reply) => void; reject: (e: Error) => void } {
   let resolve!: (r: Reply) => void
-  const promise = new Promise<Reply>(r => { resolve = r })
-  return { promise, resolve }
+  let reject!: (e: Error) => void
+  const promise = new Promise<Reply>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
 }
 
 async function flush() {
@@ -345,6 +347,282 @@ describe('visibilidade', () => {
     fireEvent.click(item(container, 'Ocultar vazia'))
     await flush()
     expect((calls[2].body as { version: string }).version).toBe('v9')
+  })
+})
+
+// O servidor recusa com 429 antes de gravar, e o cliente reenvia sozinho: enquanto espera, um aviso
+// no bloco, que não mexe no foco e segura o refresh da aba. Relógio falso só depois de o menu abrir
+// (`openMenu` espera com timers de verdade).
+describe('servidor ocupado (429) na configuração e nas operações', () => {
+  const BUSY: Reply = { status: 429, body: { error: 'busy', retryAfterMs: 500 } }
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const waitNote = (el: HTMLElement) => el.querySelector<HTMLElement>('.vault-prop-wait')
+  function expectWaiting(el: HTMLElement) {
+    const note = waitNote(el)
+    expect(note?.getAttribute('role')).toBe('status')
+    expect(note?.classList.contains('is-waiting')).toBe(true)
+    expect(note?.textContent).toBe('Aguarde, sua edição está sendo salva…')
+    expect(note?.closest('.vault-properties')).not.toBeNull()
+  }
+
+  afterEach(() => { vi.useRealTimers() })
+
+  it('visibilidade: 429 e depois 200, o aviso aparece e some, e a mudança fica', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    fireEvent.click(item(container, 'Visibilidade'))
+    vi.useFakeTimers()
+    replies.push(BUSY, { status: 200, body: { ...CONFIG, version: 'v2' } })
+    fireEvent.click(item(container, 'Ocultar'))
+    await tick(0)
+    expectWaiting(container)
+    expect(keysShown(container)).toEqual(['status', 'ID'])
+    const focused = document.activeElement
+    expect(focused?.classList.contains('vault-prop-more')).toBe(true)
+    // O menu sumiu com a linha: só a espera segura o refresh da aba.
+    expect(popup(container)).toBeNull()
+    expect(isUserBusy(document, 0, 1e12)).toBe(true)
+
+    await tick(500)
+    expect(calls).toHaveLength(3)
+    expect(calls[2]).toEqual(calls[1])
+    expect(waitNote(container)).toBeNull()
+    expect(keysShown(container)).toEqual(['status', 'ID'])
+    expect(container.querySelector('.vault-prop-error')).toBeNull()
+    expect(document.activeElement).toBe(focused)
+    expect(isUserBusy(document, 0, 1e12)).toBe(false)
+  })
+
+  it('visibilidade: 429 até o prazo, a linha volta e o erro "ocupado" aparece nela', async () => {
+    const { container } = render(view(edit()))
+    const before = keysShown(container)
+    await openMenu(container, 'rating')
+    fireEvent.click(item(container, 'Visibilidade'))
+    vi.useFakeTimers()
+    for (let i = 0; i < 70; i++) replies.push(BUSY)
+    fireEvent.click(item(container, 'Ocultar'))
+    await tick(0)
+    expectWaiting(container)
+    await tick(30_000)
+    expect(waitNote(container)).toBeNull()
+    expect(keysShown(container)).toEqual(before)
+    expect(container.querySelector('.vault-prop-error[role="alert"]')?.textContent).toBe(
+      'O servidor está ocupado. Tente de novo em instantes.',
+    )
+  })
+
+  it('operação pelo menu: 429 na prévia, o aviso aparece e some, e a confirmação chega', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    vi.useFakeTimers()
+    replies.push(BUSY, { status: 200, body: PREVIEW })
+    fireEvent.click(item(container, 'Duplicar'))
+    await tick(0)
+    expectWaiting(container)
+    expect(popup(container)!.textContent).toContain('Conferindo as notas…')
+    const focused = document.activeElement
+    await tick(500)
+    expect(calls.slice(1).map(c => c.url)).toEqual([
+      '/api/vault/my-vault/property-ops/preview', '/api/vault/my-vault/property-ops/preview',
+    ])
+    expect(waitNote(container)).toBeNull()
+    expect(popup(container)!.textContent).toContain('Notas que mudam: 3 de 4')
+    expect(document.activeElement).toBe(focused)
+  })
+
+  it('+ Adicionar: 429 na prévia e no início, o aviso aparece e some nos dois, e a operação começa', async () => {
+    vi.useFakeTimers()
+    const { container } = render(view(edit()))
+    fireEvent.click(container.querySelector<HTMLButtonElement>('.vault-prop-add-btn')!)
+    fireEvent.change(container.querySelector<HTMLInputElement>('.vault-prop-add input')!, { target: { value: 'mood' } })
+    replies.push(BUSY, { status: 200, body: PREVIEW })
+    fireEvent.click(button(container, 'Adicionar')!)
+    await tick(0)
+    expectWaiting(container)
+    await tick(500)
+    expect(waitNote(container)).toBeNull()
+    expect(container.querySelector('.vault-prop-add')!.textContent).toContain('Notas que mudam: 3 de 4')
+
+    replies.push(BUSY, { status: 202, body: { ...RUNNING, op: { kind: 'create', key: 'mood', format: 'text' } } })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await tick(0)
+    expectWaiting(container)
+    await tick(500)
+    expect(calls.map(c => c.url)).toEqual([
+      '/api/vault/my-vault/property-ops/preview', '/api/vault/my-vault/property-ops/preview',
+      '/api/vault/my-vault/property-ops', '/api/vault/my-vault/property-ops',
+    ])
+    expect(waitNote(container)).toBeNull()
+    expect(container.querySelector('.vault-prop-add.is-open')).toBeNull()
+    expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
+  })
+
+  it('faixa: 429 ao Continuar, o aviso aparece e some, e a operação retoma', async () => {
+    vi.useFakeTimers()
+    const { container } = render(view(edit(STOPPED)))
+    const strip = () => container.querySelector<HTMLElement>('.vault-prop-op')!
+    replies.push(BUSY, { status: 200, body: { ...PREVIEW, total: 1, changed: 1 } })
+    fireEvent.click(button(container, 'Continuar')!)
+    await tick(0)
+    expectWaiting(container)
+    await tick(500)
+    expect(waitNote(container)).toBeNull()
+    replies.push(BUSY, { status: 202, body: RUNNING })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await tick(0)
+    expectWaiting(container)
+    await tick(500)
+    expect(calls.map(c => c.url)).toEqual([
+      '/api/vault/my-vault/property-ops/preview', '/api/vault/my-vault/property-ops/preview',
+      '/api/vault/my-vault/property-ops/resume', '/api/vault/my-vault/property-ops/resume',
+    ])
+    expect(waitNote(container)).toBeNull()
+    expect(strip().textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
+  })
+
+  it('desmontar durante a espera: nenhuma requisição nova', async () => {
+    const { container, unmount } = render(view(edit()))
+    await openMenu(container, 'rating')
+    fireEvent.click(item(container, 'Visibilidade'))
+    vi.useFakeTimers()
+    replies.push(BUSY, BUSY, BUSY)
+    fireEvent.click(item(container, 'Ocultar'))
+    await tick(0)
+    expectWaiting(container)
+    unmount()
+    await tick(10_000)
+    expect(calls).toHaveLength(2)
+  })
+
+  // Desistir durante a espera (Cancelar, Esc, o formulário que fecha) interrompe o reenvio: nenhuma
+  // tentativa nova, nenhuma operação começa, e a tela volta ao que era, sem aviso nem erro. A resposta
+  // que viria depois (202) fica na fila sem ser pedida. Depois de desistir do início, o estado da
+  // operação é relido uma vez (um GET, não uma tentativa nova): o cliente não distingue a espera
+  // interrompida de uma tentativa que estava no servidor e ficou sem resposta.
+  describe('desistir durante a espera', () => {
+    const START = (op: unknown): Reply => ({ status: 202, body: { ...RUNNING, op } })
+    const IDLE: Reply = { status: 200, body: { state: 'idle', done: 0, written: 0, total: 0, failures: [] } }
+    const REREAD = ['GET', '/api/vault/my-vault/property-ops']
+
+    it('menu: Cancelar durante a espera do início', async () => {
+      const { container } = render(view(edit()))
+      await openMenu(container, 'rating')
+      replies.push({ status: 200, body: PREVIEW })
+      fireEvent.click(item(container, 'Duplicar'))
+      await flush()
+      vi.useFakeTimers()
+      replies.push(BUSY, IDLE, START({ kind: 'duplicate', key: 'rating' }))
+      fireEvent.click(button(container, 'Confirmar')!)
+      await tick(0)
+      expectWaiting(container)
+      fireEvent.click(button(container, 'Cancelar')!)
+      await tick(0)
+      expect(waitNote(container)).toBeNull()
+      await tick(60_000)
+      expect(calls.slice(2).map(c => [c.method, c.url])).toEqual([
+        ['POST', '/api/vault/my-vault/property-ops'], REREAD,
+      ])
+      expect(replies).toHaveLength(1)
+      expect(container.querySelector('.vault-prop-op')).toBeNull()
+      expect(popup(container)!.querySelector('.vault-prop-op-confirm, .vault-prop-error')).toBeNull()
+      // O Cancelar volta ao painel principal do menu, com o foco no nome, como sempre.
+      expect(document.activeElement).toBe(popup(container)!.querySelector('input.vault-prop-keymenu-name'))
+    })
+
+    it('menu: Esc durante a espera da prévia fecha o menu', async () => {
+      const { container } = render(view(edit()))
+      await openMenu(container, 'rating')
+      vi.useFakeTimers()
+      replies.push(BUSY, { status: 200, body: PREVIEW })
+      fireEvent.click(item(container, 'Duplicar'))
+      await tick(0)
+      expectWaiting(container)
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      await tick(0)
+      expect(popup(container)).toBeNull()
+      expect(waitNote(container)).toBeNull()
+      await tick(60_000)
+      expect(calls).toHaveLength(2)
+      expect(document.activeElement).toBe(keyButton(container, 'rating'))
+    })
+
+    it('+ Adicionar: Cancelar durante a espera do início volta ao formulário', async () => {
+      vi.useFakeTimers()
+      const { container } = render(view(edit()))
+      fireEvent.click(container.querySelector<HTMLButtonElement>('.vault-prop-add-btn')!)
+      fireEvent.change(container.querySelector<HTMLInputElement>('.vault-prop-add input')!, { target: { value: 'mood' } })
+      replies.push({ status: 200, body: PREVIEW })
+      fireEvent.click(button(container, 'Adicionar')!)
+      await tick(0)
+      replies.push(BUSY, IDLE, START({ kind: 'create', key: 'mood', format: 'text' }))
+      fireEvent.click(button(container, 'Confirmar')!)
+      await tick(0)
+      expectWaiting(container)
+      fireEvent.click(button(container, 'Cancelar')!)
+      await tick(0)
+      expect(waitNote(container)).toBeNull()
+      await tick(60_000)
+      expect(calls.slice(1).map(c => [c.method, c.url])).toEqual([
+        ['POST', '/api/vault/my-vault/property-ops'], REREAD,
+      ])
+      expect(replies).toHaveLength(1)
+      expect(container.querySelector('.vault-prop-op')).toBeNull()
+      const name = container.querySelector<HTMLInputElement>('.vault-prop-add-form input')!
+      expect(name.value).toBe('mood')
+      expect(document.activeElement).toBe(name)
+      expect(container.querySelector('.vault-prop-add .vault-prop-error')).toBeNull()
+    })
+
+    it('+ Adicionar: Esc durante a espera da prévia fecha o formulário', async () => {
+      vi.useFakeTimers()
+      const { container } = render(view(edit()))
+      fireEvent.click(container.querySelector<HTMLButtonElement>('.vault-prop-add-btn')!)
+      fireEvent.change(container.querySelector<HTMLInputElement>('.vault-prop-add input')!, { target: { value: 'mood' } })
+      replies.push(BUSY, { status: 200, body: PREVIEW })
+      fireEvent.click(button(container, 'Adicionar')!)
+      await tick(0)
+      expectWaiting(container)
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      await tick(0)
+      expect(container.querySelector('.vault-prop-add.is-open')).toBeNull()
+      expect(waitNote(container)).toBeNull()
+      await tick(60_000)
+      expect(calls).toHaveLength(1)
+      expect(document.activeElement).toBe(container.querySelector('.vault-prop-add-btn'))
+    })
+
+    it('faixa: Cancelar durante a espera do Continuar e do Abandonar', async () => {
+      vi.useFakeTimers()
+      const { container } = render(view(edit(STOPPED)))
+      const strip = () => container.querySelector<HTMLElement>('.vault-prop-op')!
+      for (const [label, note, done] of [
+        ['Continuar', { ...PREVIEW, total: 1, changed: 1 }, RUNNING],
+        ['Abandonar', { ...PREVIEW, left: 2 }, { ...STOPPED, state: 'done' }],
+      ] as const) {
+        calls = []
+        replies.length = 0
+        replies.push({ status: 200, body: note })
+        fireEvent.click(button(container, label)!)
+        await tick(0)
+        // A releitura acha a mesma operação parada: nada muda na faixa.
+        replies.push(BUSY, { status: 200, body: STOPPED }, { status: 202, body: done })
+        fireEvent.click(button(container, 'Confirmar')!)
+        await tick(0)
+        expectWaiting(container)
+        fireEvent.click(button(container, 'Cancelar')!)
+        await tick(0)
+        expect(waitNote(container)).toBeNull()
+        await tick(60_000)
+        expect(calls.map(c => [c.method, c.url])).toEqual([
+          ['POST', '/api/vault/my-vault/property-ops/preview'], ['POST', '/api/vault/my-vault/property-ops/resume'], REREAD,
+        ])
+        expect(replies).toHaveLength(1)
+        expect(strip().classList.contains('is-confirming')).toBe(false)
+        expect(strip().textContent).toContain('A operação parou no meio; notas gravadas até aqui: 2')
+        expect(strip().querySelector('.vault-prop-error')).toBeNull()
+        expect(document.activeElement).toBe(button(container, label))
+      }
+    })
   })
 })
 
@@ -703,6 +981,53 @@ describe('faixa da operação', () => {
         'Sem resposta do servidor; não dá para saber se a operação começou. Recarregue a página antes de tentar de novo',
       )
       expect(button(container, 'Cancelar')).toBeTruthy()
+    })
+
+    // Desistir não desfaz uma tentativa que já estava no servidor: sem resposta dela, o estado é
+    // relido do mesmo jeito, e a operação que começou aparece na faixa. A confirmação já fechou e
+    // fica fechada.
+    it('Cancelar com o início no servidor, que fica sem resposta: o estado é relido e a faixa aparece', async () => {
+      const { container } = render(view(edit()))
+      await openMenu(container, 'rating')
+      replies.push({ status: 200, body: PREVIEW })
+      fireEvent.click(item(container, 'Duplicar'))
+      await flush()
+      const answer = defer()
+      replies.push(answer.promise, { status: 200, body: { ...RUNNING, op: { kind: 'duplicate', key: 'rating' } } })
+      fireEvent.click(button(container, 'Confirmar')!)
+      await flush()
+      fireEvent.click(button(container, 'Cancelar')!)
+      const name = popup(container)!.querySelector('input.vault-prop-keymenu-name')
+      expect(document.activeElement).toBe(name)
+      answer.reject(new Error('sem resposta'))
+      await flush()
+      expect(calls.slice(-2).map(c => [c.method, c.url])).toEqual([
+        ['POST', '/api/vault/my-vault/property-ops'], ['GET', '/api/vault/my-vault/property-ops'],
+      ])
+      expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
+      expect(popup(container)!.querySelector('.vault-prop-op-confirm, .vault-prop-error')).toBeNull()
+      expect(document.activeElement).toBe(name)
+    })
+
+    it('faixa: Cancelar com o Continuar no servidor, que fica sem resposta: o estado é relido e a operação retoma', async () => {
+      const { container } = render(view(edit(STOPPED)))
+      replies.push({ status: 200, body: { ...PREVIEW, total: 1, changed: 1 } })
+      fireEvent.click(button(container, 'Continuar')!)
+      await flush()
+      const answer = defer()
+      replies.push(answer.promise, { status: 200, body: RUNNING })
+      fireEvent.click(button(container, 'Confirmar')!)
+      await flush()
+      fireEvent.click(button(container, 'Cancelar')!)
+      answer.reject(new Error('sem resposta'))
+      await flush()
+      expect(calls.map(c => [c.method, c.url])).toEqual([
+        ['POST', '/api/vault/my-vault/property-ops/preview'], ['POST', '/api/vault/my-vault/property-ops/resume'],
+        ['GET', '/api/vault/my-vault/property-ops'],
+      ])
+      const strip = container.querySelector<HTMLElement>('.vault-prop-op')!
+      expect(strip.textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
+      expect(strip.classList.contains('is-confirming')).toBe(false)
     })
   })
 

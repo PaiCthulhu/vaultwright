@@ -341,3 +341,79 @@ describe('acompanhamento', () => {
     expect(failed).toEqual(['propertyOps.error.forbidden'])
   })
 })
+
+describe('429', () => {
+  const BUSY = { error: 'busy', retryAfterMs: 500 }
+
+  it('previewOp reenvia a mesma requisição e repassa onWait', async () => {
+    vi.useFakeTimers()
+    const fn = mockFetch([429, BUSY], [200, PREVIEW])
+    const onWait = vi.fn()
+    const op = { kind: 'delete', key: 'x' } as const
+    const p = previewOp('v', 'Notes/My Base.base', op, { onWait })
+    await vi.advanceTimersByTimeAsync(600)
+    expect(await p).toEqual({ ok: true, data: PREVIEW })
+    expect(fn).toHaveBeenCalledTimes(2)
+    expect(callOf(fn, 1)[0]).toBe(callOf(fn, 0)[0])
+    expect(callOf(fn, 1)[1].body).toBe(callOf(fn, 0)[1].body)
+    expect(onWait.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('previewOp reenvia por até 60 s e devolve a chave busy', async () => {
+    vi.useFakeTimers()
+    const fn = vi.fn(async () => ({ status: 429, type: 'basic', json: async () => ({ error: 'busy', retryAfterMs: 5000 }) }) as unknown as Response)
+    vi.stubGlobal('fetch', fn)
+    const t0 = Date.now()
+    const p = previewOp('v', 'b', { kind: 'delete', key: 'x' })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(await p).toEqual({ ok: false, status: 429, errorKey: 'propertyOps.error.busy' })
+    expect(fn.mock.calls.length).toBe(12)
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(55_000)
+    expect(OPS_ERROR_KEYS).toContain('propertyOps.error.busy')
+  })
+
+  it('patchBaseConfig reenvia no 429', async () => {
+    vi.useFakeTimers()
+    const fn = mockFetch([429, BUSY], [200, CONFIG])
+    const p = patchBaseConfig('v', 'b', 'abc', { kind: 'order', order: [] } as never, {})
+    await vi.advanceTimersByTimeAsync(600)
+    expect((await p).ok).toBe(true)
+    expect(fn).toHaveBeenCalledTimes(2)
+  })
+
+  it('fetchOperation (leitura) não reenvia', async () => {
+    const fn = mockFetch([429, BUSY], [200, STATUS])
+    expect(await fetchOperation('v')).toEqual({ ok: false, status: 429, errorKey: 'propertyOps.error.busy' })
+    expect(fn).toHaveBeenCalledTimes(1)
+  })
+
+  it('previewResume, resumeOp continue e resumeOp abandon repassam busy e mantêm os argumentos no corpo', async () => {
+    vi.useFakeTimers()
+    const fn = mockFetch(
+      [429, BUSY], [200, PREVIEW], [429, BUSY], [202, STATUS], [429, BUSY], [200, { ...STATUS, state: 'done' }],
+    )
+    const onWait = vi.fn()
+    const body = (i: number) => JSON.parse(callOf(fn, i)[1].body as string)
+
+    const p0 = previewResume('v', { onWait })
+    await vi.advanceTimersByTimeAsync(600)
+    expect((await p0).ok).toBe(true)
+    expect(body(0)).toEqual({ resume: true })
+    expect(body(1)).toEqual({ resume: true })
+
+    const p1 = resumeOp('v', 'continue', 3, 'op-1', { onWait })
+    await vi.advanceTimersByTimeAsync(600)
+    expect((await p1).ok).toBe(true)
+    expect(body(2)).toEqual({ action: 'continue', confirmedLost: 3, id: 'op-1' })
+    expect(body(3)).toEqual(body(2))
+
+    const p2 = resumeOp('v', 'abandon', 'op-1', { onWait })
+    await vi.advanceTimersByTimeAsync(600)
+    expect((await p2).ok).toBe(true)
+    expect(body(4)).toEqual({ action: 'abandon', id: 'op-1' })
+    expect(body(5)).toEqual(body(4))
+
+    expect(fn).toHaveBeenCalledTimes(6)
+    expect(onWait.mock.calls).toEqual([[true], [false], [true], [false], [true], [false]])
+  })
+})

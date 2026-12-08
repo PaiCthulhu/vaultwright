@@ -2,6 +2,7 @@
 // devolve o resultado ou a chave i18n de um erro curto para a faixa mostrar.
 import type { PageComment } from '@/builder/types'
 import { commentVersion } from '@/lib/comment-version'
+import { withBusyRetry, type BusyOptions } from '@/lib/retry-busy'
 
 // O mesmo teto da API (`MAX_COMMENT_CHARS`), contado como ela conta: depois de normalizar
 // as quebras de linha e aparar.
@@ -30,6 +31,7 @@ export function commentErrorKey(method: Method, status: number): string {
   if (status === 404) return method === 'POST' ? 'comments.error.noteGone' : 'comments.error.gone'
   if (status === 409 && method === 'PATCH') return 'comments.error.conflict'
   if (status === 413) return 'comments.error.tooLong'
+  if (status === 429) return 'comments.error.busy'
   return 'comments.error.generic'
 }
 
@@ -44,7 +46,7 @@ function isComment(v: unknown): v is PageComment {
   )
 }
 
-async function call(
+async function attemptCall(
   slug: string, method: Method, payload: Record<string, unknown>,
 ): Promise<{ status: number; data: Record<string, unknown> | null }> {
   // AbortController + setTimeout (e não AbortSignal.timeout) para o relógio falso dos testes valer.
@@ -79,14 +81,19 @@ async function call(
   }
 }
 
+// Reenvia sozinha no 429: o servidor recusa antes de escrever, então repetir é seguro.
+const call = (
+  slug: string, method: Method, payload: Record<string, unknown>, busy?: BusyOptions,
+) => withBusyRetry(() => attemptCall(slug, method, payload), REQUEST_TIMEOUT_MS, busy)
+
 const failure = (method: Method, status: number): CommentFailure =>
   ({ ok: false, status, errorKey: commentErrorKey(method, status) })
 
 // `parent`: o caminho da nota (comentário principal) ou o de um comentário (resposta).
 export async function postComment(
-  slug: string, parent: string, body: string,
+  slug: string, parent: string, body: string, busy?: BusyOptions,
 ): Promise<CommentResult<{ comment: PageComment; replyTo: string | null }>> {
-  const { status, data } = await call(slug, 'POST', { parent, body })
+  const { status, data } = await call(slug, 'POST', { parent, body }, busy)
   if (status !== 201 || !data || !isComment(data.comment)) return failure('POST', status === 201 ? 0 : status)
   return { ok: true, comment: data.comment, replyTo: typeof data.replyTo === 'string' ? data.replyTo : null }
 }
@@ -94,19 +101,21 @@ export async function postComment(
 // `current`: o comentário como a faixa o mostra; a versão dele vai junto, e a API recusa
 // (409, com o comentário atual) se o arquivo mudou desde então.
 export async function patchComment(
-  slug: string, current: PageComment, body: string,
+  slug: string, current: PageComment, body: string, busy?: BusyOptions,
 ): Promise<CommentResult<{ comment: PageComment }>> {
   const { status, data } = await call(slug, 'PATCH', {
     path: current.path, body, version: commentVersion(current),
-  })
+  }, busy)
   if (status === 200 && data && isComment(data.comment)) return { ok: true, comment: data.comment }
   const fail = failure('PATCH', status === 200 ? 0 : status)
   if (status === 409 && data && isComment(data.comment)) fail.comment = data.comment
   return fail
 }
 
-export async function deleteComment(slug: string, path: string): Promise<CommentResult<{ deleted: number }>> {
-  const { status, data } = await call(slug, 'DELETE', { path })
+export async function deleteComment(
+  slug: string, path: string, busy?: BusyOptions,
+): Promise<CommentResult<{ deleted: number }>> {
+  const { status, data } = await call(slug, 'DELETE', { path }, busy)
   if (status !== 200 || !data) return failure('DELETE', status === 200 ? 0 : status)
   return { ok: true, deleted: typeof data.deleted === 'number' ? data.deleted : 0 }
 }

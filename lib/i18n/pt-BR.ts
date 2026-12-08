@@ -77,10 +77,12 @@ export const ptBR: Record<string, string> = {
   'properties.error.tooLong': 'O valor é grande demais.',
   'properties.error.unsupported': 'Esta propriedade não se edita aqui. Edite no Obsidian.',
   'properties.error.unavailable': 'A configuração de propriedades do vault não pôde ser lida. Tente de novo.',
+  'properties.error.busy': 'O servidor está ocupado. Tente de novo em instantes.',
   'properties.error.generic': 'Não deu certo. Tente de novo.',
   'properties.edit.label': 'Editar {key}',
   'properties.edit.open': 'Editar {key}: {value}',
   'properties.edit.saving': 'Salvando…',
+  'properties.edit.waiting': 'Aguarde, sua edição está sendo salva…',
   'properties.edit.replace': 'Substituir',
   'properties.edit.mismatch': 'O valor atual não é do tipo desta propriedade ({type}) e vai ser substituído.',
   'properties.edit.remove': 'Remover {value}',
@@ -133,6 +135,7 @@ export const ptBR: Record<string, string> = {
   'propertyOps.error.refused': 'A mudança foi recusada',
   'propertyOps.error.invalid': 'Pedido inválido',
   'propertyOps.error.unavailable': 'A configuração de propriedades do vault não pôde ser lida',
+  'propertyOps.error.busy': 'O servidor está ocupado. Tente de novo em instantes.',
   'propertyOps.error.generic': 'Algo deu errado; tente de novo',
   'propertyOps.error.unknownStart': 'Sem resposta do servidor; não dá para saber se a operação começou. Recarregue a página antes de tentar de novo',
   'propertyOps.refusal.name': 'Nome de propriedade inválido',
@@ -313,6 +316,7 @@ export const ptBR: Record<string, string> = {
   'comments.showAll': 'Ver todos ({count})',
   'comments.send': 'Enviar',
   'comments.sending': 'Enviando…',
+  'comments.waiting': 'Aguarde, seu comentário está sendo salvo…',
   'comments.newLabel': 'Novo comentário',
   'comments.replyLabel': 'Resposta',
   'comments.editLabel': 'Editar comentário',
@@ -329,6 +333,7 @@ export const ptBR: Record<string, string> = {
   'comments.error.gone': 'Este comentário não existe mais.',
   'comments.error.conflict': 'O comentário mudou enquanto você editava. Confira o texto e salve de novo.',
   'comments.error.tooLong': 'O comentário é grande demais.',
+  'comments.error.busy': 'O servidor está ocupado. Tente de novo em instantes.',
   'comments.error.generic': 'Não deu certo. Tente de novo.',
 
   // ── Dataview: filtros de galeria ──
@@ -428,6 +433,7 @@ export const ptBR: Record<string, string> = {
   'admin.buildAll.statusError': 'Erro',
   'admin.buildAll.errNetwork': 'Erro de rede',
   'admin.buildAll.failedReason': 'Falha no build: {reason}',
+  'admin.rebuild.tooMany': 'Muitos pedidos. Tente de novo em {n} s.',
 
   // ── Admin: painel de detalhe do vault ──
   'admin.vaultDetail.editTitle': 'Editar — {name}',
@@ -476,6 +482,9 @@ export const ptBR: Record<string, string> = {
   'login.submit': 'Entrar',
   'login.submitting': 'Entrando…',
   'login.invalid': 'Usuário ou senha inválidos',
+  'login.tooMany': 'Muitas tentativas. Tente de novo em {n} s.',
+  'login.network': 'Não deu para entrar: sem conexão. Tente de novo.',
+  'login.unavailable': 'Não deu para entrar agora. Tente de novo em instantes.',
 
   'admin.vaultDetail.buildFailedDefault': 'Falha no build',
 

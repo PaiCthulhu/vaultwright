@@ -30,7 +30,7 @@ vi.mock('@/lib/vault-config', () => ({
 }))
 
 import { POST } from '@/app/api/internal/rebuild/[slug]/route'
-import { REBUILD_TIMEOUT_MS } from '@/lib/rebuild'
+import { REBUILD_TIMEOUT_MS, setRebuildRest } from '@/lib/rebuild'
 
 const KEY = 'chave-de-teste'
 
@@ -65,9 +65,13 @@ const flush = async () => {
 beforeEach(() => {
   calls.length = 0
   process.env.INTERNAL_REBUILD_KEY = KEY
+  // Sem folga entre builds: a rota não passa opções ao runRebuild, então a regra é trocada para o
+  // processo inteiro. Estes testes tratam da espera pelo build, não da folga.
+  setRebuildRest(() => 0)
 })
 afterEach(() => {
   delete process.env.INTERNAL_REBUILD_KEY
+  setRebuildRest(null)
   vi.restoreAllMocks()
   vi.useRealTimers()
 })

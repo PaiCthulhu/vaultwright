@@ -834,6 +834,80 @@ describe('PropertiesBlock com edição: escalares', () => {
   })
 })
 
+// O servidor recusa com 429 antes de gravar, e o cliente reenvia sozinho: enquanto espera, a linha
+// diz que a edição aguarda. Respostas na hora, de uma fila (a última se repete), com o relógio falso.
+describe('PropertiesBlock com edição: servidor ocupado (429)', () => {
+  const BUSY = (retryAfterMs: number): Reply => ({ status: 429, body: { error: 'busy', retryAfterMs } })
+  let queue: Reply[] = []
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+  beforeEach(() => {
+    queue = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, method: String(init.method), body: JSON.parse(String(init.body)) })
+      const { status, body } = queue.length > 1 ? queue.shift()! : queue[0]
+      return { status, type: 'basic', json: async () => body } as unknown as Response
+    }))
+    vi.useFakeTimers()
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  function edit(el: HTMLElement) {
+    open(el, 'status')
+    typeIn(el, 'done')
+    press(el, 'Enter')
+  }
+
+  it('429 e depois 200: a linha diz que aguarda e termina com o valor novo', async () => {
+    queue = [BUSY(500), ok({ key: 'status', type: 'text', value: 'done', html: 'done' })]
+    const { container } = render(view([STATUS]))
+    edit(container)
+    await tick(0)
+
+    const row = rowOf(container, 'status')
+    expect(row.classList.contains('is-saving')).toBe(true)
+    expect(row.classList.contains('is-waiting')).toBe(true)
+    expect(row.querySelector('.vault-prop-saving')!.textContent).toBe('Aguarde, sua edição está sendo salva…')
+    expect(valueText(container, 'status')).toBe('done')
+
+    await tick(500)
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(calls[0])
+    const after = rowOf(container, 'status')
+    expect(after.classList.contains('is-waiting')).toBe(false)
+    expect(after.classList.contains('is-saving')).toBe(false)
+    expect(after.querySelector('.vault-prop-saving')).toBeNull()
+    expect(valueText(container, 'status')).toBe('done')
+    expect(alertOf(container, 'status')).toBeNull()
+  })
+
+  it('429 até o prazo: a linha volta ao valor de antes, com o erro "ocupado"', async () => {
+    queue = [BUSY(5000)]
+    const { container } = render(view([STATUS]))
+    edit(container)
+    await tick(0)
+    expect(rowOf(container, 'status').classList.contains('is-waiting')).toBe(true)
+
+    await tick(30_000)
+    const row = rowOf(container, 'status')
+    expect(row.classList.contains('is-waiting')).toBe(false)
+    expect(row.classList.contains('is-saving')).toBe(false)
+    expect(valueText(container, 'status')).toBe('todo')
+    expect(alertOf(container, 'status')!.textContent).toBe('O servidor está ocupado. Tente de novo em instantes.')
+  })
+
+  it('desmontar durante a espera: nenhuma requisição nova', async () => {
+    queue = [BUSY(1000)]
+    const { container, unmount } = render(view([STATUS]))
+    edit(container)
+    await tick(0)
+    expect(rowOf(container, 'status').classList.contains('is-waiting')).toBe(true)
+    unmount()
+    await tick(10_000)
+    expect(calls).toHaveLength(1)
+  })
+})
+
 describe('PropertiesBlock sem edição', () => {
   it('nenhum controle de edição no bloco', () => {
     const SCORE = { ...MISMATCH, key: 'score' }

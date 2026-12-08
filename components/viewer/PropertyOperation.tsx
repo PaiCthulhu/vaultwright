@@ -7,12 +7,15 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
+import { useBusyOptions } from '@/components/shared/useBusyOptions'
+import { useUnmountSignal } from '@/components/shared/useUnmountSignal'
 import type { CreatableFormat, FailureCode, OpPreview, OpStatus, PropertyOp } from '@/lib/property-ops'
 import type { BaseConfigState, ConfigChange } from '@/lib/property-config'
 import {
   fetchBaseConfig, fetchOperation, patchBaseConfig, previewOp, previewResume, resumeOp, startOp, watchOperation,
   type OpsFailure, type OpsResult,
 } from '@/lib/property-ops-client'
+import type { BusyOptions } from '@/lib/retry-busy'
 import { foldKey } from '@/lib/nfc'
 
 type TFunc = (key: string, vars?: Record<string, string | number>) => string
@@ -112,7 +115,15 @@ export interface BaseOps {
   dismiss(): void
   config: BaseConfigState | null
   loadConfig(): Promise<OpsFailure | null>
+  /** A falha a mostrar, ou null (gravou, ou o bloco saiu da tela enquanto esperava para reenviar). */
   changeConfig(change: ConfigChange): Promise<OpsFailure | null>
+  /** Uma mudança da configuração ou um pedido de operação espera para reenviar (o servidor respondeu 429). */
+  waiting: boolean
+  /**
+   * As opções do reenvio para um pedido que escreve: liga `waiting` durante a espera, e a espera acaba
+   * quando o bloco sai da tela (`signal`). Uma por pedido.
+   */
+  retry(): Required<BusyOptions>
 }
 
 const IDLE_FAILURE: OpsFailure = { ok: false, status: 0, errorKey: 'propertyOps.error.generic' }
@@ -148,6 +159,14 @@ export function useBaseOps(slug: string, manage: { base: string; operation?: OpS
     })
   }, [slug])
 
+  // Quantos pedidos esperam para reenviar agora (uma visibilidade e uma ordem podem esperar juntas).
+  const [waitCount, setWaitCount] = useState(0)
+  const busyOptions = useBusyOptions()
+  const retry = useCallback(
+    () => busyOptions(w => setWaitCount(n => (w ? n + 1 : Math.max(0, n - 1)))),
+    [busyOptions],
+  )
+
   const [config, setConfig] = useState<BaseConfigState | null>(null)
   const configRef = useRef<BaseConfigState | null>(null)
 
@@ -162,7 +181,11 @@ export function useBaseOps(slug: string, manage: { base: string; operation?: OpS
   const changeConfig = useCallback(async (change: ConfigChange): Promise<OpsFailure | null> => {
     const current = configRef.current
     if (!current) return IDLE_FAILURE
-    const r = await patchBaseConfig(slug, base, current.version, change)
+    const opts = retry()
+    const r = await patchBaseConfig(slug, base, current.version, change, opts)
+    // O bloco saiu da tela durante a espera: nada vai para o estado, e quem pediu não tem o que
+    // desfazer numa tela que já sumiu.
+    if (opts.signal.aborted) return null
     if (r.ok) {
       configRef.current = r.data
       setConfig(r.data)
@@ -176,7 +199,7 @@ export function useBaseOps(slug: string, manage: { base: string; operation?: OpS
       setConfig(next)
     }
     return r
-  }, [slug, base])
+  }, [slug, base, retry])
 
   if (!manage) return null
   const mine = status && sameBase(status.base, base) ? status : null
@@ -184,7 +207,7 @@ export function useBaseOps(slug: string, manage: { base: string; operation?: OpS
   if (mine && (mine.state === 'running' || mine.state === 'incomplete')) shown = mine
   else if (mine?.state === 'done' && follow && !dismissed) shown = mine
   return {
-    slug, base, status, shown, config, loadConfig, changeConfig, refresh,
+    slug, base, status, shown, config, loadConfig, changeConfig, refresh, retry, waiting: waitCount > 0,
     started(s) {
       setStatus(s)
       setFollow(true)
@@ -198,16 +221,17 @@ export function useBaseOps(slug: string, manage: { base: string; operation?: OpS
 
 // ─── Prévia → confirmação → início ────────────────────────────────────────────
 
+// Cada pedido recebe as opções do reenvio no 429 (`BaseOps.retry`), e as passa ao cliente.
 export interface FlowSpec {
   title: string
   /** Sem prévia (Abandonar): a confirmação mostra só `note`. */
-  preview?: () => Promise<OpsResult<OpPreview>>
+  preview?: (busy: BusyOptions) => Promise<OpsResult<OpPreview>>
   note?: string
   /** Sem prévia, a nota vem de uma leitura (Abandonar: quantas notas ficam); enquanto lê, "Conferindo". */
-  loadNote?: () => Promise<string>
+  loadNote?: (busy: BusyOptions) => Promise<string>
   /** Operação de opção: `exists` e `name` falam da opção. */
   option?: boolean
-  start: (confirmedLost: number) => Promise<OpsResult<OpStatus>>
+  start: (confirmedLost: number, busy: BusyOptions) => Promise<OpsResult<OpStatus>>
 }
 /**
  * A prévia e o início de uma operação de estrutura da base, para `useOpFlow`: o menu da propriedade
@@ -218,8 +242,8 @@ export function opFlowSpec(ops: BaseOps, op: PropertyOp, title: string): FlowSpe
   return {
     title,
     option: isOptionOp(op),
-    preview: () => previewOp(ops.slug, ops.base, op),
-    start: lost => startOp(ops.slug, ops.base, op, lost),
+    preview: busy => previewOp(ops.slug, ops.base, op, busy),
+    start: (lost, busy) => startOp(ops.slug, ops.base, op, lost, busy),
   }
 }
 
@@ -238,28 +262,64 @@ export interface Flow {
 // em `ops` mesmo que a tela tenha desistido de esperar (Cancelar, Esc), senão a operação rodaria
 // sem faixa. Um início recusado por estado relê o estado da operação; um sem resposta o relê antes
 // de reabrir a confirmação, porque o primeiro pode já ter começado ou até terminado.
+//
+// Cada pedido leva as opções do reenvio de `ops` (o aviso de aguarde do bloco) com uma espera
+// própria: desistir (Cancelar, Esc, o menu ou o formulário que fecha, outro pedido no lugar) ou o
+// componente sair da tela a interrompe, e nenhuma tentativa nova começa. Uma tentativa que já está no
+// servidor corre até o fim e vale como sempre valeu. Com o bloco fora da tela, a resposta não vai para
+// o estado nem pede mais nada.
+//
+// A confirmação que sai da tela sem `cancel` (a edição de uma opção fechada com Esc) continua em
+// `ref`: um início aceito depois disso ainda chama `after`, que é de quem a abriu (a edição avisa o
+// menu, que fecha). O estado deste componente, esse sim, não muda mais depois de ele sair da tela.
 export function useOpFlow(ops: BaseOps, after?: () => void) {
   const { t } = useI18n()
   const [flow, setFlowState] = useState<Flow | null>(null)
   const ref = useRef<Flow | null>(null)
+  const unmounted = useUnmountSignal()
   const setFlow = (f: Flow | null) => {
     ref.current = f
-    setFlowState(f)
+    if (!unmounted().aborted) setFlowState(f)
+  }
+
+  // A espera do pedido em curso: abortada ao desistir, num pedido novo e quando o componente sai da tela.
+  const waitRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const signal = unmounted()
+    const stop = () => waitRef.current?.abort()
+    signal.addEventListener('abort', stop, { once: true })
+    return () => signal.removeEventListener('abort', stop)
+  }, [unmounted])
+
+  // As opções de um pedido novo: o aviso do bloco e o `signal` desta espera. `block` diz se o bloco
+  // saiu da tela (aí o componente saiu junto, e esta espera também acabou).
+  function request(): { busy: Required<BusyOptions>; block: AbortSignal } {
+    waitRef.current?.abort()
+    const ctrl = new AbortController()
+    waitRef.current = ctrl
+    const { signal: block, onWait } = ops.retry()
+    if (block.aborted || unmounted().aborted) ctrl.abort()
+    return { busy: { signal: ctrl.signal, onWait }, block }
   }
 
   async function ask(spec: FlowSpec) {
+    const { busy, block } = request()
     if (!spec.preview) {
       if (!spec.loadNote) {
         setFlow({ spec, phase: 'confirm', preview: null, error: null })
         return
       }
       setFlow({ spec, phase: 'analyzing', preview: null, error: null })
-      const note = await spec.loadNote()
+      const note = await spec.loadNote(busy)
+      // Desistiu ou saiu da tela: a nota não tem mais onde aparecer.
+      if (busy.signal.aborted) return
       if (ref.current?.spec === spec) setFlow({ spec, phase: 'confirm', preview: null, error: null, note })
       return
     }
     setFlow({ spec, phase: 'analyzing', preview: null, error: null })
-    const r = await spec.preview()
+    const r = await spec.preview(busy)
+    // Desistiu durante a espera de um 429: nenhuma tentativa nova começou, e não há o que mostrar.
+    if (block.aborted || (busy.signal.aborted && !r.ok && r.status === 0)) return
     if (!r.ok && (r.status === 404 || r.status === 409)) ops.refresh()
     if (ref.current?.spec !== spec) return
     setFlow(r.ok
@@ -271,8 +331,10 @@ export function useOpFlow(ops: BaseOps, after?: () => void) {
     const f = ref.current
     if (!f || f.phase !== 'confirm' || f.preview?.refusal) return
     const before = ops.status
+    const { busy, block } = request()
     setFlow({ ...f, phase: 'starting', error: null })
-    const r = await f.spec.start(f.preview?.lost ?? 0)
+    const r = await f.spec.start(f.preview?.lost ?? 0, busy)
+    if (block.aborted) return
     const begun = (s: OpStatus) => {
       ops.started(s)
       if (ref.current?.spec !== f.spec) return
@@ -280,6 +342,10 @@ export function useOpFlow(ops: BaseOps, after?: () => void) {
       after?.()
     }
     if (r.ok) return begun(r.data)
+    // Sem resposta. Depois de desistir, o cliente devolve o mesmo `status: 0` para a espera de um 429
+    // interrompida (nada foi aceito) e para uma tentativa que estava no servidor e ficou sem resposta
+    // (prazo, rede), que pode ter valido. Nos dois casos o estado é relido: é uma leitura, não uma
+    // tentativa nova. Com a confirmação já fechada, só `begun` age, e só se o início valeu.
     if (r.status === 0) {
       const unknown = () => {
         if (ref.current?.spec === f.spec) {
@@ -305,7 +371,13 @@ export function useOpFlow(ops: BaseOps, after?: () => void) {
     setFlow({ ...f, phase: 'confirm', preview: r.preview ?? f.preview, error: failureText(t, r, f.spec.option) })
   }
 
-  return { flow, ask, confirm, cancel: () => setFlow(null) }
+  // Desistir fecha a confirmação e interrompe a espera de um 429.
+  const cancel = () => {
+    waitRef.current?.abort()
+    setFlow(null)
+  }
+
+  return { flow, ask, confirm, cancel }
 }
 
 /** A confirmação, com as contagens da prévia. Sem prévia (falhou), não oferece Confirmar. */
@@ -367,6 +439,7 @@ function closeTarget(from: HTMLElement | null, op: PropertyOp | undefined): HTML
 
 export function PropertyOperation({ ops }: { ops: BaseOps }) {
   const { t } = useI18n()
+  const unmounted = useUnmountSignal()
   const stripRef = useRef<HTMLDivElement>(null)
   const resumeRef = useRef<HTMLButtonElement>(null)
   const abandonRef = useRef<HTMLButtonElement>(null)
@@ -462,8 +535,10 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
   // O 409 `other-operation` e o 404 `no-pending` deixam o aviso; o `useOpFlow` já relê o estado (404,
   // e 409 sem prévia). Vale para o pedido e para a prévia do que falta, lida ao abrir a confirmação: a
   // operação que sumiu antes do clique já responde 404 `no-pending` ali.
+  // Com a faixa fora da tela, nada vai para o estado.
   const withNotice = async <T,>(p: Promise<OpsResult<T>>) => {
     const r = await p
+    if (unmounted().aborted) return r
     if (!r.ok && ((r.status === 409 && r.code === 'other-operation') || (r.status === 404 && r.code === 'no-pending'))) {
       setNotice(r.errorKey)
       setNoticeFor(undefined)
@@ -474,21 +549,21 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     title: t('propertyOps.confirm.continue'),
     // A recusa de um renomear opção (o nome novo virou opção enquanto parada) fala da opção.
     option: s.op !== undefined && isOptionOp(s.op),
-    preview: () => withNotice(previewResume(ops.slug)),
-    start: lost => withNotice(resumeOp(ops.slug, 'continue', lost, s.id ?? null)),
+    preview: busy => withNotice(previewResume(ops.slug, busy)),
+    start: (lost, busy) => withNotice(resumeOp(ops.slug, 'continue', lost, s.id ?? null, busy)),
   })
   // Quantas notas ficam sem a operação vem da prévia do que falta (`left`: as que não estão no
   // estado final). Sem ela, um texto sem número.
   const abandon = () => void ask({
     title: t('propertyOps.confirm.abandon'),
-    loadNote: async () => {
-      const r = await withNotice(previewResume(ops.slug))
-      if (!r.ok && (r.status === 404 || r.status === 409)) ops.refresh()
+    loadNote: async busy => {
+      const r = await withNotice(previewResume(ops.slug, busy))
+      if (!r.ok && (r.status === 404 || r.status === 409) && !unmounted().aborted) ops.refresh()
       return r.ok && typeof r.data.left === 'number'
         ? t('propertyOps.confirm.left', { n: r.data.left })
         : t('propertyOps.confirm.leftUnknown')
     },
-    start: () => withNotice(resumeOp(ops.slug, 'abandon', s.id ?? null)),
+    start: (_lost, busy) => withNotice(resumeOp(ops.slug, 'abandon', s.id ?? null, busy)),
   })
   const { op } = s
   const close = () => {

@@ -5,6 +5,7 @@
 import type { OpPreview, OpStatus, PropertyOp } from '@/lib/property-ops'
 import type { BaseConfigJson, BaseConfigState, ConfigChange, OptionItem } from '@/lib/property-config'
 import { isChipColor } from '@/lib/property-color'
+import { withBusyRetry, type BusyOptions } from '@/lib/retry-busy'
 
 const STATE_TIMEOUT_MS = 10_000
 const CONFIG_TIMEOUT_MS = 30_000
@@ -21,7 +22,7 @@ const KEY_PREFIX = 'propertyOps.error.'
 /** Toda chave de erro que as chamadas podem devolver. */
 export const OPS_ERROR_KEYS: readonly string[] = [
   'network', 'session', 'forbidden', 'gone', 'no-pending', 'conflict', 'options', 'lost', 'operation', 'running',
-  'pending', 'other-operation', 'refused', 'invalid', 'unavailable', 'generic',
+  'pending', 'other-operation', 'refused', 'invalid', 'unavailable', 'busy', 'generic',
 ].map(k => KEY_PREFIX + k)
 
 export interface OpsFailure {
@@ -106,6 +107,7 @@ function errorKey(status: number, code: string | undefined): string {
       }
       return KEY_PREFIX + 'conflict'
     case 422: return KEY_PREFIX + 'refused'
+    case 429: return KEY_PREFIX + 'busy'
     case 400: case 413: case 415: return KEY_PREFIX + 'invalid'
     case 503: return KEY_PREFIX + 'unavailable'
     default: return KEY_PREFIX + 'generic'
@@ -138,9 +140,13 @@ async function request(
 
 async function call<T>(
   url: string, init: RequestInit, timeoutMs: number, okStatus: number[], valid: (v: unknown) => v is T,
-  normalize: (v: T) => T = v => v,
+  normalize: (v: T) => T,
+  // Obrigatório: `false` nas leituras (não reenviam num 429); as opções de quem chama nas escritas.
+  retry: BusyOptions | false,
 ): Promise<OpsResult<T>> {
-  const { status, data } = await request(url, init, timeoutMs)
+  const { status, data } = retry
+    ? await withBusyRetry(() => request(url, init, timeoutMs), timeoutMs, retry)
+    : await request(url, init, timeoutMs)
   if (okStatus.includes(status)) {
     return valid(data) ? { ok: true, data: normalize(data) } : { ok: false, status, errorKey: KEY_PREFIX + 'generic' }
   }
@@ -161,42 +167,45 @@ const post = (body: unknown): RequestInit => ({
 })
 
 export const fetchOperation = (slug: string): Promise<OpsResult<OpStatus>> =>
-  call(root(slug) + '/property-ops', {}, STATE_TIMEOUT_MS, [200], isOpStatus, statusOf)
+  call(root(slug) + '/property-ops', {}, STATE_TIMEOUT_MS, [200], isOpStatus, statusOf, false)
 
-export const previewOp = (slug: string, base: string, op: PropertyOp): Promise<OpsResult<OpPreview>> =>
-  call(root(slug) + '/property-ops/preview', post({ base, op }), ANALYSIS_TIMEOUT_MS, [200], isOpPreview, previewOf)
+export const previewOp = (slug: string, base: string, op: PropertyOp, busy?: BusyOptions): Promise<OpsResult<OpPreview>> =>
+  call(root(slug) + '/property-ops/preview', post({ base, op }), ANALYSIS_TIMEOUT_MS, [200], isOpPreview, previewOf, busy ?? {})
 
-export const previewResume = (slug: string): Promise<OpsResult<OpPreview>> =>
-  call(root(slug) + '/property-ops/preview', post({ resume: true }), ANALYSIS_TIMEOUT_MS, [200], isOpPreview, previewOf)
+export const previewResume = (slug: string, busy?: BusyOptions): Promise<OpsResult<OpPreview>> =>
+  call(root(slug) + '/property-ops/preview', post({ resume: true }), ANALYSIS_TIMEOUT_MS, [200], isOpPreview, previewOf, busy ?? {})
 
 export const startOp = (
-  slug: string, base: string, op: PropertyOp, confirmedLost: number,
+  slug: string, base: string, op: PropertyOp, confirmedLost: number, busy?: BusyOptions,
 ): Promise<OpsResult<OpStatus>> =>
-  call(root(slug) + '/property-ops', post({ base, op, confirmedLost }), ANALYSIS_TIMEOUT_MS, [202], isOpStatus, statusOf)
+  call(root(slug) + '/property-ops', post({ base, op, confirmedLost }), ANALYSIS_TIMEOUT_MS, [202], isOpStatus, statusOf, busy ?? {})
 
 /**
  * Continuar leva a perda confirmada na prévia do que falta; Abandonar, só a ação. Os dois levam o
  * `id` da operação que a tela leu (`null` para a pendência sem identidade): se a pendência atual é
  * outra, o servidor recusa com 409 `other-operation`.
  */
-export function resumeOp(slug: string, action: 'continue', confirmedLost: number, id: string | null): Promise<OpsResult<OpStatus>>
-export function resumeOp(slug: string, action: 'abandon', id: string | null): Promise<OpsResult<OpStatus>>
+export function resumeOp(slug: string, action: 'continue', confirmedLost: number, id: string | null, busy?: BusyOptions): Promise<OpsResult<OpStatus>>
+export function resumeOp(slug: string, action: 'abandon', id: string | null, busy?: BusyOptions): Promise<OpsResult<OpStatus>>
 export function resumeOp(
-  slug: string, action: 'continue' | 'abandon', a: number | string | null, b?: string | null,
+  slug: string, action: 'continue' | 'abandon', a: number | string | null, b?: string | null | BusyOptions,
+  c?: BusyOptions,
 ): Promise<OpsResult<OpStatus>> {
-  const body = action === 'continue' ? { action, confirmedLost: a, id: b } : { action, id: a }
-  return call(root(slug) + '/property-ops/resume', post(body), ANALYSIS_TIMEOUT_MS, [200, 202], isOpStatus, statusOf)
+  const isContinue = action === 'continue'
+  const body = isContinue ? { action, confirmedLost: a, id: b } : { action, id: a }
+  const busy = isContinue ? c : (typeof b === 'object' && b !== null ? b : undefined)
+  return call(root(slug) + '/property-ops/resume', post(body), ANALYSIS_TIMEOUT_MS, [200, 202], isOpStatus, statusOf, busy ?? {})
 }
 
 export const fetchBaseConfig = (slug: string, base: string): Promise<OpsResult<BaseConfigState>> =>
-  call(root(slug) + '/property-config?base=' + encodeURIComponent(base), {}, CONFIG_TIMEOUT_MS, [200], isBaseConfigState, configOf)
+  call(root(slug) + '/property-config?base=' + encodeURIComponent(base), {}, CONFIG_TIMEOUT_MS, [200], isBaseConfigState, configOf, false)
 
 export const patchBaseConfig = (
-  slug: string, base: string, version: string, change: ConfigChange,
+  slug: string, base: string, version: string, change: ConfigChange, busy?: BusyOptions,
 ): Promise<OpsResult<BaseConfigState>> =>
   call(root(slug) + '/property-config', {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ base, version, change }),
-  }, CONFIG_TIMEOUT_MS, [200], isBaseConfigState, configOf)
+  }, CONFIG_TIMEOUT_MS, [200], isBaseConfigState, configOf, busy ?? {})
 
 /**
  * Acompanha a operação do vault: pergunta o estado a cada `POLL_FAST_MS` nos primeiros

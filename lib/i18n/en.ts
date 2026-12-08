@@ -78,10 +78,12 @@ export const en: Record<string, string> = {
   'properties.error.tooLong': 'The value is too long.',
   'properties.error.unsupported': "This property can't be edited here. Edit it in Obsidian.",
   'properties.error.unavailable': "The vault's property settings couldn't be read. Try again.",
+  'properties.error.busy': 'The server is busy. Try again in a moment.',
   'properties.error.generic': 'That did not work. Try again.',
   'properties.edit.label': 'Edit {key}',
   'properties.edit.open': 'Edit {key}: {value}',
   'properties.edit.saving': 'Saving…',
+  'properties.edit.waiting': 'Hold on, your edit is being saved…',
   'properties.edit.replace': 'Replace',
   'properties.edit.mismatch': "The current value doesn't match this property's type ({type}) and will be replaced.",
   'properties.edit.remove': 'Remove {value}',
@@ -134,6 +136,7 @@ export const en: Record<string, string> = {
   'propertyOps.error.refused': 'The change was refused',
   'propertyOps.error.invalid': 'Invalid request',
   'propertyOps.error.unavailable': "The vault's property settings could not be read",
+  'propertyOps.error.busy': 'The server is busy. Try again in a moment.',
   'propertyOps.error.generic': 'Something went wrong; try again',
   'propertyOps.error.unknownStart': 'No answer from the server, so there is no telling whether the operation started. Reload the page before trying again',
   'propertyOps.refusal.name': 'Invalid property name',
@@ -314,6 +317,7 @@ export const en: Record<string, string> = {
   'comments.showAll': 'Show all ({count})',
   'comments.send': 'Send',
   'comments.sending': 'Sending…',
+  'comments.waiting': 'Hold on, your comment is being saved…',
   'comments.newLabel': 'New comment',
   'comments.replyLabel': 'Reply',
   'comments.editLabel': 'Edit comment',
@@ -330,6 +334,7 @@ export const en: Record<string, string> = {
   'comments.error.gone': 'This comment no longer exists.',
   'comments.error.conflict': 'The comment changed while you were editing. Check the text and save again.',
   'comments.error.tooLong': 'The comment is too large.',
+  'comments.error.busy': 'The server is busy. Try again in a moment.',
   'comments.error.generic': 'That did not work. Try again.',
 
   // ── Dataview: gallery filters ──
@@ -429,6 +434,7 @@ export const en: Record<string, string> = {
   'admin.buildAll.statusError': 'Error',
   'admin.buildAll.errNetwork': 'Network error',
   'admin.buildAll.failedReason': 'Build failed: {reason}',
+  'admin.rebuild.tooMany': 'Too many requests. Try again in {n} s.',
 
   // ── Admin: vault detail panel ──
   'admin.vaultDetail.editTitle': 'Edit — {name}',
@@ -477,6 +483,9 @@ export const en: Record<string, string> = {
   'login.submit': 'Sign in',
   'login.submitting': 'Signing in…',
   'login.invalid': 'Invalid username or password',
+  'login.tooMany': 'Too many attempts. Try again in {n} s.',
+  'login.network': "Couldn't sign in: no connection. Try again.",
+  'login.unavailable': "Couldn't sign in right now. Try again in a moment.",
 
   'admin.vaultDetail.buildFailedDefault': 'Build failed',
 

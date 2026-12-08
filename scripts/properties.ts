@@ -222,7 +222,7 @@ async function runCommand(command: string, vault: VaultConfig, values: Record<st
     }
     const changed = await relinkBase(vault, base, entry)
     out(changed ? 'Entrada religada.' : 'Nada a mudar.')
-    return changed ? ((await waitBuild(out, runRebuild(vault.slug))) ? 0 : 1) : 0
+    return changed ? ((await waitBuild(out, runRebuild(vault.slug, { wait: true }))) ? 0 : 1) : 0
   }
 
   const op = buildOp(command, values)

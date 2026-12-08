@@ -156,6 +156,9 @@ export function isUserBusy(doc: Document, lastInteractionAt: number, now: number
     '.vault-properties .vault-prop-keymenu.is-open, .vault-properties .vault-prop-add.is-open, ' +
     '.vault-properties .vault-prop-op.is-confirming, .vault-properties .is-reordering',
   )) return true
+  // Uma escrita esperando para reenviar (o servidor respondeu 429) mostra o aviso de aguarde com
+  // `.is-waiting`: o refresh não vem no meio da espera.
+  if (doc.querySelector('.vault-properties .is-waiting, .vault-comments .is-waiting')) return true
   const el = doc.activeElement
   if (!el || now - lastInteractionAt >= BUSY_QUIET_MS) return false
   const tag = el.tagName
