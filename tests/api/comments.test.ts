@@ -196,11 +196,7 @@ describe('POST: criar', () => {
     expect(err).toHaveBeenCalled()
   })
 
-  // Tempo limite próprio: aqui a leitura de arquivo recém-criado é o assunto, não sobra (a resposta
-  // lê o principal que acabou de ser criado e o build lê os dois), e cada primeira leitura espera o
-  // antivírus (ver `captureWrite`). Com a máquina carregada o teste levou até 4,6 s, perto dos 5 s
-  // padrão, e uma só dessas leituras já chegou a 9 s.
-  it('o comentário devolvido é igual ao que o build grava depois', { timeout: 20_000 }, async () => {
+  it('o comentário devolvido é igual ao que o build grava depois', async () => {
     write('Mapa.canvas', '{"nodes":[],"edges":[]}')
     const body = 'Veja [[Outra]], [[Notas/Outra|a outra]], [[Mapa]] e [[Não Existe]].\n<b>cru</b>\n\n```dataviewjs\ndv.paragraph(1)\n```'
     const c = await create(MOTHER, body)
