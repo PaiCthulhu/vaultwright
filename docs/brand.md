@@ -55,6 +55,7 @@ The app icon (`app/icon.svg`, `app/favicon.ico`, `app/apple-icon.png`) is the sm
 | `public/brand/mark-small.svg`, `mark-small-light.svg` | the small symbol, same pair |
 | `public/brand/mark-mono.svg` | the full symbol in one color (`currentColor`), for print or a single-ink use |
 | `public/brand/lockup.svg`, `lockup-light.svg` | the symbol with the name beside it; the name is drawn as outlines, so the file needs no font |
+| `docs/brand/github-preview.svg`, `github-preview.png` | the repository's social preview (1280×640), the card a link to the repository shows; the app doesn't serve it, and GitHub takes the PNG by hand, in the repository settings |
 
 ### Rules of use
 

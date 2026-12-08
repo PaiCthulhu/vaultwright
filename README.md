@@ -83,7 +83,7 @@ There are great tools for publishing Obsidian vaults — [Quartz](https://quartz
 
 ## Screenshots
 
-> The screenshots show a made-up vault. They live in `docs/screenshots/`.
+> The screenshots show a made-up vault, kept in `examples/vaults/`. They live in `docs/screenshots/`.
 
 | Vault list | Page with banner + properties |
 | --- | --- |
@@ -161,6 +161,8 @@ Then edit it **or** add vaults from the admin UI (step 6).
 ```
 
 > `path` is an absolute path on the machine running the app. `vaults.config.json` therefore contains machine-specific paths — consider keeping a `vaults.config.example.json` in git and gitignoring the real one if you share the repo.
+
+No vault at hand? `examples/vaults/` holds three small made-up ones, the same that appear in the screenshots: `lantern-coast` (a setting with places, people, factions and session recaps; its card image is `assets/night-over-the-coast.png`), `ashen-road` and `house-rules` (card image `assets/cover.png` in both). Point `path` at the absolute path of one of those folders.
 
 ### 5. Build a vault
 
@@ -350,5 +352,6 @@ lib/          # auth, db, vault data loaders, helpers
 data/         # build output per vault (gitignored)
 scripts/      # seed-admin, properties
 docs/         # roadmap, properties, screenshots
+examples/     # made-up vaults to try the app with
 vaults.config.json   # vault definitions
 ```
