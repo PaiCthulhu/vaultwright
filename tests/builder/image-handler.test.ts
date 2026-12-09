@@ -5,6 +5,7 @@ import os from 'os'
 import { ImageHandler, isValidImagePath } from '../../builder/image-handler'
 import { safePagePath } from '../../lib/pending-page'
 import { toPageProperty } from '../../builder/plugins/properties'
+import { renderCaptions } from '../../builder/plugins/captions'
 import { EMPTY_PROPERTY_CONFIG } from '../../builder/property-types'
 
 const TMP = path.join(os.tmpdir(), 'image-handler-test-' + Math.random().toString(36).slice(2))
@@ -45,17 +46,79 @@ describe('ImageHandler', () => {
     expect(handler.assets()).toEqual(['Imagens/fora.png'])
   })
 
-  it('assets() guarda a forma normalizada, sem duplicar', () => {
+  it('assets() guarda a forma normalizada, sem duplicar, e a URL da imagem achada é essa forma', () => {
     const vault = path.join(TMP, 'vault')
     fs.mkdirSync(path.join(vault, 'Imagens'), { recursive: true })
     fs.writeFileSync(path.join(vault, 'Imagens', 'a.png'), 'x')
     const handler = new ImageHandler(vault, 'v', new Map())
 
-    const url = handler.resolve('Imagens/../Imagens/a.png')
+    expect(handler.resolve('Imagens/../Imagens/a.png')).toBe('/vault-assets/v/Imagens/a.png')
+    expect(handler.resolve('./Imagens/a.png')).toBe('/vault-assets/v/Imagens/a.png')
+    expect(handler.resolve('Imagens//a.png')).toBe('/vault-assets/v/Imagens/a.png')
     handler.resolve('Imagens/a.png')
 
-    expect(url).toBe('/vault-assets/v/Imagens/../Imagens/a.png') // a URL não muda
     expect(handler.assets()).toEqual(['Imagens/a.png'])
+  })
+
+  // O navegador resolve `.` e `..` no `src` antes de pedir: `/vault-assets/v/../../api/x` vira um GET
+  // a `/api/x`, com o cookie de quem lê. Ele também lê `%2e` como ponto e tira tab e quebra de linha
+  // de qualquer lugar da URL. O `URL` do Node segue a mesma norma e é o juiz aqui.
+  const pathname = (url: string) => new URL(url, 'https://host/').pathname
+  const DOT_PATHS = [
+    '../../api/x.png',
+    '..\\..\\api\\x.png',
+    '%2e%2e/%2E%2e/api/x.png',
+    '.%2e/.%2E/api/x.png',
+    '%2e./api/x.png',
+    '.\t./.\n./api/x.png',
+    'a/./../../x.png',
+    './../../api/x.png',
+    'Imagens/%2e/../../x.png',
+    // O caminho acaba no primeiro `?` ou `#`, e o espaço e os controles do fim somem.
+    '../../..#x.png',
+    '../..?x.png',
+    'a/../.. ',
+    '..\u0001',
+  ]
+
+  it('caminho com segmento de ponto que não acha imagem: a URL não sai de /vault-assets/<slug>/', () => {
+    const vault = path.join(TMP, 'vault')
+    fs.mkdirSync(vault, { recursive: true })
+    const handler = new ImageHandler(vault, 'v', new Map())
+
+    for (const p of DOT_PATHS) {
+      const url = handler.resolve(p)
+      expect(pathname(url).startsWith('/vault-assets/v/'), JSON.stringify(p)).toBe(true)
+      // Nada para o navegador resolver: o caminho que ele pede é o que está escrito.
+      expect(url.split('/').length, JSON.stringify(p)).toBe(pathname(url).split('/').length)
+    }
+    expect(handler.resolve('../../api/x.png')).toBe('/vault-assets/v/api/x.png')
+    expect(handler.resolve('..\\..\\api\\x.png?a=.png')).toBe('/vault-assets/v/api/x.png?a=.png')
+    expect(handler.assets()).toEqual([])
+  })
+
+  it('caminho sem segmento de ponto sai como estava, mesmo com ponto no nome', () => {
+    const vault = path.join(TMP, 'vault')
+    fs.mkdirSync(vault, { recursive: true })
+    const handler = new ImageHandler(vault, 'v', new Map())
+    for (const p of ['..a.png', 'a../b.png', '.../x.png', '.oculta/x.png', 'x%2ey.png', '%2e%2e%2e/x.png']) {
+      expect(handler.resolve(p), p).toBe('/vault-assets/v/' + p)
+    }
+  })
+
+  it('embed com segmento de ponto no corpo: o src não sai de /vault-assets/<slug>/', () => {
+    const vault = path.join(TMP, 'vault')
+    fs.mkdirSync(vault, { recursive: true })
+    const handler = new ImageHandler(vault, 'v', new Map())
+
+    // Só o que termina em extensão de imagem vira embed.
+    const images = DOT_PATHS.filter(p => p.trim().endsWith('.png'))
+    const md = images.map(p => `texto ![[${p}]] e ![[${p}|legenda|120]]`).join('\n\n')
+    const html = renderCaptions(md, p => handler.resolve(p))
+    const srcs = [...html.matchAll(/src="([^"]*)"/g)].map(m => m[1])
+
+    expect(srcs).toHaveLength(images.length * 2)
+    for (const src of srcs) expect(pathname(src).startsWith('/vault-assets/v/'), src).toBe(true)
   })
 
   it('caminho inválido não é procurado: nenhuma chamada a fs, nada em assets(), a URL de sempre', () => {

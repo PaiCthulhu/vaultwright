@@ -535,14 +535,16 @@ describe('trocar o formato: três grafias YAML de cada valor, todo par de format
     expect(rewritten).toBeGreaterThan(1000)
   })
 
-  it('Continuar: a nota já gravada é reconhecida mesmo quando o item novo parece imagem', () => {
+  // Separado nas vírgulas, o texto (que não cita imagem) daria o item `y.png`, que cita: o valor
+  // convertido segue a regra da API de valor (`valueCitesImage`), e a nota é falha.
+  it('o item novo que cita imagem é falha; Continuar ainda reconhece a nota já gravada pelo registro', () => {
     const plan = { kind: 'retype' as const, key: 'k', format: 'multi-select' as const, toType: 'multitext' as const, fromType: 'text' as const }
-    const once = planNote('---\nk: "y.png, x"\n---\n', plan)
-    expect(once).toMatchObject({ kind: 'write', value: ['y.png', 'x'] })
-    const written = once as { text: string; value: PropertyValue }
-    expect(planNote(written.text, plan, { value: written.value }).kind).toBe('same')
+    expect(planNote('---\nk: "y.png, x"\n---\n', plan)).toEqual({ kind: 'fail', reason: 'image-value' })
+    // Uma nota gravada por uma rodada de antes desta regra, que parou no meio.
+    const written = '---\nk:\n  - "y.png"\n  - "x"\n---\n'
+    expect(planNote(written, plan, { value: ['y.png', 'x'] }).kind).toBe('same')
     // Sem o registro, é uma nota que cita imagem.
-    expect(planNote(written.text, plan).kind).toBe('fail')
+    expect(planNote(written, plan).kind).toBe('fail')
   })
 
   it('um valor que outra pessoa gravou depois da queda é convertido', () => {

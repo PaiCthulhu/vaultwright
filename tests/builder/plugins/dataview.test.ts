@@ -746,7 +746,8 @@ describe('valores de propriedade (TASK-583)', () => {
     const rows = dqlTable('TABLE v FROM "Notes/Sonda"', stubs).rows
     const cell = String(rows[0][1])
     expect(cell).not.toMatch(/onerror/i)
-    expect(cell).toContain('<img src="x">')
+    // `x` é relativo mas não é imagem do vault: o src sai também.
+    expect(cell).toContain('<img>')
   })
 
   it('DQL LIST limpa o item', () => {

@@ -34,7 +34,7 @@ import type { BaseNote } from '@/builder/base-filter'
 import { baseTester, resolveBases, type BaseGroup } from '@/builder/bases'
 import { extractFrontmatter } from '@/builder/frontmatter'
 import { isInCommentsFolder, noteFamilyFields, resolveFamilies } from '@/builder/note-family'
-import { compareText, imageTarget, isHiddenProperty } from '@/builder/plugins/properties'
+import { compareText, imageTarget, isHiddenProperty, valueCitesImage } from '@/builder/plugins/properties'
 import {
   LIST_PROPERTY_TYPES,
   inferPropertyType,
@@ -439,6 +439,11 @@ const isEmptyValue = (raw: unknown): boolean =>
   raw === false ||
   (typeof raw === 'string' && raw.trim() === '') ||
   (Array.isArray(raw) && raw.length === 0)
+
+// O valor que a operação grava passa a citar imagem do vault, pela regra da API de valor
+// (`valueCitesImage`), sem que o de antes citasse. Um valor gravado pela API nunca cita, então o
+// que já citava veio do vault (Obsidian) e só é preservado.
+const introducesImage = (before: unknown, after: unknown): boolean => valueCitesImage(after) && !valueCitesImage(before)
 
 const citesImage = (raw: unknown): boolean =>
   (typeof raw === 'string' && imageTarget(raw) !== null) ||
@@ -986,6 +991,8 @@ function decideOp(a: Analysis, op: PropertyOp): Decision {
       if (op.kind === 'rename-option') {
         const to = nfc(op.to.trim())
         if (!isValidOptionName(to)) return refuse('name')
+        // O nome novo vira o valor das notas: a regra da API de valor (`valueCitesImage`).
+        if (valueCitesImage(to)) return refuse('name', 'o nome novo citaria imagem do vault')
         if (list.has(to)) return refuse('exists')
         // A cor do hash é a da grafia da linha na tela (a da operação), quando alguma nota a usa.
         const spelling = uses.some(u => u.key === op.key) ? op.key : uses[0]?.key ?? op.key
@@ -1159,6 +1166,10 @@ function planEdit(text: string, plan: OpPlan, done?: Done): NotePlan {
       if (!onDisk.mismatch && sameJson(onDisk.value, converted.value)) return SAME
       const valid = validateEditValue(target, converted.value)
       if (!valid.ok) return { kind: 'fail', reason: CODE_OF_TEXT.get(valid.error) ?? valid.error }
+      // O valor convertido não passa a citar imagem do vault (`introducesImage`): um texto separado
+      // nas vírgulas pode dar um item que é caminho de imagem (`y.png, x`), e itens que viram texto
+      // podem formar um embed.
+      if (introducesImage(raw, valid.value)) return fail('image-value')
       // Os segundos de uma data e hora só se perdem quando o resultado não os tem.
       const lost = converted.lost || (hasSeconds(raw) && !keepsSeconds(raw, valid.value))
       const r = fromEdit(editFrontmatterValue(text, key, { type: target, value: valid.value }), lost)
@@ -1203,6 +1214,10 @@ function planOptionEdit(text: string, data: Record<string, unknown>, from: strin
     edits.set(i, placed ? null : to)
     placed = true
   })
+  // A lista que a nota fica não passa a citar imagem do vault (`introducesImage`): itens que,
+  // colados, formam um embed (dois nomes de opção, ou um item que sai do meio).
+  const after = texts.flatMap((t, i) => (!edits.has(i) ? [t] : edits.get(i) == null ? [] : [edits.get(i)]))
+  if (introducesImage(texts, after)) return fail('image-value')
   const r = editListItems(text, key, edits)
   if (r.ok || r.reason !== 'unsupported') return fromEdit(r, to === null)
   // A lista inteira de novo, em bloco: só quando os outros itens são textos. Saem as aspas, os

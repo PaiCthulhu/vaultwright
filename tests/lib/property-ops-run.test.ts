@@ -192,6 +192,26 @@ describe('as cinco operações', () => {
     expect(runRebuild).toHaveBeenCalledTimes(1)
   })
 
+  // A conversão não pode passar a citar imagem: separado nas vírgulas, o texto `y.png, x` (que não
+  // cita) daria o item `y.png`, que cita.
+  it('trocar o tipo: a nota cujo valor convertido passaria a citar imagem do vault é falha, sem gravar', async () => {
+    const text = note('status: "y.png, x"\nrating: 8\n')
+    v.write('Games/N08.md', text)
+    const s = await run(v, { kind: 'retype', key: 'status', format: 'multi-select' })
+    expect(s).toMatchObject({ state: 'incomplete', failures: [{ path: 'Games/N08', reason: 'image-value' }] })
+    expect(v.read('Games/N08.md')).toBe(text)
+    expect(fm(v, 'Games/N01.md').status).toEqual(['todo'])
+  })
+
+  // O texto que já citava imagem veio do vault (a API não grava um assim): a conversão só o preserva.
+  it('trocar o tipo: texto do vault que já cita imagem converte como antes', async () => {
+    v.write('Games/N09.md', note('status: x ![[a.png]] y\nrating: 9\n'))
+    const s = await run(v, { kind: 'retype', key: 'status', format: 'multi-select' })
+    expect(s).toMatchObject({ state: 'done', failures: [] })
+    expect(fm(v, 'Games/N09.md').status).toEqual(['x ![[a.png]] y'])
+    expect(fm(v, 'Games/N01.md').status).toEqual(['todo'])
+  })
+
   it('duplicar: cópia logo depois da original, configuração copiada', async () => {
     const s = await run(v, { kind: 'duplicate', key: 'genre' })
     expect(s).toMatchObject({ state: 'done', failures: [] })

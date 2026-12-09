@@ -11,6 +11,18 @@ function isImage(filePath: string): boolean {
 // com `replace`, que reinicia o `lastIndex`.
 export const IMAGE_EMBED_RX = /!\[\[([^\]|]+?)((?:\|[^\]|]*)*)\]\]/g
 
+// O começo de um embed: `![[` e o alvo, até o primeiro `|`, `]` ou o fim do texto.
+const EMBED_OPEN_RX = /!\[\[([^\]|]+)/g
+
+/**
+ * O texto tem um embed de imagem, fechado ou não: todo embed que `renderCaptions` e a saída do
+ * DataviewJS trocam por imagem casa aqui, e também um que só se fecharia com o texto seguinte.
+ */
+export function hasImageEmbed(text: string): boolean {
+  for (const m of text.matchAll(EMBED_OPEN_RX)) if (isImage(m[1].trim())) return true
+  return false
+}
+
 // Um embed de imagem lido: o `src` já resolvido, a legenda (texto puro, como o alt do Obsidian) e o
 // tamanho, se a última parte for `120` ou `120x80`. Os valores vêm crus: quem grava escapa.
 export interface ImageEmbed {

@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { cleanUrl, hasDotSegment, isDotSegment } from './url-safety'
 
 // Caractere de controle (NUL incluído) ou caractere que o Windows recusa em nome de arquivo:
 // a mesma classe do `safePagePath` (lib/pending-page.ts), que um teste mantém igual. `/` e `\`
@@ -16,6 +17,17 @@ export function isValidImagePath(p: string): boolean {
   if (INVALID_PATH_CHARS.test(p)) return false
   if (Buffer.byteLength(p, 'utf8') > MAX_PATH_BYTES) return false
   return p.split(/[\\/]/).every(seg => Buffer.byteLength(seg, 'utf8') <= MAX_SEGMENT_BYTES)
+}
+
+// O caminho sem os segmentos de ponto, lidos como o navegador os lê (`hasDotSegment`); sem
+// nenhum, o mesmo texto. Com algum, o caminho sai como o navegador o leria (`cleanUrl`), e só a
+// parte antes do primeiro `?` ou `#` perde segmentos.
+function withoutDotSegments(p: string): string {
+  if (!hasDotSegment(p)) return p
+  const url = cleanUrl(p)
+  const end = url.search(/[?#]/)
+  const pathPart = end < 0 ? url : url.slice(0, end)
+  return pathPart.split('/').filter(s => !isDotSegment(s)).join('/') + (end < 0 ? '' : url.slice(end))
 }
 
 export class ImageHandler {
@@ -40,8 +52,9 @@ export class ImageHandler {
     if (this.resolved.has(imagePath)) return this.resolved.get(imagePath)!
 
     let relPath = imagePath.replace(/\\/g, '/')
+    let found: string | null = null
     // Caminho inválido não é procurado (nenhuma chamada a fs, nada em assets()); a URL sai
-    // como sempre saiu.
+    // como sempre saiu, menos os segmentos de ponto.
     if (isValidImagePath(imagePath)) {
       // Tenta como caminho completo primeiro, depois como nome de arquivo. Só conta arquivo
       // dentro do vault: um `../x.png` que existe fora dele não impede a busca pelo nome.
@@ -53,10 +66,13 @@ export class ImageHandler {
           normalized = this.insideVaultFile(relPath)
         }
       }
-      if (normalized) this.found.add(normalized)
+      if (normalized) this.found.add((found = normalized))
     }
 
-    const publicUrl = `/vault-assets/${this.vaultSlug}/${relPath}`
+    // A URL nunca sai de `/vault-assets/<slug>/`: a imagem achada vai pela forma do assets(), e o
+    // caminho de uma não achada perde os segmentos de ponto. Com eles, o navegador de quem lê
+    // faria um GET com o cookie dele a outra rota do site (`../../api/...`).
+    const publicUrl = `/vault-assets/${this.vaultSlug}/${withoutDotSegments(found ?? relPath)}`
     this.resolved.set(imagePath, publicUrl)
     return publicUrl
   }

@@ -2,14 +2,16 @@
  * Limpeza do HTML que o Dataview produz a partir de valores de propriedade (que um editor pode
  * ter gravado). Tags do `defaultSchema`; nenhum `class`, `id`, `name`, `style` nem `data-*`
  * (assim um valor não forja o placeholder `.dataview-result` nem colide com ids do app);
- * `script` e `style` saem com o conteúdo; `href` só se `isSafeUrl`; `src` só se relativo.
+ * `script` e `style` saem com o conteúdo; `href` só se `isSafeUrl`; `src` só se for imagem do vault
+ * (`isVaultAssetSrc`: relativo, sob `/vault-assets/`, sem segmento de ponto), e `srcset` nunca. Um `src` relativo
+ * qualquer faria o navegador de quem lê pedir, com o cookie dele, outra rota do site.
  */
 import { fromHtml } from 'hast-util-from-html'
 import { toHtml } from 'hast-util-to-html'
 import { defaultSchema, sanitize } from 'hast-util-sanitize'
 import type { Schema } from 'hast-util-sanitize'
 import type { Nodes } from 'hast'
-import { isRelativeUrl, isSafeUrl } from './url-safety'
+import { isSafeUrl, isVaultAssetSrc } from './url-safety'
 
 type AttrEntry = NonNullable<NonNullable<Schema['attributes']>[string]>[number]
 
@@ -47,7 +49,8 @@ function nestingDepth(root: Nodes): number {
   return max
 }
 
-// O `sanitize` aceita `//host` como relativo; esta volta à mão corrige isso. Iterativa.
+// O `sanitize` aceita `//host` como relativo e qualquer `src` relativo; esta volta à mão corrige
+// isso. Iterativa.
 function checkUrls(root: Nodes): void {
   const stack: Nodes[] = [root]
   while (stack.length > 0) {
@@ -55,7 +58,10 @@ function checkUrls(root: Nodes): void {
     if (node.type === 'element') {
       const props = node.properties
       if (typeof props.href === 'string' && !isSafeUrl(props.href)) delete props.href
-      if (typeof props.src === 'string' && !isRelativeUrl(props.src)) delete props.src
+      if (typeof props.src === 'string' && !isVaultAssetSrc(props.src)) delete props.src
+      // O `srcset` de um `<source>` num `<picture>` também é pedido sozinho, e nenhuma imagem do
+      // vault o usa.
+      delete props.srcSet
     }
     if ('children' in node) for (const child of node.children) stack.push(child)
   }

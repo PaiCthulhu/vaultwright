@@ -45,10 +45,10 @@ import {
   missingPageProperty,
   missingPropertyType,
   toPageProperty,
+  valueCitesImage,
   type PropertyRenderContext,
 } from '@/builder/plugins/properties'
 import {
-  LIST_PROPERTY_TYPES,
   parseObsidianTypes,
   parseVaultwrightProperties,
   resolvePropertyType,
@@ -374,14 +374,10 @@ export function editProperty(
         throw new PropertyError(400, valid.error)
       }
       const { value } = valid
-      // A mesma regra do build: um valor que cita imagem do vault travaria a linha. Readonly e
-      // objeto já saíram acima, então `image` é a única trava possível aqui.
-      if (
-        (current.type === 'text' || LIST_PROPERTY_TYPES.has(current.type)) &&
-        toPageProperty(key, value, ctx).locked === 'image'
-      ) {
-        throw new PropertyError(400, IMAGE_VALUE_ERROR)
-      }
+      // Um valor que cita imagem do vault não se grava, em qualquer tipo e formato: inteiro ele
+      // travaria a linha, e um embed no meio do texto vira imagem na saída do DataviewJS
+      // (`valueCitesImage`).
+      if (valueCitesImage(value)) throw new PropertyError(400, IMAGE_VALUE_ERROR)
 
       if (!current.mismatch && sameJson(value, current.value)) return { property: current, notePath, wrote: false }
 

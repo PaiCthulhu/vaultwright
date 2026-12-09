@@ -44,7 +44,19 @@ describe('sanitizeDataviewHtml', () => {
   it('texto sem < volta igual', () => expect(sanitizeDataviewHtml('Tom & Jerry &amp; [[x]] **y**')).toBe('Tom & Jerry &amp; [[x]] **y**'))
   it('link interno volta igual', () => { const s = '<a href="/vault/my-vault/Notes/My%20Note">My Note</a>'; expect(sanitizeDataviewHtml(s)).toBe(s) })
   it('HTML simples volta igual', () => { const s = '<b>negrito</b> e <i>itálico</i>'; expect(sanitizeDataviewHtml(s)).toBe(s) })
-  it('tira o handler', () => expect(elements(sanitizeDataviewHtml('<img src=x onerror=alert(1)>'))).toEqual([{ tag: 'img', props: { src: 'x' } }]))
+  it('tira o handler', () =>
+    expect(elements(sanitizeDataviewHtml('<img src=/vault-assets/v/x.png onerror=alert(1)>'))).toEqual([{ tag: 'img', props: { src: '/vault-assets/v/x.png' } }]))
+  // Um src relativo qualquer seria um GET de mesma origem com o cookie de quem lê.
+  it.each([
+    'x', '/api/auth/me', '../../api/x', '/vault-assets/v/../../api/x', '/vault-assets/v/%2e%2e/%2E./api/x',
+    '/vault-assets/v/..#x', '/vault-assets/v/.. ', '\\vault-assets\\v\\..\\x', '/vault/v/Nota', '/VAULT-ASSETS/v/a.png',
+  ])('src relativo fora das imagens do vault %j sai', s =>
+    expect(elements(sanitizeDataviewHtml(`<img src="${s}">`))).toEqual([{ tag: 'img', props: {} }]))
+  it.each(['/vault-assets/v/a.png', '/vault-assets/v/Pasta com espaço/a b.png', '/vault-assets/v/x.png?a=../b'])('src de imagem do vault %j fica', s =>
+    expect(elements(sanitizeDataviewHtml(`<img src="${s}">`))[0].props.src).toBe(s))
+  it('srcset de <source> sai', () =>
+    expect(elements(sanitizeDataviewHtml('<picture><source srcset="/api/x 1x, /vault-assets/v/a.png 2x"><img src="/vault-assets/v/a.png"></picture>')))
+      .toEqual([{ tag: 'picture', props: {} }, { tag: 'source', props: {} }, { tag: 'img', props: { src: '/vault-assets/v/a.png' } }]))
   it.each(['javascript:alert(1)', 'data:text/html,x', '//evil.example/x', '/\\evil.example'])('href %j sai', h =>
     expect(elements(sanitizeDataviewHtml(`<a href="${h}">x</a>`))).toEqual([{ tag: 'a', props: {} }]))
   it.each(['https://example.com/a?b=1&c=2', 'mailto:a@example.com', '#sec'])('href %j fica', h =>

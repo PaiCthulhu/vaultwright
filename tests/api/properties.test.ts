@@ -438,6 +438,22 @@ describe('valor', () => {
     ['wikilink com alias e extensão em maiúsculas', 'status', '[[b.PNG|capa]]', 'ok'],
     ['imagem que existe no vault', 'status', 'img/a.png', 'ok'],
     ['item de lista', 'genres', ['a', 'img/c.jpg'], ['a', 'b']],
+    // Um embed de imagem no meio do texto vira <img> na saída do DataviewJS e põe a imagem no
+    // assets.json, mesmo sem nenhuma página citá-la.
+    ['embed no meio do texto', 'status', 'x ![[img/a.png]] y', 'ok'],
+    ['embed com legenda e tamanho', 'status', 'x ![[img/b.png|legenda|120]] y', 'ok'],
+    ['embed em maiúsculas', 'status', 'x ![[B.PNG]]', 'ok'],
+    ['embed que não fecha', 'status', 'x ![[img/b.png', 'ok'],
+    ['embed com segmento de ponto', 'status', 'x ![[../../api/x.png]] y', 'ok'],
+    ['URL com embed', 'status', 'https://example.com/![[img/a.png]]', 'ok'],
+    ['embed num item de lista', 'genres', ['a', 'x ![[img/a.png]]'], ['a', 'b']],
+    ['embed aberto num item e fechado no outro', 'genres', ['![[img/a.png|', 'x]]'], ['a', 'b']],
+    ['embed que só aparece com os itens colados', 'genres', ['x !', '[[img/a.png]] y'], ['a', 'b']],
+    // A saída do DataviewJS lê o valor como HTML: entidades viram texto, comentários e tags somem.
+    ['embed com entidades', 'status', '!&#91;&#91;img/a.png&#93;&#93;', 'ok'],
+    ['embed partido por comentário', 'status', '!<!---->[[img/a.png]]', 'ok'],
+    ['embed partido por tag', 'status', '!<x></x>[[img/a.png]]', 'ok'],
+    ['item com embed em entidades', 'genres', ['a', '!&#x5B;[img/a.png]]'], ['a', 'b']],
   ])('citar imagem do vault (%s): 400, sem gravar', async (_, key, value, expected) => {
     const res = await edit(key, value, expected)
     expect(res.status).toBe(400)
@@ -445,6 +461,16 @@ describe('valor', () => {
     expect(read()).toBe(NOTE_TEXT)
     expect(runRebuild).not.toHaveBeenCalled()
     expect(writeLogs()).toEqual([])
+  })
+
+  it.each([
+    ['embed de nota', 'x ![[Outra Nota]] y'],
+    ['wikilink para imagem, sem !', 'x [[img/a.png]] y'],
+    ['! longe do wikilink', 'x ! [[img/a.png]]'],
+  ])('não é embed de imagem (%s): passa', async (_, value) => {
+    const res = await edit('status', value, 'ok')
+    expect(res.status).toBe(200)
+    expect(read()).toContain(`status: ${JSON.stringify(value)}\n`)
   })
 
   it('URL http(s) terminada em .png passa', async () => {
@@ -1139,6 +1165,18 @@ describe('base da nota (.vaultwright v2)', () => {
     expect(rows[2]).toMatchObject({ format: 'url', html: '<a href="https://c.d">https://c.d</a>' })
     await build()
     cases.forEach(([p, key], i) => expect(rows[i]).toStrictEqual(builtRow(p, key)))
+  })
+
+  // O formato de URL deixa a linha sem trava de imagem (o valor aparece como texto), mas o código do
+  // vault pode ler o mesmo valor como imagem: a recusa não depende do formato.
+  it.each([
+    ['caminho de imagem', 'img/a.png'],
+    ['embed', 'x ![[img/a.png]]'],
+  ])('chave com formato url: valor que cita imagem (%s) é 400', async (_, value) => {
+    const res = await patch({ path: 'Notas/Site', key: 'site', value, expected: 'https://a.b' })
+    expect(res.status).toBe(400)
+    expect(res.json.error).toBe('O valor não pode citar imagem do vault')
+    expect(read('Notas/Site')).toBe('---\nsite: "https://a.b"\n---\nSite.\n')
   })
 
   it('manageProperties desligado: um valor novo não toca o .vaultwright', async () => {

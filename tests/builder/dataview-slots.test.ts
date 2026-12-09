@@ -6,6 +6,7 @@ import { createBodyRenderer, type BodyRendererContext } from '../../builder/body
 import { newSlotNonce, slotMarker, prepareDvBlock, type DvJsContext, type DvSlots } from '../../builder/dataview-slots'
 import { renderMarkdown } from '../../builder/markdown'
 import { renderCanvas } from '../../builder/plugins/canvas'
+import { valueCitesImage } from '../../builder/plugins/properties'
 import { LinkResolver } from '../../builder/link-resolver'
 import type { ScannedFile } from '../../builder/scanner'
 import type { PageMeta } from '../../builder/types'
@@ -363,6 +364,26 @@ describe('createBodyRenderer: saída do Dataview em marcador', () => {
     expect(await r(js('dv.container.createEl("div", { text: "a ![[ capa.png |120]] b" })')))
       .toBe('<div>a <img src="/vault-assets/test-vault/capa.png" alt="" width="120"> b</div>')
     expect(seen).toEqual(['capa.png', 'capa.png'])
+  })
+
+  // A regra das escritas (`valueCitesImage`) tem de pegar todo valor que o `dv.paragraph` transforma
+  // em imagem, inclusive o embed escrito com entidades ou partido por markup que o sanitizador tira.
+  it('todo valor que o dv.paragraph transforma em imagem, a regra das escritas recusa', async () => {
+    const VALUES = [
+      'x ![[capa.png]] y',
+      '!&#91;&#91;capa.png&#93;&#93;',
+      '!&#x5B;[capa.png]]',
+      '!<!---->[[capa.png]]',
+      '!<x></x>[[capa.png]]',
+      '!<script>x</script>[[capa.png]]',
+      '!&#91;<!-- -->&#91;capa.png|leg]]',
+    ]
+    for (const v of VALUES) {
+      const cur = makePage({ path: 'Notes/My Note', title: 'My Note', frontmatter: { v } })
+      const out = await createBodyRenderer(makeCtx({ current: cur, stubs: [cur] }))(js('dv.paragraph(dv.current().v)'))
+      expect(tags(out), v).toContain('img')
+      expect(valueCitesImage(v), v).toBe(true)
+    }
   })
 
   it('embed de imagem com legenda vira figure, com a legenda como texto (F2)', async () => {

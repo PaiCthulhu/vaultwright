@@ -172,6 +172,51 @@ describe('renomear opção', () => {
       .rejects.toMatchObject({ code: 'exists', message: 'Já existe uma opção com esse nome nesta propriedade' })
   })
 
+  // O nome novo vira o valor das notas: a regra da API de valor vale aqui também (nada de caminho
+  // de imagem inteiro nem de embed), na seleção única e na múltipla.
+  it('recusa o nome novo que citaria imagem do vault', async () => {
+    const IMAGE_NAMES = [
+      'img/a.png', '[[a.png]]', 'Pasta/B.JPG', 'x ![[a.png]] y', 'x ![[a.png|legenda', '![[../../api/x.png]]',
+      '!&#91;&#91;a.png&#93;&#93;', '!<!---->[[a.png]]',
+    ]
+    for (const [key, option] of [['status', 'todo'], ['genre', 'rpg']]) {
+      for (const to of IMAGE_NAMES) {
+        const p = await previewOperation(v.vault, BASE, { kind: 'rename-option', key, option, to })
+        expect(p.refusal, `${key} → ${to}`).toEqual({ code: 'name', detail: 'o nome novo citaria imagem do vault' })
+      }
+    }
+    await expect(startOperation(v.vault, BASE, { kind: 'rename-option', key: 'status', option: 'todo', to: 'img/a.png' }, { confirmedLost: 0, username: 'ana' }))
+      .rejects.toMatchObject({ code: 'name', message: 'Nome de opção inválido: o nome novo citaria imagem do vault' })
+    // URL inteira e embed de nota não citam imagem.
+    for (const to of ['https://example.com/a.png', 'x ![[Outra Nota]]']) {
+      const ok = await previewOperation(v.vault, BASE, { kind: 'rename-option', key: 'status', option: 'todo', to })
+      expect(ok.refusal, to).toBeUndefined()
+    }
+  })
+
+  // Cada nome passa sozinho (`![[` não tem alvo, `a.png]]` não abre nada), mas a lista que a nota
+  // fica, com os itens colados, forma um embed: a nota é falha e não se grava. A nota que já citava
+  // imagem (escrita no Obsidian) só tem a opção trocada.
+  it('a nota cuja lista passaria a citar imagem do vault é falha, sem gravar', async () => {
+    const split = note('genre:\n  - "![["\n  - fps\n')
+    v.write('Games/G08.md', split)
+    v.write('Games/G09.md', note('genre:\n  - fps\n  - "x ![[a.png]]"\n'))
+    const s = await run(v, { kind: 'rename-option', key: 'genre', option: 'fps', to: 'a.png]]' })
+    expect(s).toMatchObject({ state: 'incomplete', failures: [{ path: 'Games/G08', reason: 'image-value' }] })
+    expect(v.read('Games/G08.md')).toBe(split)
+    expect(fm(v, 'Games/G02.md').genre).toEqual(['a.png]]'])
+    expect(fm(v, 'Games/G09.md').genre).toEqual(['a.png]]', 'x ![[a.png]]'])
+  })
+
+  it('excluir a opção do meio que juntaria um embed é falha, sem gravar', async () => {
+    const split = note('genre:\n  - "![[a.p"\n  - fps\n  - "ng]]"\n')
+    v.write('Games/G08.md', split)
+    const s = await run(v, { kind: 'delete-option', key: 'genre', option: 'fps' })
+    expect(s).toMatchObject({ state: 'incomplete', failures: [{ path: 'Games/G08', reason: 'image-value' }] })
+    expect(v.read('Games/G08.md')).toBe(split)
+    expect(fm(v, 'Games/G02.md').genre).toEqual([])
+  })
+
   it('seleção única: recusa o nome novo que mudaria o tipo da propriedade nas notas', async () => {
     for (const to of ['2024-01-02', '2024-01-02T10:00']) {
       const p = await previewOperation(v.vault, BASE, { kind: 'rename-option', key: 'status', option: 'todo', to })
