@@ -877,6 +877,13 @@ details.vault-callout:not([open]) .vault-callout-fold {
 }
 
 /* ── Canvas ─────────────────────────────────────────────────────────────── */
+/* The builder writes the canvas at its design width (`data-width`, in canvas pixels) with the nodes
+   in percentages of it. lib/canvas-fit.ts then sets `data-layout`, following the panel's width:
+   "board" lays the box out at the design width (inline width) and scales it down to the panel with
+   `zoom`, so text, padding and borders shrink together, as Obsidian zooms out; "stack" is the
+   list, for when the scale would make the text too small. The rules for what goes inside a node
+   start at .vault-canvas: the article's (.vault-article h2, p, img, in globals.css) weigh the same
+   and load later, so a bare .canvas-text p lost to them. */
 .vault-canvas {
   position: relative;
   width: 100%;
@@ -886,6 +893,17 @@ details.vault-callout:not([open]) .vault-callout-fold {
   overflow: hidden;
 }
 
+/* Before the fit (the first paint of a page rendered on the server) the box keeps its place,
+   empty: neither the board at the wrong scale nor a jump from the board to the list. */
+.vault-canvas:not([data-layout]) { visibility: hidden; }
+
+/* The fit changes the page's height, and a classic scrollbar that comes or goes with it changes
+   the width the fit reads: near the edge the canvas flipped scale (or board and list) on every
+   frame. With the gutter always reserved, the width no longer depends on the scrollbar. */
+.vault-content-scroll:has(.vault-canvas) { scrollbar-gutter: stable; }
+
+.vault-canvas[data-layout="board"] { margin: 0 auto; }
+
 .canvas-node {
   position: absolute;
   overflow: hidden;
@@ -893,22 +911,31 @@ details.vault-callout:not([open]) .vault-callout-fold {
   border: 1px solid var(--border);
   background: var(--bg-secondary);
   padding: 0.75rem 1rem;
-  font-size: clamp(0.6rem, 1.1vw, 0.95rem);
+  font-size: 1rem;
+  line-height: 1.5;
   box-sizing: border-box;
 }
 
+/* The group's label sits above its top edge, as in Obsidian: inside, the member nodes covered it.
+   The builder's 24 px margin around the nodes leaves it room at the top of the box: 16 px of text
+   at line-height 1.2 plus 4.8 px below makes 24. In px, not rem, because the board is drawn in
+   canvas pixels: with a larger default font the label of a group at the top was cut off. */
 .canvas-group {
   background: transparent;
   border: 2px dashed var(--border);
   padding: 0;
+  overflow: visible;
 }
 
 .canvas-group-label {
   position: absolute;
-  top: 0.4rem;
-  left: 0.6rem;
+  bottom: 100%;
+  left: 0;
+  padding: 0 0 4.8px 3.2px;
   font-weight: 700;
-  font-size: clamp(0.6rem, 1.2vw, 1rem);
+  font-size: 16px;
+  line-height: 1.2;
+  white-space: nowrap;
   color: var(--text);
 }
 
@@ -916,13 +943,16 @@ details.vault-callout:not([open]) .vault-callout-fold {
   overflow-y: auto;
 }
 
-.canvas-image {
+.vault-canvas .canvas-image {
   padding: 0;
 }
 
-.canvas-image img {
+.vault-canvas .canvas-image img {
   width: 100%;
   height: 100%;
+  max-width: none;
+  margin: 0;
+  border-radius: 0;
   object-fit: cover;
   display: block;
 }
@@ -933,17 +963,18 @@ details.vault-callout:not([open]) .vault-callout-fold {
 }
 
 /* Inner typography for canvas text nodes */
-.canvas-text h1,
-.canvas-text h2,
-.canvas-text h3 {
+.vault-canvas .canvas-text :is(h1, h2, h3, h4, h5, h6) {
   margin: 0 0 0.4rem 0;
   line-height: 1.2;
 }
 
-.canvas-text p {
+.vault-canvas .canvas-text p {
   margin: 0 0 0.5rem 0;
   line-height: 1.4;
 }
+
+.vault-canvas .canvas-text > :first-child { margin-top: 0; }
+.vault-canvas .canvas-text > :last-child { margin-bottom: 0; }
 
 .canvas-text a,
 .canvas-card a {
@@ -956,60 +987,57 @@ details.vault-callout:not([open]) .vault-callout-fold {
   text-decoration: underline;
 }
 
-/* ─── Canvas: mobile reflow ──────────────────────────────────────
-   On narrow screens the desktop layout (absolute positions inside a fixed
-   aspect-ratio box) shrinks nodes beyond readability. Reflow to a vertical
-   stack in reading order — the builder emits `order: N` inline (top-to-bottom,
-   left-to-right; group members right after their group). The !importants are
-   needed to beat the builder's inline left/top/width/height/aspect-ratio. */
-@media (max-width: 768px) {
-  .vault-canvas {
-    aspect-ratio: auto !important;
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-    padding: 0.75rem;
-  }
+/* ─── Canvas: the list ───────────────────────────────────────────
+   When the board would be too small to read, the nodes stack in reading order: the builder emits
+   `order: N` inline (top-to-bottom, left-to-right; group members right after their group). The
+   !importants are needed to beat the builder's inline left/top/width/height/aspect-ratio. */
+.vault-canvas[data-layout="stack"] {
+  aspect-ratio: auto !important;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem;
+}
 
-  .canvas-node {
-    position: static !important;
-    width: 100% !important;
-    height: auto !important;
-    font-size: 0.85rem;
-    padding: 0.75rem 0.9rem;
-  }
+.vault-canvas[data-layout="stack"] .canvas-node {
+  position: static !important;
+  width: 100% !important;
+  height: auto !important;
+  font-size: 0.85rem;
+  padding: 0.75rem 0.9rem;
+}
 
-  /* Groups become section headers: just the label over a dashed divider.
-     (background !important kills the inline color tint; the inline
-     border-color survives, so the divider keeps the group's color.) */
-  .canvas-group {
-    border: none;
-    border-bottom: 2px dashed var(--border);
-    border-radius: 0;
-    background: transparent !important;
-    margin-top: 0.5rem;
-    padding: 0 0 0.35rem 0;
-    overflow: visible;
-  }
-  .canvas-group-label {
-    position: static;
-    font-size: 0.95rem;
-  }
+/* Groups become section headers: just the label over a dashed divider.
+   (background !important kills the inline color tint; the inline
+   border-color survives, so the divider keeps the group's color.) */
+.vault-canvas[data-layout="stack"] .canvas-group {
+  border: none;
+  border-bottom: 2px dashed var(--border);
+  border-radius: 0;
+  background: transparent !important;
+  margin-top: 0.5rem;
+  padding: 0 0 0.35rem 0;
+}
+.vault-canvas[data-layout="stack"] .canvas-group-label {
+  position: static;
+  padding: 0;
+  font-size: 0.95rem;
+  white-space: normal;
+}
 
-  .canvas-text {
-    overflow-y: visible;
-  }
+.vault-canvas[data-layout="stack"] .canvas-text {
+  overflow-y: visible;
+}
 
-  .canvas-image img {
-    height: auto;
-    max-height: 45vh;
-    object-fit: contain;
-  }
+.vault-canvas[data-layout="stack"] .canvas-image img {
+  height: auto;
+  max-height: 45vh;
+  object-fit: contain;
+}
 
-  /* Comfortable touch target for link cards. */
-  .canvas-card {
-    min-height: 44px;
-  }
+/* Comfortable touch target for link cards. */
+.vault-canvas[data-layout="stack"] .canvas-card {
+  min-height: 44px;
 }
 
 /* Menu de uma propriedade (o nome vira botão para quem gerencia as propriedades da base), a faixa

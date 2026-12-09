@@ -40,4 +40,25 @@ describe('extractToc', () => {
     const toc = extractToc(html)
     expect(toc).toEqual([{ level: 2, id: 'x', text: 'A <b> "c" \'d\' e' }])
   })
+
+  it('decodes numeric entities, hex and decimal (rehype writes & as &#x26;)', () => {
+    const html = '<h2 id="a">Personas &#x26; Factions</h2><h2 id="b">A &#38; B &#X3C; C</h2>'
+    expect(extractToc(html)).toEqual([
+      { level: 2, id: 'a', text: 'Personas & Factions' },
+      { level: 2, id: 'b', text: 'A & B < C' },
+    ])
+  })
+
+  it('keeps a numeric entity past the last code point as written', () => {
+    const html = '<h2 id="a">X &#x110000; &#1114112; Y</h2>'
+    expect(extractToc(html)).toEqual([{ level: 2, id: 'a', text: 'X &#x110000; &#1114112; Y' }])
+  })
+
+  it('does not decode twice: a reference written as text stays text', async () => {
+    // What rehype writes for the heading `## Code &#60; and &amp;amp;` with the references as code.
+    const { renderMarkdown } = await import('../../builder/markdown')
+    const html = await renderMarkdown('## Code `&#60;` and `&amp;`')
+    expect(html).toContain('&#x26;#60;')
+    expect(extractToc(html).map(e => e.text)).toEqual(['Code &#60; and &amp;'])
+  })
 })

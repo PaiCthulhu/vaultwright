@@ -1,3 +1,5 @@
+import { decodeEntities } from './preview'
+
 export interface TocEntry {
   level: number
   id: string
@@ -14,23 +16,13 @@ const CLASS_RE = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
 
 const SKIP_CLASSES = ['vault-page-title', 'vault-banner-title']
 
-const ENTITY_MAP: Record<string, string> = {
-  '&amp;': '&',
-  '&lt;': '<',
-  '&gt;': '>',
-  '&quot;': '"',
-  '&#39;': "'",
-}
-
 function attrValue(match: RegExpMatchArray | null): string | null {
   if (!match) return null
   return match[1] ?? match[2] ?? match[3] ?? null
 }
 
-function decodeEntities(s: string): string {
-  return s.replace(/&amp;|&lt;|&gt;|&quot;|&#39;/g, m => ENTITY_MAP[m])
-}
-
+// The link preview's decoder: named and numeric references, `&amp;` last. The numeric ones matter
+// here: rehype writes `&` as `&#x26;` in some headings, such as a canvas node's.
 function extractText(innerHtml: string): string {
   const stripped = innerHtml.replace(/<[^>]*>/g, '')
   return decodeEntities(stripped).replace(/\s+/g, ' ').trim()

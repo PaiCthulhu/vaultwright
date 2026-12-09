@@ -46,7 +46,7 @@ function colorStyle(color: string | undefined): string {
   return `border-color: ${hex}; background-color: ${hex}1a;`
 }
 
-// Reading order for the mobile reflow: blocks (groups, or ungrouped nodes) are
+// Reading order for the stacked list: blocks (groups, or ungrouped nodes) are
 // sorted top-to-bottom then left-to-right; a group's members come right after
 // the group itself, themselves sorted top-to-bottom / left-to-right.
 function computeReadingOrder(nodes: CanvasNode[]): Map<string, number> {
@@ -129,9 +129,10 @@ export async function renderCanvas(
   ]
 
   // Ordem de leitura (top-to-bottom, left-to-right) emitida como `order` inline.
-  // No desktop o canvas é position:absolute e `order` é inerte; no mobile o CSS
-  // troca o container para flex-column e o `order` empilha os nós em ordem de
-  // leitura, com cada grupo virando um cabeçalho seguido de seus membros.
+  // No quadro os nós são position:absolute e `order` é inerte; na lista (o viewer
+  // escolhe quando a escala deixaria o texto pequeno demais) o CSS troca o container
+  // para flex-column e o `order` empilha os nós em ordem de leitura, com cada grupo
+  // virando um cabeçalho seguido de seus membros.
   const readingOrder = computeReadingOrder(nodes)
 
   const parts: string[] = []
@@ -188,7 +189,9 @@ export async function renderCanvas(
     }
   }
 
-  return `<div class="vault-canvas" style="aspect-ratio: ${W} / ${H};">${parts.join('')}</div>`
+  // `data-width` é a largura de projeto: o viewer monta o quadro nesse tamanho e o reduz até caber
+  // no painel (lib/canvas-fit.ts), como o zoom do Obsidian.
+  return `<div class="vault-canvas" data-width="${W}" style="aspect-ratio: ${W} / ${H};">${parts.join('')}</div>`
 }
 
 // Extrai os textos de todos os nós de texto e os nós de arquivo .md (para outlinks).

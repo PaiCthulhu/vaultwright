@@ -436,6 +436,9 @@ body.vault-resizing * {
   margin: 0 auto;
   color: var(--text);
   line-height: 1.75;
+  /* A word longer than the line (a bare URL as a link's text) breaks instead of pushing the panel
+     sideways, as in Obsidian. Only where it would overflow: a table's minimum width doesn't change. */
+  overflow-wrap: break-word;
 }
 
 .vault-article.wide-page { max-width: 100%; }
@@ -483,7 +486,14 @@ body.vault-resizing * {
 .vault-article a { color: var(--link); text-decoration: none; }
 .vault-article a:hover { text-decoration: underline; }
 .vault-article hr { border: none; border-top: 1px solid var(--border); margin: 2rem 0; }
+/* The builder puts every table in a .vault-table-scroll (builder/table-scroll.ts): a table wider than
+   the article scrolls inside it, as the Dataview tables do in .dv-table-scroll. The margin is the
+   box's: the scroll box is a new formatting context, so a margin left on the table would stay
+   inside it instead of collapsing with the paragraph next to it, and a callout's or a canvas
+   node's last-child rule would reach the box, not the table. */
+.vault-table-scroll { overflow-x: auto; margin: 1rem 0; }
 .vault-article table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+.vault-table-scroll > table { margin: 0; }
 .vault-article th, .vault-article td { border: 1px solid var(--border); padding: 0.5rem 0.75rem; text-align: left; }
 .vault-article th { background: var(--bg-secondary); font-weight: 600; }
 .vault-article img { max-width: 100%; border-radius: 6px; margin: 0.5rem 0; }
@@ -687,8 +697,13 @@ body.vault-resizing * {
   text-decoration: line-through;
 }
 
+/* Columns of the Obsidian Columns plugin. Like the plugin, they wrap to a new row when they get too
+   narrow; the minimum here is wider than the plugin's 100 px, so that on a phone they stack instead
+   of squeezing a table or a callout into a sliver. Each column's inline `flex: N` (its flexGrow)
+   still shares out the row. */
 .vault-columns {
   display: flex;
+  flex-wrap: wrap;
   gap: 1.5rem;
   margin: 1rem 0;
   align-items: flex-start;
@@ -696,7 +711,7 @@ body.vault-resizing * {
 
 .vault-col {
   flex: 1;
-  min-width: 0;
+  min-width: min(100%, 12rem);
 }
 
 .vault-figure {

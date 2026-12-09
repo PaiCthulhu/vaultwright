@@ -41,6 +41,15 @@ describe('decodeEntities', () => {
     const input = '&#1114112;' // > max code point (0x10FFFF)
     expect(decodeEntities(input)).toBe(input)
   })
+
+  it('decodes in one pass: a reference that an escaped & spells out stays literal', () => {
+    // rehype writes `&` as `&#x26;`: the text `&#60;` comes out as `&#x26;#60;`, `&amp;` as `&#x26;amp;`.
+    expect(decodeEntities('&#x26;#60; &#x26;amp; &#x26;lt; &#38;#x3C;')).toBe('&#60; &amp; &lt; &#x3C;')
+  })
+
+  it('keeps NUL and lone surrogates as the original text', () => {
+    expect(decodeEntities('&#0; &#xD800; &#57343;')).toBe('&#0; &#xD800; &#57343;')
+  })
 })
 
 describe('buildPreview', () => {

@@ -6,10 +6,9 @@ const BG_URL_RE = /url\(['"]?([^'")]+)['"]?\)/
 const BG_POSITION_RE = /background-position:\s*([^;"]+)/
 const BANNER_END = '</h1></div>'
 
-// Named entities decoded before numeric ones. `&amp;` is intentionally NOT
-// here — it is decoded LAST (see decodeEntities) so that an input like
-// `&amp;#8211;` doesn't get turned into a real `&#8211;` and then decoded.
+// The named references decodeEntities knows; any other stays as written.
 const NAMED_ENTITIES: Record<string, string> = {
+  '&amp;': '&',
   '&ndash;': '–',
   '&mdash;': '—',
   '&hellip;': '…',
@@ -33,31 +32,19 @@ const NAMED_ENTITIES: Record<string, string> = {
   '&bull;': '•',
 }
 
+// One pass over the text, so what a reference decodes to is never read again: rehype writes `&`
+// as `&#x26;`, so the text `&#60;` arrives as `&#x26;#60;` and `&amp;` as `&#x26;amp;`, and a
+// second pass turned them into `<` and `&`. A numeric reference that isn't a character (past
+// U+10FFFF, NUL, a lone surrogate) stays as written.
+const REFERENCE_RE = /&(?:#[xX]([0-9a-fA-F]+)|#(\d+)|[a-zA-Z][a-zA-Z0-9]*);/g
+
 export function decodeEntities(s: string): string {
-  let out = s
-  // Named entities (excluding &amp;).
-  for (const [entity, replacement] of Object.entries(NAMED_ENTITIES)) {
-    out = out.split(entity).join(replacement)
-  }
-  // Numeric hex: &#xHHHH;
-  out = out.replace(/&#[xX]([0-9a-fA-F]+);/g, (m, hex) => {
-    try {
-      return String.fromCodePoint(parseInt(hex, 16))
-    } catch {
-      return m
-    }
+  return s.replace(REFERENCE_RE, (m: string, hex: string | undefined, dec: string | undefined) => {
+    if (hex === undefined && dec === undefined) return Object.hasOwn(NAMED_ENTITIES, m) ? NAMED_ENTITIES[m] : m
+    const code = hex !== undefined ? parseInt(hex, 16) : parseInt(dec as string, 10)
+    const valid = code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+    return valid ? String.fromCodePoint(code) : m
   })
-  // Numeric decimal: &#NNNN;
-  out = out.replace(/&#(\d+);/g, (m, dec) => {
-    try {
-      return String.fromCodePoint(parseInt(dec, 10))
-    } catch {
-      return m
-    }
-  })
-  // Decode &amp; LAST.
-  out = out.split('&amp;').join('&')
-  return out
 }
 
 export interface PreviewPayload {

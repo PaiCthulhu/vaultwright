@@ -9,6 +9,7 @@ import { DataviewList } from './DataviewList'
 import { LinkPreview, type LinkPreviewState, type PreviewData, type ExternalPreviewData } from './LinkPreview'
 import { sameSegments, type HtmlSegment } from '@/lib/parse-html-segments'
 import { galleryGroup } from '@/lib/gallery-group'
+import { fitCanvases } from '@/lib/canvas-fit'
 import { chipsToRestore, queryToRestore, type FilterMemory } from '@/lib/filter-memory'
 import { normalizeForSearch, searchTokens, matchesSearch } from '@/lib/gallery-search'
 import { NoteTabs } from './NoteTabs'
@@ -437,6 +438,16 @@ export function ContentPanel({ segments: incoming, css, articleClass, slug, page
       cancelled = true
     }
   }, [segments])
+
+  // Obsidian canvas: the board at its design width, scaled to the panel, or the stacked list when
+  // the scale would be too small (lib/canvas-fit.ts). A layout effect, so a client navigation
+  // paints the canvas already fitted; a new segment innerHTML drops the attributes, so it runs
+  // again whenever the memoized segments are rebuilt.
+  useLayoutEffect(() => {
+    const el = articleRef.current
+    if (!el) return
+    return fitCanvases(el)
+  }, [segments, articleClass])
 
   // Notion-style page-level filter bar: collect every .dv-card
   // (the text search covers all; the chips use those with data-props)
@@ -937,7 +948,7 @@ export function ContentPanel({ segments: incoming, css, articleClass, slug, page
   return (
     <div
       ref={scrollRef}
-      className="relative overflow-y-auto h-full"
+      className="vault-content-scroll relative overflow-y-auto h-full"
       style={{ background: 'var(--bg)' }}
     >
       {noticePlacement === 'overlay' && notice}

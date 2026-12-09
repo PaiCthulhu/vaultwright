@@ -39,3 +39,22 @@ describe('renderMarkdown: ids que escondem globais', () => {
     expect(await renderMarkdown('oi[^1]\n\n[^1]: nota')).toContain('id="user-content-fn-1"')
   })
 })
+
+describe('renderMarkdown: tabela numa caixa de rolagem', () => {
+  it('embrulha a tabela num div.vault-table-scroll', async () => {
+    const html = await renderMarkdown('| a | b |\n|---|---|\n| 1 | 2 |')
+    expect(html.trim()).toMatch(/^<div class="vault-table-scroll"><table>/)
+    expect(html.trim()).toMatch(/<\/table><\/div>$/)
+  })
+
+  it('embrulha também a tabela escrita em HTML cru', async () => {
+    const html = await renderMarkdown('<table><tr><td>x</td></tr></table>')
+    expect(html).toContain('<div class="vault-table-scroll"><table>')
+  })
+
+  it('não embrulha de novo a tabela que já chega embrulhada (render de dentro de um callout)', async () => {
+    const inner = await renderMarkdown('| a |\n|---|\n| 1 |')
+    const html = await renderMarkdown(`<div class="callout">\n${inner}\n</div>`)
+    expect(html.match(/vault-table-scroll/g)).toHaveLength(1)
+  })
+})

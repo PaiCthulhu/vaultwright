@@ -9,6 +9,7 @@ import rehypeSlug from 'rehype-slug'
 import rehypeStringify from 'rehype-stringify'
 import { rehypeSafeIds } from './anchor-id'
 import { rehypeDvSlots, type DvSlots } from './dataview-slots'
+import { rehypeTableScroll } from './table-scroll'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let _processor: any = null
@@ -28,6 +29,8 @@ function getProcessor() {
       .use(rehypeSlug)
       // Depois do slug e alcança também o HTML que o Dataview inseriu.
       .use(rehypeSafeIds)
+      // No fim, para alcançar também a tabela em HTML cru e a que o Dataview inseriu.
+      .use(rehypeTableScroll)
       .use(rehypeStringify)
   }
   return _processor

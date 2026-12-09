@@ -26,6 +26,12 @@ describe('renderCanvas', () => {
     expect(html).toContain('aspect-ratio:')
   })
 
+  it('grava a largura de projeto (caixa dos nós mais a margem) em data-width', async () => {
+    // Os nós vão de x = -500 a x = 1000: 1500 de largura, mais 24 de margem de cada lado.
+    const html = await renderCanvas(canvasJson, renderBody, resolveImage, linkResolver, 'myvault')
+    expect(html).toContain('<div class="vault-canvas" data-width="1548" style="aspect-ratio: 1548 / 1188;">')
+  })
+
   it('posiciona os nós em porcentagens', async () => {
     const html = await renderCanvas(canvasJson, renderBody, resolveImage, linkResolver, 'myvault')
     expect(html).toMatch(/left:\s*[\d.]+%/)
@@ -81,7 +87,7 @@ describe('renderCanvas', () => {
     expect(html).toContain('border-color: #a882ff') // color 6
   })
 
-  describe('ordem de leitura (order para o reflow mobile)', () => {
+  describe('ordem de leitura (order para a lista)', () => {
     // Returns the `order` value of the canvas-node chunk containing `marker`.
     function orderOf(html: string, marker: string): number {
       const chunks = html.split('<div class="canvas-node')
