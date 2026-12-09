@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react'
 import { slugify } from '@/lib/slugify'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import { useReturnFocus } from './useReturnFocus'
+import { CoverPicker } from './CoverPicker'
 import { DeleteConfirm, useDeleteConfirm } from './DeleteConfirm'
 import { lastOutputLine, summaryReason } from '@/lib/build-failure'
 import { retrySeconds } from '@/lib/retry-seconds'
@@ -222,8 +223,16 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
         </div>
 
         <div>
-          <label className={labelCls}>{t('admin.vaultDetail.cover')}</label>
-          <input value={coverImage} onChange={(e) => setCoverImage(e.target.value)} className={inputCls} />
+          <label id="vault-cover-label" htmlFor={isNew ? undefined : 'vault-cover-search'} className={labelCls}>{t('admin.vaultDetail.cover')}</label>
+          {/* `key`: ao trocar de vault a busca recomeça vazia e fechada. */}
+          <CoverPicker
+            key={vault?.slug ?? 'new'}
+            slug={isNew ? null : vault.slug}
+            value={coverImage}
+            onChange={setCoverImage}
+            inputId="vault-cover-search"
+            labelId="vault-cover-label"
+          />
           <p className={helperCls}>{t('admin.vaultDetail.coverHelp')}</p>
         </div>
 

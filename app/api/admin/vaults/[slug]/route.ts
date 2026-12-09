@@ -3,6 +3,8 @@ import fs from 'fs'
 import path from 'path'
 import { requireAdmin } from '@/lib/admin-guard'
 import { dbDeleteVaultPermissions } from '@/lib/db'
+import { runRebuild } from '@/lib/rebuild'
+import { validateCoverImage } from '@/lib/vault-images'
 import type { VaultsConfigFile } from '@/types'
 
 /**
@@ -71,14 +73,6 @@ export async function PATCH(
     updates.homePage = body.homePage
   }
 
-  if ('coverImage' in body) {
-    if (body.coverImage !== null && typeof body.coverImage !== 'string') {
-      return NextResponse.json({ error: 'Imagem de capa deve ser string ou null' }, { status: 400 })
-    }
-    const cover = typeof body.coverImage === 'string' ? body.coverImage.trim() : null
-    updates.coverImage = cover === '' ? null : cover
-  }
-
   if ('titleProperty' in body) {
     const validated = validateTitleProperty(body.titleProperty)
     if ('error' in validated) {
@@ -124,6 +118,22 @@ export async function PATCH(
   const vault = config.vaults.find((v) => v.slug === slug)
   if (!vault) return NextResponse.json({ error: 'Vault não encontrado' }, { status: 404 })
 
+  // A capa é conferida contra a pasta que o vault terá depois deste PATCH, e só aqui, com o vault
+  // achado: precisa da capa salva e do caminho. O 400 sai antes de gravar qualquer coisa.
+  if ('coverImage' in body) {
+    const validated = validateCoverImage(
+      body.coverImage,
+      (updates.path as string | undefined) ?? vault.path,
+      vault.coverImage ?? null,
+    )
+    if ('error' in validated) {
+      return NextResponse.json({ error: validated.error }, { status: 400 })
+    }
+    updates.coverImage = validated.value
+  }
+
+  const coverChanged = typeof updates.coverImage === 'string' && updates.coverImage !== (vault.coverImage ?? null)
+
   // Apply provided fields only (never change the slug).
   Object.assign(vault, updates)
   // `manageProperties` só existe no JSON ligada: false tira a chave.
@@ -135,6 +145,10 @@ export async function PATCH(
   } catch {
     return NextResponse.json({ error: 'Falha ao gravar vaults.config.json' }, { status: 500 })
   }
+
+  // O card da lista lê a capa pela rota dos leitores, que só serve o que o assets.json lista, e o
+  // builder só registra a capa num build: uma capa nova pede um build do vault.
+  if (coverChanged) void runRebuild(slug, { first: [] })
 
   return NextResponse.json({ ok: true, vault })
 }

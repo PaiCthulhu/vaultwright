@@ -164,6 +164,148 @@ describe('flag manageProperties do vault', () => {
   })
 })
 
+describe('capa do vault', () => {
+  const ERRO = 'A capa precisa ser uma imagem do vault'
+
+  beforeEach(() => {
+    fs.mkdirSync(path.join(vaultDir, 'Imagens'))
+    fs.writeFileSync(path.join(vaultDir, 'Imagens', 'capa.png'), 'x')
+    fs.writeFileSync(path.join(vaultDir, 'nota.md'), 'x')
+    fs.mkdirSync(path.join(vaultDir, '.oculta'))
+    fs.writeFileSync(path.join(vaultDir, '.oculta', 'a.png'), 'x')
+  })
+
+  it('PATCH grava uma imagem do vault', async () => {
+    const res = await patch({ coverImage: 'Imagens/capa.png' })
+    expect(res.status).toBe(200)
+    expect(readVaults()[0].coverImage).toBe('Imagens/capa.png')
+  })
+
+  it.each(['../x.png', 'Imagens/nao-existe.png', 'imagens/CAPA.png', 'nota.md', '.oculta/a.png'])(
+    'PATCH recusa %s sem gravar nada',
+    async cover => {
+      const before = fs.readFileSync(configFile, 'utf-8')
+      const res = await patch({ coverImage: cover, name: 'Outro' })
+      expect(res.status).toBe(400)
+      expect((await res.json()).error).toBe(ERRO)
+      expect(fs.readFileSync(configFile, 'utf-8')).toBe(before)
+    },
+  )
+
+  it('PATCH com capa nova dispara um build do vault, só com a capa mudada', async () => {
+    runRebuild.mockResolvedValue({ ok: true, output: '' })
+    let res = await patch({ coverImage: 'Imagens/capa.png' })
+    expect(res.status).toBe(200)
+    expect(runRebuild).toHaveBeenCalledTimes(1)
+    expect(runRebuild).toHaveBeenCalledWith('my-vault', { first: [] })
+    runRebuild.mockClear()
+    // a mesma capa que já está salva
+    res = await patch({ coverImage: 'Imagens/capa.png' })
+    expect(res.status).toBe(200)
+    // PATCH sem coverImage
+    res = await patch({ name: 'Outro' })
+    expect(res.status).toBe(200)
+    // capa removida
+    res = await patch({ coverImage: null })
+    expect(res.status).toBe(200)
+    // PATCH recusado
+    res = await patch({ coverImage: 'Imagens/nao-existe.png' })
+    expect(res.status).toBe(400)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('PATCH com null ou texto em branco grava null', async () => {
+    await patch({ coverImage: 'Imagens/capa.png' })
+    let res = await patch({ coverImage: null })
+    expect(res.status).toBe(200)
+    expect(readVaults()[0].coverImage).toBeNull()
+    await patch({ coverImage: 'Imagens/capa.png' })
+    res = await patch({ coverImage: '  ' })
+    expect(res.status).toBe(200)
+    expect(readVaults()[0].coverImage).toBeNull()
+  })
+
+  it('a capa salva que sumiu do disco não é conferida quando não muda', async () => {
+    const cfg = JSON.parse(fs.readFileSync(configFile, 'utf-8'))
+    cfg.vaults[0].coverImage = 'sumiu.png'
+    fs.writeFileSync(configFile, JSON.stringify(cfg))
+    const res = await patch({ name: 'Outro', coverImage: 'sumiu.png' })
+    expect(res.status).toBe(200)
+    expect(readVaults()[0].coverImage).toBe('sumiu.png')
+  })
+
+  it('com a pasta do vault apagada, mudar o nome ainda funciona', async () => {
+    fs.rmSync(vaultDir, { recursive: true, force: true })
+    const res = await patch({ name: 'Outro' })
+    expect(res.status).toBe(200)
+    expect(readVaults()[0].name).toBe('Outro')
+  })
+
+  it('PATCH com path novo confere a capa na pasta nova', async () => {
+    const outra = path.join(tmp, 'outra')
+    fs.mkdirSync(path.join(outra, 'Imagens'), { recursive: true })
+    fs.writeFileSync(path.join(outra, 'Imagens', 'so-na-nova.png'), 'x')
+    fs.writeFileSync(path.join(vaultDir, 'Imagens', 'so-na-antiga.png'), 'x')
+
+    let res = await patch({ path: outra, coverImage: 'Imagens/so-na-antiga.png' })
+    expect(res.status).toBe(400)
+    expect(readVaults()[0].path).toBe(vaultDir)
+
+    res = await patch({ path: outra, coverImage: 'Imagens/so-na-nova.png' })
+    expect(res.status).toBe(200)
+    expect(readVaults()[0].path).toBe(outra)
+    expect(readVaults()[0].coverImage).toBe('Imagens/so-na-nova.png')
+  })
+
+  it('PATCH com path novo e a mesma capa salva não confere a capa na pasta nova', async () => {
+    const outra = path.join(tmp, 'outra')
+    fs.mkdirSync(outra)
+    const cfg = JSON.parse(fs.readFileSync(configFile, 'utf-8'))
+    cfg.vaults[0].coverImage = 'Imagens/capa.png'
+    fs.writeFileSync(configFile, JSON.stringify(cfg))
+
+    const res = await patch({ path: outra, coverImage: 'Imagens/capa.png' })
+    expect(res.status).toBe(200)
+    expect(readVaults()[0].path).toBe(outra)
+    expect(readVaults()[0].coverImage).toBe('Imagens/capa.png')
+  })
+
+  it('PATCH sem a chave coverImage mantém a capa salva', async () => {
+    const cfg = JSON.parse(fs.readFileSync(configFile, 'utf-8'))
+    cfg.vaults[0].coverImage = 'Imagens/capa.png'
+    fs.writeFileSync(configFile, JSON.stringify(cfg))
+
+    const res = await patch({ name: 'Outro' })
+    expect(res.status).toBe(200)
+    expect(readVaults()[0].coverImage).toBe('Imagens/capa.png')
+  })
+
+  it('PATCH com capa nova e a pasta do vault apagada é 400, não 500, e não grava', async () => {
+    fs.rmSync(vaultDir, { recursive: true, force: true })
+    const before = fs.readFileSync(configFile, 'utf-8')
+    const res = await patch({ coverImage: 'Imagens/capa.png' })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe(ERRO)
+    expect(fs.readFileSync(configFile, 'utf-8')).toBe(before)
+  })
+
+  it('POST grava a capa que está na pasta do corpo, recusa a que não está e aceita sem capa', async () => {
+    let res = await POST(req({ name: 'Com', path: vaultDir, coverImage: 'Imagens/capa.png' }))
+    expect(res.status).toBe(200)
+    expect(readVaults().find((v) => v.name === 'Com')?.coverImage).toBe('Imagens/capa.png')
+
+    const before = fs.readFileSync(configFile, 'utf-8')
+    res = await POST(req({ name: 'Ruim', path: vaultDir, coverImage: '../x.png' }))
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe(ERRO)
+    expect(fs.readFileSync(configFile, 'utf-8')).toBe(before)
+
+    res = await POST(req({ name: 'Sem', path: vaultDir }))
+    expect(res.status).toBe(200)
+    expect(readVaults().find((v) => v.name === 'Sem')?.coverImage).toBeNull()
+  })
+})
+
 describe('DELETE do vault', () => {
   const del = (slug: string) =>
     DELETE(new Request('http://test.local/api', { method: 'DELETE' }) as never, {

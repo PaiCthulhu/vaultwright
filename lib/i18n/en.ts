@@ -449,7 +449,7 @@ export const en: Record<string, string> = {
   'admin.vaultDetail.homeHelp': 'Filename (or title) of the home page. E.g.: Home',
   'admin.vaultDetail.description': 'Description',
   'admin.vaultDetail.cover': 'Cover image',
-  'admin.vaultDetail.coverHelp': 'Relative path to the image inside the vault (or empty).',
+  'admin.vaultDetail.coverHelp': 'An image from the vault, or none.',
   'admin.vaultDetail.titleProp': 'Title property',
   'admin.vaultDetail.titlePropPlaceholder': 'Filename (default)',
   'admin.vaultDetail.titlePropHelp': 'Empty = use the filename. E.g.: "title" uses the frontmatter property.',
@@ -488,6 +488,14 @@ export const en: Record<string, string> = {
   'login.unavailable': "Couldn't sign in right now. Try again in a moment.",
 
   'admin.vaultDetail.buildFailedDefault': 'Build failed',
+  'admin.cover.search': 'Search the vault images…',
+  'admin.cover.none': 'No cover',
+  'admin.cover.remove': 'Remove',
+  'admin.cover.empty': 'No image matches',
+  'admin.cover.loadError': 'Could not read the vault images',
+  'admin.cover.saveFirst': 'Save the vault to choose a cover',
+  'admin.cover.count': '{n} of {m} images',
+  'admin.cover.refine': 'type to narrow it down',
 
   'pending.generating': 'This page is being generated…',
   'pending.giveUp': 'Still not ready. Reload the page later.',

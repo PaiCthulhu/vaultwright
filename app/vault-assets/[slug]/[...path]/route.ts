@@ -1,13 +1,16 @@
-import fs from 'fs'
-import path from 'path'
 import { NextRequest } from 'next/server'
 import { cookies } from 'next/headers'
 import { verifyToken, COOKIE_NAME } from '@/lib/auth'
 import { dbUserHasVaultAccess } from '@/lib/db'
 import { assetAccessStatus } from '@/lib/asset-guard'
 import { getVaultBySlug } from '@/lib/vault-config'
-import { IMAGE_CONTENT_TYPES, lookupAsset, resolveInsideRoot } from '@/lib/vault-assets'
-import { IMAGE_EXTS } from '@/builder/scanner'
+import {
+  imageGetResponse,
+  imageHeadResponse,
+  lookupAsset,
+  prepareImageFile,
+  resolveInsideRoot,
+} from '@/lib/vault-assets'
 
 const empty = (status: number) => new Response(null, { status })
 
@@ -26,9 +29,8 @@ function badPath(joined: string): boolean {
 
 /**
  * Todas as checagens (passos 1 a 6) e os cabeçalhos. Devolve uma resposta de
- * erro/304 pronta, ou `{ abs, headers, size }` para o GET ler e o HEAD só
- * responder. O arquivo é lido inteiro no GET (imagens de poucos MB): um stream
- * aberto vazaria o descritor se o cliente desistisse ou no HEAD.
+ * erro/304 pronta, ou o `ImageFile` para o GET ler e o HEAD só responder
+ * (passos 5 e 6 em `lib/vault-assets.ts`).
  */
 async function prepare(request: NextRequest, { params }: Params) {
   const { slug, path: segments } = await params
@@ -65,66 +67,20 @@ async function prepare(request: NextRequest, { params }: Params) {
   }
   if (!rel) return { response: empty(404) }
 
-  // 5. Dentro da raiz do vault, arquivo comum, extensão de imagem.
+  // 5 e 6. Dentro da raiz do vault; arquivo comum de imagem, cabeçalhos e 304.
   const abs = resolveInsideRoot(vault.path, rel)
   if (!abs) return { response: empty(404) }
-  const ext = path.extname(abs).toLowerCase()
-  if (!IMAGE_EXTS.has(ext)) return { response: empty(404) }
-  let st: fs.Stats
-  try {
-    st = fs.statSync(abs)
-  } catch {
-    return { response: empty(404) }
-  }
-  if (!st.isFile()) return { response: empty(404) }
-
-  // 6. Cabeçalhos e 304.
-  const headers: Record<string, string> = {
-    ETag: `W/"${st.size}-${Math.floor(st.mtimeMs)}"`,
-    'Last-Modified': new Date(st.mtimeMs).toUTCString(),
-    'Cache-Control': 'private, no-cache',
-  }
-  const inm = request.headers.get('if-none-match')
-  const ims = request.headers.get('if-modified-since')
-  let notModified = false
-  if (inm !== null) {
-    notModified = inm.split(',').some((t) => t.trim() === headers.ETag)
-  } else if (ims) {
-    const t = Date.parse(ims)
-    notModified = !Number.isNaN(t) && t >= Math.floor(st.mtimeMs / 1000) * 1000
-  }
-  if (notModified) return { response: new Response(null, { status: 304, headers }) }
-
-  headers['Content-Type'] = IMAGE_CONTENT_TYPES[ext] ?? 'application/octet-stream'
-  headers['X-Content-Type-Options'] = 'nosniff'
-  if (ext === '.svg') {
-    headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
-  }
-  return { abs, headers, size: st.size }
+  return prepareImageFile(request, abs)
 }
 
 export async function GET(request: NextRequest, ctx: Params) {
   const r = await prepare(request, ctx)
-  if (r.response) return r.response
-  let data: Buffer
-  try {
-    // O comentário vale só para o rastreio de arquivos do build: sem ele o Turbopack, que não
-    // avalia `r.abs`, põe o projeto inteiro na lista da rota (docs/auth-and-hosting.md).
-    data = await fs.promises.readFile(/* turbopackIgnore: true */ r.abs)
-  } catch {
-    return empty(404)
-  }
-  return new Response(data as unknown as BodyInit, {
-    status: 200,
-    headers: { ...r.headers, 'Content-Length': String(data.length) },
-  })
+  if ('response' in r) return r.response
+  return imageGetResponse(r)
 }
 
 export async function HEAD(request: NextRequest, ctx: Params) {
   const r = await prepare(request, ctx)
-  if (r.response) return r.response
-  return new Response(null, {
-    status: 200,
-    headers: { ...r.headers, 'Content-Length': String(r.size) },
-  })
+  if ('response' in r) return r.response
+  return imageHeadResponse(r)
 }

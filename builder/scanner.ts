@@ -106,3 +106,12 @@ export function scanImages(vaultPath: string, ig: VaultIgnore = NOOP_IGNORE): Ma
   })
   return result
 }
+
+// Todos os caminhos relativos (com `/`) de imagem do vault, com a mesma regra de varredura.
+export function scanImagePaths(vaultPath: string, ig: VaultIgnore = NOOP_IGNORE): string[] {
+  const result: string[] = []
+  walkVault(vaultPath, ig, (name, _full, rel) => {
+    if (IMAGE_EXTS.has(path.extname(name).toLowerCase())) result.push(rel)
+  })
+  return result
+}

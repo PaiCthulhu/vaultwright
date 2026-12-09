@@ -448,7 +448,7 @@ export const ptBR: Record<string, string> = {
   'admin.vaultDetail.homeHelp': 'Nome do arquivo (ou título) da home. Ex.: Home',
   'admin.vaultDetail.description': 'Descrição',
   'admin.vaultDetail.cover': 'Imagem de capa',
-  'admin.vaultDetail.coverHelp': 'Caminho relativo da imagem dentro do vault (ou vazio).',
+  'admin.vaultDetail.coverHelp': 'Uma imagem do vault, ou nenhuma.',
   'admin.vaultDetail.titleProp': 'Propriedade de título',
   'admin.vaultDetail.titlePropPlaceholder': 'Nome do arquivo (padrão)',
   'admin.vaultDetail.titlePropHelp': 'Vazio = usa o nome do arquivo. Ex.: "titulo" usa a propriedade do frontmatter.',
@@ -487,6 +487,14 @@ export const ptBR: Record<string, string> = {
   'login.unavailable': 'Não deu para entrar agora. Tente de novo em instantes.',
 
   'admin.vaultDetail.buildFailedDefault': 'Falha no build',
+  'admin.cover.search': 'Buscar imagem do vault…',
+  'admin.cover.none': 'Sem capa',
+  'admin.cover.remove': 'Remover',
+  'admin.cover.empty': 'Nenhuma imagem com esse nome',
+  'admin.cover.loadError': 'Não foi possível ler as imagens do vault',
+  'admin.cover.saveFirst': 'Salve o vault para escolher a capa',
+  'admin.cover.count': '{n} de {m} imagens',
+  'admin.cover.refine': 'digite para filtrar',
 
   'pending.generating': 'Esta página está sendo gerada…',
   'pending.giveUp': 'Ainda não ficou pronta. Recarregue a página mais tarde.',

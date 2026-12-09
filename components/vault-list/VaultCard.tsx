@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { useI18n } from '@/components/i18n/I18nProvider'
+import { isVaultAssetSrc } from '@/builder/url-safety'
 
 interface VaultCardProps {
   slug: string
@@ -16,9 +17,12 @@ interface VaultCardProps {
 
 export function VaultCard({ slug, name, description, coverImage, pageCount, folderCount, lastBuilt }: VaultCardProps) {
   const { t } = useI18n()
-  const imageUrl = coverImage
-    ? `/vault-assets/${slug}/${coverImage}`
+  // `encodeURIComponent` não codifica pontos: uma capa antiga ou escrita à mão com `..` sairia de
+  // `/vault-assets/<slug>/`. Sem `isVaultAssetSrc`, o card fica sem imagem.
+  const candidate = coverImage
+    ? `/vault-assets/${slug}/${coverImage.split('/').map(encodeURIComponent).join('/')}`
     : null
+  const imageUrl = candidate && isVaultAssetSrc(candidate) ? candidate : null
 
   // The clock is read once, when the card mounts: a render must not read it
   const [now] = useState(() => Date.now())

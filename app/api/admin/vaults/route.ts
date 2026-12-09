@@ -4,6 +4,7 @@ import path from 'path'
 import { uniqueSlug } from '@/lib/slugify'
 import { loadVaultRows } from '@/lib/vault-admin'
 import { requireAdmin } from '@/lib/admin-guard'
+import { validateCoverImage } from '@/lib/vault-images'
 import type { VaultConfig, VaultsConfigFile } from '@/types'
 
 export async function GET() {
@@ -36,6 +37,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Caminho não existe no servidor' }, { status: 400 })
   }
 
+  const cover = validateCoverImage(body.coverImage, body.path, null)
+  if ('error' in cover) {
+    return NextResponse.json({ error: cover.error }, { status: 400 })
+  }
+
   if ('comments' in body && typeof body.comments !== 'boolean') {
     return NextResponse.json({ error: 'comments deve ser booleano' }, { status: 400 })
   }
@@ -59,10 +65,7 @@ export async function POST(request: NextRequest) {
     path: body.path,
     description: typeof body.description === 'string' ? body.description : '',
     homePage: typeof body.homePage === 'string' ? body.homePage : '',
-    coverImage:
-      typeof body.coverImage === 'string' && body.coverImage.trim() !== ''
-        ? body.coverImage.trim()
-        : null,
+    coverImage: cover.value,
     titleProperty:
       typeof body.titleProperty === 'string' && body.titleProperty.trim() !== ''
         ? body.titleProperty.trim()
