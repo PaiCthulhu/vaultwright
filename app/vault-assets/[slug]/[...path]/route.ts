@@ -108,7 +108,9 @@ export async function GET(request: NextRequest, ctx: Params) {
   if (r.response) return r.response
   let data: Buffer
   try {
-    data = await fs.promises.readFile(r.abs)
+    // O comentário vale só para o rastreio de arquivos do build: sem ele o Turbopack, que não
+    // avalia `r.abs`, põe o projeto inteiro na lista da rota (docs/auth-and-hosting.md).
+    data = await fs.promises.readFile(/* turbopackIgnore: true */ r.abs)
   } catch {
     return empty(404)
   }

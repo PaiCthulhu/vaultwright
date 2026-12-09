@@ -67,9 +67,12 @@ export class ImageHandler {
   }
 
   // Forma normalizada (relativa ao vault, com `/`) se for arquivo dentro do vault; senão null.
+  // Os comentários `turbopackIgnore` valem só para o rastreio de arquivos do build do Next: sem
+  // eles a pasta `builder/` inteira entra na lista das rotas que importam este módulo
+  // (docs/auth-and-hosting.md).
   private insideVaultFile(relPath: string): string | null {
-    const root = path.resolve(this.vaultPath)
-    const abs = path.resolve(root, relPath)
+    const root = path.resolve(/* turbopackIgnore: true */ this.vaultPath)
+    const abs = path.resolve(/* turbopackIgnore: true */ root, relPath)
     if (!abs.startsWith(root + path.sep)) return null
     // Rede de segurança: um erro do stat (ELOOP, EACCES, EPERM...) conta como "não existe",
     // e a imagem fica fora do assets.json em vez de derrubar o build do vault.

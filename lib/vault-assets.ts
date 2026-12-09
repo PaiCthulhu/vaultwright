@@ -14,10 +14,13 @@ export const IMAGE_CONTENT_TYPES: Record<string, string> = {
 /**
  * Resolve `rel` dentro de `root`; null se o resultado sair da raiz (ou for a
  * própria raiz).
+ *
+ * Os comentários `turbopackIgnore` valem só para o rastreio de arquivos do build: sem eles a
+ * pasta `lib/` inteira entra na lista da rota de imagem (docs/auth-and-hosting.md).
  */
 export function resolveInsideRoot(root: string, rel: string): string | null {
-  const base = path.resolve(root)
-  const abs = path.resolve(base, rel)
+  const base = path.resolve(/* turbopackIgnore: true */ root)
+  const abs = path.resolve(/* turbopackIgnore: true */ base, rel)
   return abs.startsWith(base + path.sep) ? abs : null
 }
 

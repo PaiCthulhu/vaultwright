@@ -364,7 +364,9 @@ export function createComment(
 
     const dir = ensureCommentDir(vault.path, relDir)
     for (const name of names) {
-      const abs = path.join(dir, `${name}.md`)
+      // O comentário vale só para o rastreio de arquivos do build: sem ele todo `.md` do projeto
+      // entra na lista das rotas de comentários e de propriedades (docs/auth-and-hosting.md).
+      const abs = path.join(/* turbopackIgnore: true */ dir, `${name}.md`)
       if (!(await writeNewFile(abs, content))) continue
       // Confere onde o arquivo ficou (sem ler o conteúdo) e monta o comentário com os bytes que
       // acabaram de ser gravados. Reler o arquivo recém-criado esperaria o antivírus: no

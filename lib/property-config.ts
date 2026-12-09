@@ -160,7 +160,9 @@ function indexIsCurrent(vault: VaultConfig): boolean {
   let changed = -Infinity
   for (const p of [path.join(vault.path, '.vaultwright'), path.join(vault.path, '.vaultwright', 'properties.json')]) {
     try {
-      changed = Math.max(changed, fs.statSync(p).mtimeMs)
+      // O comentário vale só para o rastreio de arquivos do build: sem ele o projeto inteiro
+      // entra na lista da rota de configuração (docs/auth-and-hosting.md).
+      changed = Math.max(changed, fs.statSync(/* turbopackIgnore: true */ p).mtimeMs)
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return false
     }
