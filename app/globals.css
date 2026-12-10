@@ -1057,6 +1057,10 @@ body.vault-resizing * {
 /* The hover lives here, not in a mouse handler: an inline background would beat the class above
    and leave the clicked row gray instead of selected. */
 .admin-row:hover:not(.admin-row-selected) { background: rgba(127,127,127,0.06); }
+/* With a request in progress in a panel the rows can't switch the item: dimmed, no hover wash, still in
+   the tab order. */
+.admin-row-disabled { opacity: 0.5; cursor: not-allowed; }
+.admin-row.admin-row-disabled:hover:not(.admin-row-selected) { background: transparent; }
 
 /* Table rows open the detail panel with Enter or Space. */
 .admin-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

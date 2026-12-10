@@ -472,6 +472,13 @@ export const en: Record<string, string> = {
   'admin.vaultDetail.deleteFailed': 'Delete failed',
   'admin.vaultDetail.deleteNetworkError': 'Network error while deleting',
   'admin.vaultDetail.delete': '🗑 Delete vault',
+  'admin.pending.save': 'Please wait: your changes are being saved.',
+  'admin.pending.rebuild': 'Please wait: the build is running and may take a few minutes.',
+  'admin.leave.question.save': 'Leave now? Your changes may not have been saved yet.',
+  'admin.leave.question.rebuild': "Leave now? The build keeps running, but its result won't show here.",
+  'admin.leave.question.delete': 'Leave now? The deletion may not have finished yet.',
+  'admin.leave.leave': 'Leave anyway',
+  'admin.leave.stay': 'Stay',
 
   // ── Login ──
   'login.title': 'Vaultwright',

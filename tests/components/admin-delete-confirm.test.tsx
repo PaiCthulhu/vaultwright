@@ -131,11 +131,12 @@ for (const p of PANELS) {
 
     // A confirmação fica no rodapé, sobre o --bg-secondary do painel: o Excluir dela usa as cores do
     // Excluir de antes, que tests/lib/text-contrast-css.test.ts mede ali (.admin-danger-text sobre o
-    // red-500/15 e, no hover, o /25), e o Cancelar, as do Cancelar do rodapé.
+    // red-500/15 e, no hover, o /25), e o Cancelar, as do Cancelar do rodapé. O `not-aria-disabled:` do
+    // hover do rodapé (nada realça um botão em pedido) não conta: a confirmação nunca fica aria-disabled.
     it('os botões da confirmação têm as cores dos botões do rodapé', async () => {
       mount(() => {})
       const colors = (el: Element) =>
-        (el.getAttribute('class') ?? '').split(/\s+/).filter((c) => /red|danger|text-|bg-|border/.test(c)).sort()
+        (el.getAttribute('class') ?? '').replace(/not-aria-disabled:/g, '').split(/\s+/).filter((c) => /red|danger|text-|bg-|border/.test(c)).sort()
       const footerDelete = colors(deleteBtn())
       const footerCancel = colors(screen.getByRole('button', { name: 'Cancelar' }))
       expect(footerDelete).toContain('admin-danger-text')

@@ -23,14 +23,21 @@ export function AdminPageClient({ initialUsers, vaults, currentUsername, isAdmin
   // (senão um usuário criado pela metade continuaria sendo editado)
   const [newPanelKey, setNewPanelKey] = useState(0)
 
-  const refreshUsers = useCallback(async () => {
+  // Um pedido em andamento no painel trava a troca de item: tabela e "+ Novo usuário".
+  const [panelBusy, setPanelBusy] = useState(false)
+
+  // Só recarrega a lista (o painel que o admin deixou para trás respondeu).
+  const reloadUsers = useCallback(async () => {
     const res = await fetch('/api/admin/users')
     if (res.ok) {
       const data = await res.json()
       setUsers(data.users)
     }
-    setSelected(null)
   }, [])
+  const refreshUsers = useCallback(async () => {
+    await reloadUsers()
+    setSelected(null)
+  }, [reloadUsers])
 
   const panelUser = selected === 'new' ? null : selected
   const covered = selected !== null ? ' max-md:invisible' : ''
@@ -50,7 +57,8 @@ export function AdminPageClient({ initialUsers, vaults, currentUsername, isAdmin
                 setSelected('new')
                 setNewPanelKey((k) => k + 1)
               }}
-              className="rounded-md bg-[var(--accent-strong)] px-4 py-1.5 text-sm font-semibold text-[var(--on-accent)] hover:brightness-110 transition"
+              disabled={panelBusy}
+              className="rounded-md bg-[var(--accent-strong)] px-4 py-1.5 text-sm font-semibold text-[var(--on-accent)] hover:brightness-110 transition disabled:cursor-not-allowed disabled:opacity-60"
             >
               {t('admin.users.new')}
             </button>
@@ -62,6 +70,7 @@ export function AdminPageClient({ initialUsers, vaults, currentUsername, isAdmin
               users={users}
               selectedId={selected && selected !== 'new' ? selected.id : null}
               onSelect={(u) => setSelected(u)}
+              disabled={panelBusy}
             />
           </div>
 
@@ -73,6 +82,8 @@ export function AdminPageClient({ initialUsers, vaults, currentUsername, isAdmin
               vaults={vaults}
               onClose={() => setSelected(null)}
               onSaved={refreshUsers}
+              onRefresh={reloadUsers}
+              onBusyChange={setPanelBusy}
             />
           )}
         </main>

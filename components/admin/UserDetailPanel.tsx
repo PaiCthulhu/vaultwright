@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import { useReturnFocus } from './useReturnFocus'
 import { DeleteConfirm, useDeleteConfirm } from './DeleteConfirm'
+import { LeaveConfirm, PendingNotice, useLeaveGuard, usePanelRequest, type PendingKind } from './LeaveGuard'
 import type { UserPublic, VaultConfig, VaultLevel } from '@/types'
 
 // Map e não objeto: um slug como `constructor` ou `__proto__` não pode cair no protótipo
@@ -22,9 +23,13 @@ interface Props {
   vaults: VaultConfig[]
   onClose: () => void
   onSaved: () => void
+  // Recarrega a lista sem fechar o painel: o pedido de um painel que o admin já deixou respondeu.
+  onRefresh?: () => void
+  // Liga e desliga com o pedido em andamento: a página trava a troca de item.
+  onBusyChange?: (busy: boolean) => void
 }
 
-export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
+export function UserDetailPanel({ user, vaults, onClose, onSaved, onRefresh, onBusyChange }: Props) {
   const { t } = useI18n()
   const panelRef = useRef<HTMLDivElement>(null)
   useReturnFocus(panelRef)
@@ -45,6 +50,11 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const { confirming, openerRef: deleteRef, open: openConfirm, close: closeConfirm } = useDeleteConfirm(user)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const pending: PendingKind | null = deleting ? 'delete' : saving ? 'save' : null
+  const { asking, ask, stay, leave } = useLeaveGuard(pending)
+  const busy = pending !== null
+  const left = usePanelRequest(busy, onBusyChange)
 
   // Outro item no painel: o formulário recomeça com os dados dele. Ajustado durante o render, e não
   // num efeito, para o painel nunca pintar o item novo com os campos do anterior.
@@ -91,8 +101,12 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
   }
 
   async function handleSave() {
+    if (busy) return
     setSaving(true)
     setError(null)
+    // Algo já foi gravado no servidor (o usuário criado, ou o PUT dele): se o painel foi deixado, a
+    // lista recarrega mesmo que uma etapa seguinte falhe.
+    let wrote = false
     try {
       const editId = user?.id ?? created?.id ?? null
       if (editId !== null) {
@@ -107,6 +121,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
           }),
         })
         if (!res.ok) { setError(await errorOf(res)); return }
+        wrote = true
         // O título acompanha o nome que o usuário criado tem agora
         if (!user && username) setCreated({ id: editId, username })
         const failedKey = user ? 'admin.userDetail.permissionsFailed' : 'admin.userDetail.createdPermissionsFailed'
@@ -120,15 +135,17 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
           body: JSON.stringify({ username, password, displayName }),
         })
         if (!res.ok) { setError(await errorOf(res)); return }
+        wrote = true
         const { user: newUser } = await res.json()
         setCreated({ id: newUser.id, username: newUser.username ?? username })
         if (!(await savePermissions(newUser.id, 'admin.userDetail.createdPermissionsFailed'))) return
       }
-      onSaved()
+      if (!left.current) onSaved()
     } catch {
       setError(t('admin.userDetail.saveNetworkError'))
     } finally {
       setSaving(false)
+      if (wrote && left.current) onRefresh?.()
     }
   }
 
@@ -140,6 +157,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
 
   // A confirmação começa sem a mensagem de antes, e a leva embora ao fechar.
   function askDelete() {
+    if (busy) return
     setError(null)
     openConfirm()
   }
@@ -161,7 +179,8 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
         setError(data?.error ?? t('admin.userDetail.deleteFailed'))
         return
       }
-      onSaved()
+      if (left.current) onRefresh?.()
+      else onSaved()
     } catch {
       setError(t('admin.userDetail.deleteNetworkError'))
     } finally {
@@ -180,7 +199,13 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
         <h3 ref={titleRef} tabIndex={-1} className="text-[1rem] font-bold text-[var(--text)]">
           {editName !== null ? t('admin.userDetail.editTitle', { name: editName }) : t('admin.userDetail.newTitle')}
         </h3>
-        <button onClick={handleClose} className="ml-auto text-lg text-[var(--text-muted)] hover:text-[var(--text)] px-2">✕</button>
+        <button
+          ref={closeRef}
+          onClick={(e) => (pending ? ask(handleClose, e.currentTarget) : handleClose())}
+          className="ml-auto text-lg text-[var(--text-muted)] hover:text-[var(--text)] px-2"
+        >
+          ✕
+        </button>
       </div>
 
       {/* Body */}
@@ -261,7 +286,9 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
 
       {/* Footer */}
       <div className="flex flex-shrink-0 flex-wrap items-center gap-2.5 border-t px-4 py-3 md:flex-nowrap md:px-6" style={{ borderColor: 'var(--border)' }}>
-        {confirming && user ? (
+        {asking && pending ? (
+          <LeaveConfirm kind={pending} onLeave={leave} onStay={stay} />
+        ) : confirming && user ? (
           <DeleteConfirm
             question={t('admin.userDetail.deleteConfirm', { name: user.username })}
             confirmLabel={t('admin.userDetail.delete')}
@@ -272,16 +299,21 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
           />
         ) : (
           <>
-            {error && <span className="text-sm admin-error-text wrap-anywhere md:wrap-normal">{error}</span>}
+            {pending ? (
+              <PendingNotice kind={pending} />
+            ) : (
+              error && <span className="text-sm admin-error-text wrap-anywhere md:wrap-normal">{error}</span>
+            )}
             <button
               onClick={handleSave}
-              disabled={saving}
-              className="rounded-md bg-[var(--accent-strong)] px-4 py-1.5 text-[0.88rem] font-semibold text-[var(--on-accent)] transition hover:brightness-110 disabled:opacity-60"
+              aria-disabled={busy || undefined}
+              className="rounded-md bg-[var(--accent-strong)] px-4 py-1.5 text-[0.88rem] font-semibold text-[var(--on-accent)] transition not-aria-disabled:hover:brightness-110 aria-disabled:opacity-60"
             >
               {saving ? t('common.saving') : t('common.save')}
             </button>
+            {/* O foco volta ao ✕: o Cancelar sai do DOM enquanto a pergunta está aberta. */}
             <button
-              onClick={handleClose}
+              onClick={() => (pending ? ask(handleClose, closeRef.current) : handleClose())}
               className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-4 py-1.5 text-[0.88rem] text-[var(--text-muted)] transition hover:bg-[var(--accent-bg)]"
             >
               {t('common.cancel')}
@@ -290,8 +322,8 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved }: Props) {
               <button
                 ref={deleteRef}
                 onClick={askDelete}
-                disabled={saving}
-                className="ml-auto rounded-md border border-red-500/20 bg-red-500/15 px-4 py-1.5 text-[0.88rem] admin-danger-text transition hover:bg-red-500/25 disabled:opacity-60"
+                aria-disabled={busy || undefined}
+                className="ml-auto rounded-md border border-red-500/20 bg-red-500/15 px-4 py-1.5 text-[0.88rem] admin-danger-text transition not-aria-disabled:hover:bg-red-500/25 aria-disabled:opacity-60"
               >
                 {t('admin.userDetail.delete')}
               </button>

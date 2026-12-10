@@ -8,9 +8,11 @@ interface Props {
   vaults: VaultRow[]
   selectedSlug: string | null
   onSelect: (vault: VaultRow) => void
+  // Com pedido em andamento num painel, a troca de item fica travada.
+  disabled?: boolean
 }
 
-export function VaultsTable({ vaults, selectedSlug, onSelect }: Props) {
+export function VaultsTable({ vaults, selectedSlug, onSelect, disabled = false }: Props) {
   const { t, locale } = useI18n()
   return (
     <div className="overflow-auto">
@@ -29,9 +31,10 @@ export function VaultsTable({ vaults, selectedSlug, onSelect }: Props) {
             <tr
               key={v.slug}
               tabIndex={0}
-              onClick={() => onSelect(v)}
-              onKeyDown={openOnKey(() => onSelect(v))}
-              className={`admin-row cursor-pointer border-b transition${selectedSlug === v.slug ? ' admin-row-selected' : ''}`}
+              aria-disabled={disabled ? true : undefined}
+              onClick={disabled ? undefined : () => onSelect(v)}
+              onKeyDown={disabled ? undefined : openOnKey(() => onSelect(v))}
+              className={`admin-row border-b transition${disabled ? ' admin-row-disabled' : ' cursor-pointer'}${selectedSlug === v.slug ? ' admin-row-selected' : ''}`}
               style={{ borderColor: 'var(--border)' }}
             >
               <td className="px-4 py-3">

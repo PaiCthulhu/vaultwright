@@ -8,9 +8,11 @@ interface Props {
   users: UserPublic[]
   selectedId: number | null
   onSelect: (user: UserPublic) => void
+  // Com pedido em andamento num painel, a troca de item fica travada.
+  disabled?: boolean
 }
 
-export function UsersTable({ users, selectedId, onSelect }: Props) {
+export function UsersTable({ users, selectedId, onSelect, disabled = false }: Props) {
   const { t } = useI18n()
   return (
     <div className="overflow-auto">
@@ -28,9 +30,10 @@ export function UsersTable({ users, selectedId, onSelect }: Props) {
             <tr
               key={u.id}
               tabIndex={0}
-              onClick={() => onSelect(u)}
-              onKeyDown={openOnKey(() => onSelect(u))}
-              className={`admin-row cursor-pointer border-b transition${selectedId === u.id ? ' admin-row-selected' : ''}`}
+              aria-disabled={disabled ? true : undefined}
+              onClick={disabled ? undefined : () => onSelect(u)}
+              onKeyDown={disabled ? undefined : openOnKey(() => onSelect(u))}
+              className={`admin-row border-b transition${disabled ? ' admin-row-disabled' : ' cursor-pointer'}${selectedId === u.id ? ' admin-row-selected' : ''}`}
               style={{ borderColor: 'var(--border)' }}
             >
               <td className="px-4 py-3 font-semibold text-[var(--text)]">{u.username}</td>

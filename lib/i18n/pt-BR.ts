@@ -471,6 +471,13 @@ export const ptBR: Record<string, string> = {
   'admin.vaultDetail.deleteFailed': 'Falha ao excluir',
   'admin.vaultDetail.deleteNetworkError': 'Erro de rede ao excluir',
   'admin.vaultDetail.delete': '🗑 Excluir vault',
+  'admin.pending.save': 'Aguarde: as alterações estão sendo salvas.',
+  'admin.pending.rebuild': 'Aguarde: o build está rodando e pode levar alguns minutos.',
+  'admin.leave.question.save': 'Sair agora? As alterações podem ainda não ter sido salvas.',
+  'admin.leave.question.rebuild': 'Sair agora? O build continua rodando, mas o resultado não vai aparecer aqui.',
+  'admin.leave.question.delete': 'Sair agora? A exclusão pode ainda não ter terminado.',
+  'admin.leave.leave': 'Sair mesmo assim',
+  'admin.leave.stay': 'Ficar',
 
   // ── Login ──
   'login.title': 'Vaultwright',

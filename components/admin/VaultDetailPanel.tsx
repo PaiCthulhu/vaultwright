@@ -6,6 +6,7 @@ import { useI18n } from '@/components/i18n/I18nProvider'
 import { useReturnFocus } from './useReturnFocus'
 import { CoverPicker } from './CoverPicker'
 import { DeleteConfirm, useDeleteConfirm } from './DeleteConfirm'
+import { LeaveConfirm, PendingNotice, useLeaveGuard, usePanelRequest, type PendingKind } from './LeaveGuard'
 import { lastOutputLine, summaryReason } from '@/lib/build-failure'
 import { retrySeconds } from '@/lib/retry-seconds'
 import type { VaultRow } from '@/lib/vault-admin'
@@ -14,13 +15,17 @@ interface Props {
   vault: VaultRow | null // null = new vault
   onClose: () => void
   onSaved: () => void
+  // Recarrega a lista sem fechar o painel: o build que acabou, ou o pedido de um painel já deixado.
+  onRefresh?: () => void
+  // Liga e desliga com o pedido em andamento: a página trava a troca de item.
+  onBusyChange?: (busy: boolean) => void
 }
 
 const labelCls = 'mb-1.5 block text-[0.72rem] font-semibold uppercase tracking-widest text-[var(--text-muted)]'
 const inputCls = 'w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-[var(--accent)]'
 const helperCls = 'mt-1 text-[0.72rem] text-[var(--text-muted)]'
 
-export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
+export function VaultDetailPanel({ vault, onClose, onSaved, onRefresh, onBusyChange }: Props) {
   const { t } = useI18n()
   const panelRef = useRef<HTMLDivElement>(null)
   useReturnFocus(panelRef)
@@ -47,6 +52,11 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [rebuildMsg, setRebuildMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const { confirming, openerRef: deleteRef, open: openConfirm, close: closeConfirm } = useDeleteConfirm(vault)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const pending: PendingKind | null = deleting ? 'delete' : saving ? 'save' : rebuilding ? 'rebuild' : null
+  const { asking, ask, stay, leave } = useLeaveGuard(pending)
+  const busy = pending !== null
+  const left = usePanelRequest(busy, onBusyChange)
 
   // Outro item no painel: o formulário recomeça com os dados dele. Ajustado durante o render, e não
   // num efeito, para o painel nunca pintar o item novo com os campos do anterior.
@@ -70,6 +80,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
   const slugPreview = isNew ? slugify(name) || '—' : vault.slug
 
   async function handleSave() {
+    if (busy) return
     setSaving(true)
     setError(null)
     try {
@@ -104,7 +115,8 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
         setError(data.error ?? t('admin.vaultDetail.saveFailed'))
         return
       }
-      onSaved()
+      if (left.current) onRefresh?.()
+      else onSaved()
     } catch {
       setError(t('admin.vaultDetail.saveNetworkError'))
     } finally {
@@ -113,12 +125,16 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
   }
 
   async function handleRebuild() {
-    if (isNew) return
+    if (isNew || busy) return
     setRebuilding(true)
     setRebuildMsg(null)
     try {
       const res = await fetch(`/api/admin/vaults/${vault.slug}/rebuild`, { method: 'POST' })
       const data = await res.json().catch(() => ({}))
+      // Qualquer resposta menos o 429 recarrega a lista: se um build rodou (bem ou mal), "Último build"
+      // e as páginas mudaram; nos outros erros (400, 401, 403, 404, 500) recarregar é inofensivo, e o
+      // 404 até corrige a lista.
+      if (res.status !== 429) onRefresh?.()
       if (res.status === 429) {
         // Nenhum build rodou: o pedido foi recusado antes. Sem "build falhou".
         setRebuildMsg({ kind: 'error', text: t('admin.rebuild.tooMany', { n: retrySeconds(res, data) }) })
@@ -140,6 +156,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
 
   // A confirmação começa sem a mensagem de antes, e a leva embora ao fechar.
   function askDelete() {
+    if (busy) return
     setError(null)
     openConfirm()
   }
@@ -161,15 +178,14 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
         setError(data.error ?? t('admin.vaultDetail.deleteFailed'))
         return
       }
-      onSaved()
+      if (left.current) onRefresh?.()
+      else onSaved()
     } catch {
       setError(t('admin.vaultDetail.deleteNetworkError'))
     } finally {
       setDeleting(false)
     }
   }
-
-  const busy = saving || rebuilding || deleting
 
   return (
     <div
@@ -182,7 +198,13 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
         <h3 ref={titleRef} tabIndex={-1} className="text-[1rem] font-bold text-[var(--text)]">
           {isNew ? t('admin.vaultDetail.newTitle') : t('admin.vaultDetail.editTitle', { name: vault.name })}
         </h3>
-        <button onClick={onClose} className="ml-auto text-lg text-[var(--text-muted)] hover:text-[var(--text)] px-2">✕</button>
+        <button
+          ref={closeRef}
+          onClick={(e) => (pending ? ask(onClose, e.currentTarget) : onClose())}
+          className="ml-auto text-lg text-[var(--text-muted)] hover:text-[var(--text)] px-2"
+        >
+          ✕
+        </button>
       </div>
 
       {/* Body */}
@@ -289,7 +311,9 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
 
       {/* Footer */}
       <div className="flex flex-shrink-0 flex-wrap items-center gap-2.5 border-t px-4 py-3 md:flex-nowrap md:px-6" style={{ borderColor: 'var(--border)' }}>
-        {confirming && !isNew ? (
+        {asking && pending ? (
+          <LeaveConfirm kind={pending} onLeave={leave} onStay={stay} />
+        ) : confirming && !isNew ? (
           <DeleteConfirm
             question={t('admin.vaultDetail.deleteConfirm', { name: vault.name, slug: vault.slug })}
             confirmLabel={t('admin.vaultDetail.delete')}
@@ -300,27 +324,33 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
           />
         ) : (
           <>
-            {error && <span className="text-sm admin-error-text wrap-anywhere md:wrap-normal">{error}</span>}
+            {pending ? (
+              <PendingNotice kind={pending} />
+            ) : (
+              error && <span className="text-sm admin-error-text wrap-anywhere md:wrap-normal">{error}</span>
+            )}
             <button
               onClick={handleSave}
-              disabled={busy}
-              className="rounded-md bg-[var(--accent-strong)] px-4 py-1.5 text-[0.88rem] font-semibold text-[var(--on-accent)] transition hover:brightness-110 disabled:opacity-60"
+              aria-disabled={busy || undefined}
+              className="rounded-md bg-[var(--accent-strong)] px-4 py-1.5 text-[0.88rem] font-semibold text-[var(--on-accent)] transition not-aria-disabled:hover:brightness-110 aria-disabled:opacity-60"
             >
               {saving ? t('common.saving') : t('common.save')}
             </button>
             <button
               onClick={handleRebuild}
-              disabled={busy || isNew}
+              disabled={isNew}
+              aria-disabled={busy || undefined}
               title={isNew ? t('admin.vaultDetail.rebuildDisabled') : undefined}
-              className="flex items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg)] px-4 py-1.5 text-[0.88rem] text-[var(--text-muted)] transition hover:bg-[var(--accent-bg)] disabled:opacity-60"
+              className="flex items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg)] px-4 py-1.5 text-[0.88rem] text-[var(--text-muted)] transition not-aria-disabled:hover:bg-[var(--accent-bg)] disabled:opacity-60 aria-disabled:opacity-60"
             >
               {rebuilding && (
                 <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-[var(--text-muted)] border-t-transparent" />
               )}
               {rebuilding ? t('admin.vaultDetail.rebuilding') : t('admin.vaultDetail.rebuild')}
             </button>
+            {/* O foco volta ao ✕: o Cancelar sai do DOM enquanto a pergunta está aberta. */}
             <button
-              onClick={onClose}
+              onClick={() => (pending ? ask(onClose, closeRef.current) : onClose())}
               className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-4 py-1.5 text-[0.88rem] text-[var(--text-muted)] transition hover:bg-[var(--accent-bg)]"
             >
               {t('common.cancel')}
@@ -329,8 +359,8 @@ export function VaultDetailPanel({ vault, onClose, onSaved }: Props) {
               <button
                 ref={deleteRef}
                 onClick={askDelete}
-                disabled={busy}
-                className="ml-auto rounded-md border border-red-500/20 bg-red-500/15 px-4 py-1.5 text-[0.88rem] admin-danger-text transition hover:bg-red-500/25 disabled:opacity-60"
+                aria-disabled={busy || undefined}
+                className="ml-auto rounded-md border border-red-500/20 bg-red-500/15 px-4 py-1.5 text-[0.88rem] admin-danger-text transition not-aria-disabled:hover:bg-red-500/25 aria-disabled:opacity-60"
               >
                 {t('admin.vaultDetail.delete')}
               </button>

@@ -21,14 +21,21 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
   const [selected, setSelected] = useState<VaultRow | null | 'new'>(null)
   const [showBuildAll, setShowBuildAll] = useState(false)
 
-  const refresh = useCallback(async () => {
+  // Um pedido em andamento no painel trava a troca de item: tabela, "+ Novo" e "Gerar todos".
+  const [panelBusy, setPanelBusy] = useState(false)
+
+  // Só recarrega a lista (o painel que o admin deixou para trás, ou o build que acabou).
+  const reload = useCallback(async () => {
     const res = await fetch('/api/admin/vaults')
     if (res.ok) {
       const data = await res.json()
       setVaults(data.vaults)
     }
-    setSelected(null)
   }, [])
+  const refresh = useCallback(async () => {
+    await reload()
+    setSelected(null)
+  }, [reload])
 
   const panelVault = selected === 'new' ? null : selected
   const covered = selected !== null ? ' max-md:invisible' : ''
@@ -47,7 +54,8 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
               {vaults.length >= 1 && (
                 <button
                   onClick={() => setShowBuildAll(true)}
-                  className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-4 py-1.5 text-sm font-semibold text-[var(--text)] transition hover:bg-[var(--accent-bg)]"
+                  disabled={panelBusy}
+                  className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-4 py-1.5 text-sm font-semibold text-[var(--text)] transition hover:bg-[var(--accent-bg)] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {t('admin.vaults.buildAll')}
                 </button>
@@ -55,7 +63,8 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
             </div>
             <button
               onClick={() => setSelected('new')}
-              className="ml-auto rounded-md bg-[var(--accent-strong)] md:ml-0 px-4 py-1.5 text-sm font-semibold text-[var(--on-accent)] hover:brightness-110 transition"
+              disabled={panelBusy}
+              className="ml-auto rounded-md bg-[var(--accent-strong)] md:ml-0 px-4 py-1.5 text-sm font-semibold text-[var(--on-accent)] hover:brightness-110 transition disabled:cursor-not-allowed disabled:opacity-60"
             >
               {t('admin.vaults.new')}
             </button>
@@ -67,6 +76,7 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
               vaults={vaults}
               selectedSlug={selected && selected !== 'new' ? selected.slug : null}
               onSelect={(v) => setSelected(v)}
+              disabled={panelBusy}
             />
           </div>
 
@@ -76,13 +86,15 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
               vault={panelVault}
               onClose={() => setSelected(null)}
               onSaved={refresh}
+              onRefresh={reload}
+              onBusyChange={setPanelBusy}
             />
           )}
           {showBuildAll && (
             <BuildAllModal
               vaults={vaults.map((v) => ({ slug: v.slug, name: v.name }))}
               onClose={() => setShowBuildAll(false)}
-              onFinished={refresh}
+              onFinished={reload}
             />
           )}
         </main>
