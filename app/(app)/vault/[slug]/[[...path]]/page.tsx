@@ -122,7 +122,7 @@ export default async function VaultPage({ params }: Props) {
       displayNames={displayNames}
       canEditProperties={canEdit}
       canManageProperties={canManage}
-      noteHistory={canEdit && !isFolderPage && !isCanvasOnly(vault.path, page.path)}
+      {...(canEdit && !isFolderPage && !isCanvasOnly(vault.path, page.path) && { noteHistory: true })}
       propertyOperation={operation && operation.state !== 'idle' ? operation : undefined}
     />
   )

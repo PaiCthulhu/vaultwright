@@ -363,7 +363,8 @@ export const ptBR: Record<string, string> = {
   'dv.unsupported': 'Consulta Dataview que o viewer não sabe mostrar:',
 
   // ── Histórico de versões ──
-  'history.dataviewOff': 'Conteúdo gerado pelo Dataview: não aparece em versões antigas',
+  'history.dataviewOff': 'Conteúdo gerado pelo Dataview: não aparece no histórico',
+  'history.embedOff': 'Conteúdo incorporado: não aparece no histórico',
   'history.open': 'Histórico',
   'history.openTitle': 'Ver e restaurar versões anteriores desta nota',
   'history.deletedNotes': 'Notas apagadas',
@@ -390,6 +391,7 @@ export const ptBR: Record<string, string> = {
   'history.raw': 'As propriedades desta nota não podem ser lidas. Este é o texto dela.',
   'history.restore': 'Restaurar esta versão',
   'history.recover': 'Recuperar a nota',
+  'history.recoverShort': 'Recuperar',
   'history.restoring': 'Restaurando…',
   'history.waiting': 'O servidor está ocupado. Tentando de novo…',
   'history.confirm': 'A nota inteira volta a esta versão. O estado atual fica guardado no histórico.',

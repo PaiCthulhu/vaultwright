@@ -17,7 +17,7 @@ vi.mock('../../builder/plugins/dataview', async importOriginal => {
 
 const NOTICE =
   '<div class="vault-history-dataview" data-i18n="history.dataviewOff">' +
-  'Conteúdo gerado pelo Dataview: não aparece em versões antigas</div>'
+  'Conteúdo gerado pelo Dataview: não aparece no histórico</div>'
 
 const current: PageMeta = {
   path: 'Notas/A', title: 'A', frontmatter: {}, allFields: {}, html: '', outlinks: [], tags: [], css: '',

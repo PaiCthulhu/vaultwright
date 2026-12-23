@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { getDict, translate } from '@/lib/i18n'
+import { en } from '@/lib/i18n/en'
+import { ptBR } from '@/lib/i18n/pt-BR'
 import { CHANGE_CLIP, dayLabel, differingKeys, groupByDay, originText, pickVersion, summaryText, timeLabel } from '@/lib/history-text'
 import type { VersionItem } from '@/lib/history-api'
 
@@ -70,9 +72,18 @@ describe('resumo', () => {
     expect(s).toEqual({ text: 'texto alterado', more: 4, full: 'texto alterado; a: 1 → 2; e mais 3' })
   })
 
+  it('nos dois dicionários, o rótulo curto do celular é o começo do inteiro', () => {
+    for (const dict of [en, ptBR]) {
+      expect(dict['history.restore'].startsWith(dict['history.confirmYes'])).toBe(true)
+      expect(dict['history.recover'].startsWith(dict['history.recoverShort'])).toBe(true)
+      expect(dict['history.dataviewOff']).not.toMatch(/antig|old/) // aparece também na metade atual
+    }
+  })
+
   it('corta valor e nome compridos, sem partir um caractere', () => {
-    const { text } = summary({ changes: [prop('k', 'x'.repeat(200), '😀'.repeat(200))] })
+    const { text, full } = summary({ changes: [prop('k', 'x'.repeat(200), '😀'.repeat(200))] })
     expect(text).toContain('x'.repeat(CHANGE_CLIP) + '…')
+    expect(full).toBe(`k: ${'x'.repeat(200)} → ${'😀'.repeat(200)}`) // inteiro no `title`
     expect(text.length).toBeLessThan(CHANGE_CLIP * 3)
     expect(text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
   })
@@ -112,6 +123,11 @@ describe('propriedades que diferem', () => {
   })
   it('sem marcas de um dos lados, nada se realça', () => {
     expect(differingKeys(null, [['a', '1']]).size).toBe(0)
+    // A mesma chave nas duas formas Unicode numa nota só: conta a que mudou, em qualquer ordem.
+    const both = (x: string, y: string): [string, string][] => [['Região', x], ['Regia\u0303o', y]]
+    expect([...differingKeys(both('1', '2'), both('3', '2'))]).toEqual(['Região'])
+    expect([...differingKeys(both('1', '2'), [['Região', '2']])]).toEqual(['Região'])
+    expect(differingKeys(both('1', '2'), both('2', '1')).size).toBe(0)
   })
   it('chaves com nome de membro do Object', () => {
     expect([...differingKeys([['__proto__', '1']], [['constructor', '1']])].sort()).toEqual(['__proto__', 'constructor'])

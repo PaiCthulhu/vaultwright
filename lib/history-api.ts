@@ -163,9 +163,11 @@ function summaryOf(
   prev: { path: string; bytes: Buffer | null | undefined } | null, cur: { path: string; bytes: Buffer | null },
 ): Summary {
   const all = versionChanges(prev && { path: prev.path, bytes: prev.bytes === undefined ? NOT_UTF8 : prev.bytes }, cur)
+  // Na ordem de `versionChanges`, com o texto por último. O limite só corta propriedades.
   const isProperty = (c: VersionChange) => c.kind === 'property'
-  const changes = [...all.filter(c => !isProperty(c)), ...all.filter(isProperty)]
-    .slice(0, CHANGES_MAX)
+  let room = CHANGES_MAX - all.filter(c => !isProperty(c)).length
+  const changes = all
+    .filter(c => !isProperty(c) || room-- > 0)
     .map(c => (c.kind === 'property' ? { ...c, before: cut(c.before), after: cut(c.after) } : c))
   return { changes, ...(all.length > changes.length && { moreChanges: all.length - changes.length }) }
 }

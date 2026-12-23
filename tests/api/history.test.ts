@@ -489,10 +489,11 @@ describe('limites do resumo', () => {
     const [item, first] = (await list()).json.versions
     expect(CHANGES_MAX).toBe(50)
     expect(item.changes).toHaveLength(50)
-    expect(item.changes.slice(0, 3)).toEqual([
-      { kind: 'renamed', from: 'Notes/Old' }, { kind: 'body' }, { kind: 'property', key: 'k0', before: 'a0', after: 'b0' },
+    expect(item.changes.slice(0, 2)).toEqual([
+      { kind: 'renamed', from: 'Notes/Old' }, { kind: 'property', key: 'k0', before: 'a0', after: 'b0' },
     ])
-    expect(item.changes[49].key).toBe('k47')
+    expect(item.changes[48].key).toBe('k47')
+    expect(item.changes[49]).toEqual({ kind: 'body' }) // depois delas, e sem cair no corte
     expect(item.moreChanges).toBe(12)
     expect(first).not.toHaveProperty('moreChanges')
   })

@@ -50,7 +50,9 @@ export function originText(t: TFunc, v: VersionItem): string {
   return who === null ? source : `${source} · ${who}`
 }
 
-function clip(text: string): string {
+type Clip = (text: string) => string
+const whole: Clip = text => text
+const clip: Clip = text => {
   // Sem deixar meio caractere no fim.
   return text.length <= CHANGE_CLIP ? text : `${text.slice(0, CHANGE_CLIP).replace(/[\uD800-\uDBFF]$/, '')}…`
 }
@@ -66,7 +68,7 @@ function operationText(t: TFunc, { op, notes }: VersionOperation): string {
   return t(notes === 1 ? 'history.op.inOne' : 'history.op.inMany', { what, n: notes })
 }
 
-function changeText(t: TFunc, c: VersionChange, oldest: boolean): string {
+function changeText(t: TFunc, c: VersionChange, oldest: boolean, clip: Clip): string {
   switch (c.kind) {
     // Também é a versão que vem depois de uma marca de apagada: só a mais antiga é a primeira.
     case 'created': return t(oldest ? 'history.change.first' : 'history.change.back')
@@ -91,7 +93,7 @@ export interface Summary {
   text: string
   /** Quantas mudanças ficaram fora de `text`. */
   more: number
-  /** Todas as que a rota mandou, para o `title`. */
+  /** Todas as que a rota mandou, sem o corte da linha, para o `title`. */
   full: string
 }
 
@@ -101,10 +103,10 @@ export function summaryText(t: TFunc, v: VersionItem, oldest: boolean): Summary 
   if (v.damaged) return one(t('history.change.damaged'))
   if (v.operation) return one(operationText(t, v.operation))
   if (v.changes.length === 0) return one(t('history.change.none'))
-  const texts = v.changes.map(c => changeText(t, c, oldest))
+  const texts = v.changes.map(c => changeText(t, c, oldest, whole))
   const hidden = v.moreChanges ?? 0
   return {
-    text: texts[0],
+    text: changeText(t, v.changes[0], oldest, clip),
     more: texts.length - 1 + hidden,
     full: [...texts, ...(hidden > 0 ? [t('history.more', { n: hidden })] : [])].join('; '),
   }
@@ -123,7 +125,14 @@ export function pickVersion({ current, versions }: HistoryList): number | null {
 export function differingKeys(a: VersionView['marks'], b: VersionView['marks']): Set<string> {
   const out = new Set<string>()
   if (!a || !b) return out
-  const [left, right] = [a, b].map(marks => new Map(marks.map(([key, mark]) => [nfc(key), mark])))
+  // Uma nota pode ter a mesma chave nas duas formas Unicode: valem as marcas das duas.
+  const [left, right] = [a, b].map(marks => {
+    const byKey = new Map<string, string>()
+    for (const [key, mark] of [...marks].sort(([, x], [, y]) => (x < y ? -1 : 1))) {
+      byKey.set(nfc(key), `${byKey.get(nfc(key)) ?? ''} ${mark}`)
+    }
+    return byKey
+  })
   for (const key of [...left.keys(), ...right.keys()]) if (left.get(key) !== right.get(key)) out.add(key)
   return out
 }
