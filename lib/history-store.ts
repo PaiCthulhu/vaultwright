@@ -75,7 +75,7 @@ export interface OperationNote {
   /** Hashes: como a nota estava antes da operação e como ela a deixou. */
   before: string
   after: string
-  /** Alguém editou a nota entre duas gravações da operação: o `before` não tem essa edição. */
+  /** A nota pode ter sido editada entre duas gravações da operação: o `before` não tem essa edição. */
   mixed: boolean
 }
 
@@ -93,7 +93,10 @@ export interface HistoryDb {
   confirmIntent(id: number): void
   /** A escrita não aconteceu. */
   cancelIntent(id: number): void
-  /** Descarta as intenções abertas antes de `olderThan` (ms epoch). */
+  /**
+   * Descarta as intenções abertas antes de `olderThan` (ms epoch). A de uma operação que pode ter
+   * sido gravada deixa a operação sem ser `complete` para sempre.
+   */
   dropStaleIntents(olderThan: number): void
   /** Marca a nota como apagada. Sem histórico, ou já apagada, não faz nada. */
   markDeleted(path: string, at?: number): void
@@ -120,24 +123,28 @@ export interface HistoryDb {
   /** Registra a operação, em andamento. Já registrada, não muda nada. */
   beginOperation(o: Pick<StoredOperation, 'id' | 'base' | 'op' | 'plan' | 'username' | 'startedAt'>): void
   /**
-   * `written` = quantas notas distintas a operação gravou. Em `undone` só o estado muda: a conta
-   * e o fim continuam os da operação. Uma desfeita não volta a outro estado.
+   * `written` = as notas que a operação gravou, em todas as rodadas, com o caminho que cada uma
+   * tinha na hora: todas precisam de par. `lost` = alguma gravação não passou pelo histórico, e a
+   * operação nunca mais é `complete`. Uma desfeita não volta a outro estado.
    */
-  finishOperation(id: string, state: 'done' | 'abandoned' | 'undone', written: number, at?: number): void
+  finishOperation(id: string, state: 'done' | 'abandoned', opts: { written: string[]; lost?: boolean; at?: number }): void
+  /** Só o estado muda: o resto continua o da operação. */
+  finishOperation(id: string, state: 'undone'): void
   operation(id: string): StoredOperation | null
   /** Da mais nova para a mais velha. */
   operations(opts?: { base?: string; limit?: number }): StoredOperation[]
   operationNotes(id: string): OperationNote[]
   /**
    * Guarda um arquivo de configuração antes ou depois de uma rodada; `bytes` null = não existe.
-   * Valem o primeiro `before` e o último `after`.
+   * Valem o primeiro `before` e o último `after`. Se o arquivo pode ter mudado por fora entre duas
+   * rodadas, a operação nunca mais é `complete`: voltar o arquivo apagaria essa mudança.
    */
   putOperationFile(id: string, file: OperationFile, side: 'before' | 'after', path: string, bytes: Buffer | null): void
   /**
    * Os hashes; null = o arquivo não existia, ou aquele lado não foi guardado (e aí a operação não
-   * é `complete`). `mixed` = o arquivo mudou por fora entre duas rodadas.
+   * é `complete`).
    */
-  operationFile(id: string, file: OperationFile): { path: string; before: string | null; after: string | null; mixed: boolean } | null
+  operationFile(id: string, file: OperationFile): { path: string; before: string | null; after: string | null } | null
 }
 
 /** O histórico não pôde ser aberto, lido ou gravado. A mensagem não traz caminho; a causa pode trazer. */
@@ -280,12 +287,20 @@ const SCHEMA = `
   );
 `
 
-// A versão 2: as operações em massa. `operation_id` não referencia `operations`, porque o registro
-// da operação pode falhar e o das notas não. `first_intent` e `last_intent` são as intenções que
-// deram o `before` e o `after`: uma confirmação atrasada não passa na frente de uma mais nova.
-// `has_before` e `has_after` separam o arquivo que não existia do lado que não foi guardado.
+// A versão 2: as operações em massa. Nenhum `operation_id` referencia `operations`, porque o registro
+// da operação pode falhar e o das notas não.
+//   - `intents`: `opened_path` é o caminho na hora da escrita (`path` segue a nota renomeada), e
+//     `before_version`, a última versão da nota ao anunciar (0 = nenhuma).
+//   - `operations.written`: lista JSON dos caminhos gravados, conferida com `operation_paths`, os
+//     que os pares cobrem.
+//   - `operation_lost`: as operações com algo que os pares e os arquivos guardados não desfazem, ou
+//     podem não desfazer. Ninguém sai daqui.
+//   - `operation_files`: `has_before` e `has_after` separam o arquivo que não existia do lado que
+//     não foi guardado; `reopened` = outra rodada começou, e o depois dela ainda não chegou.
 const SCHEMA_2 = `
   ALTER TABLE intents ADD COLUMN before_hash TEXT REFERENCES blobs(hash);
+  ALTER TABLE intents ADD COLUMN before_version INTEGER;
+  ALTER TABLE intents ADD COLUMN opened_path TEXT;
 
   CREATE TABLE operations (
     seq         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -297,7 +312,7 @@ const SCHEMA_2 = `
     started_at  INTEGER NOT NULL,
     finished_at INTEGER,
     state       TEXT NOT NULL,
-    written     INTEGER
+    written     TEXT
   );
 
   CREATE TABLE operation_notes (
@@ -305,11 +320,17 @@ const SCHEMA_2 = `
     note_id      INTEGER NOT NULL REFERENCES notes(id),
     before_hash  TEXT NOT NULL REFERENCES blobs(hash),
     after_hash   TEXT NOT NULL REFERENCES blobs(hash),
-    first_intent INTEGER NOT NULL,
-    last_intent  INTEGER NOT NULL,
-    mixed        INTEGER NOT NULL DEFAULT 0,
+    mixed        INTEGER NOT NULL,
     PRIMARY KEY (operation_id, note_id)
   );
+
+  CREATE TABLE operation_paths (
+    operation_id TEXT NOT NULL,
+    path         TEXT NOT NULL,
+    PRIMARY KEY (operation_id, path)
+  );
+
+  CREATE TABLE operation_lost (operation_id TEXT PRIMARY KEY);
 
   CREATE TABLE operation_files (
     operation_id TEXT NOT NULL,
@@ -319,7 +340,7 @@ const SCHEMA_2 = `
     has_before   INTEGER NOT NULL DEFAULT 0,
     after_hash   TEXT REFERENCES blobs(hash),
     has_after    INTEGER NOT NULL DEFAULT 0,
-    mixed        INTEGER NOT NULL DEFAULT 0,
+    reopened     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (operation_id, file)
   );
 `
@@ -514,6 +535,8 @@ interface IntentRow {
   username: string | null
   operationId: string | null
   beforeHash: string | null
+  beforeVersion: number | null
+  openedPath: string | null
 }
 
 interface OperationRow extends Omit<StoredOperation, 'op' | 'plan' | 'complete'> {
@@ -525,10 +548,9 @@ interface OperationRow extends Omit<StoredOperation, 'op' | 'plan' | 'complete'>
 interface OperationFileRow {
   path: string
   before: string | null
-  hasBefore: number
   after: string | null
   hasAfter: number
-  mixed: number
+  reopened: number
 }
 
 type Meta = Pick<HistoryVersion, 'source' | 'username' | 'operationId'>
@@ -548,7 +570,8 @@ function apiOf(db: Database.Database): HistoryDb {
 
 function createApi(db: Database.Database): HistoryDb {
   const VERSION = `SELECT id, note_id AS noteId, path, hash, at, source, username, operation_id AS operationId FROM versions`
-  const INTENT = `SELECT id, path, hash, source, username, operation_id AS operationId, before_hash AS beforeHash FROM intents`
+  const INTENT = `SELECT id, path, hash, source, username, operation_id AS operationId, before_hash AS beforeHash,
+                         before_version AS beforeVersion, opened_path AS openedPath FROM intents`
   const LAST_ID = 'SELECT MAX(id) FROM versions WHERE note_id = n.id'
 
   // O que usa uma tabela ou coluna da versão 2 só se prepara no primeiro uso: um leitor pode estar
@@ -587,12 +610,21 @@ function createApi(db: Database.Database): HistoryDb {
        AND NOT EXISTS (SELECT 1 FROM operation_files WHERE @hash IN (before_hash, after_hash))`,
   )
   const addIntent = lazy<[Omit<IntentRow, 'id'> & { openedAt: number }]>(
-    `INSERT INTO intents (path, hash, source, username, operation_id, opened_at, before_hash)
-     VALUES (@path, @hash, @source, @username, @operationId, @openedAt, @beforeHash)`,
+    `INSERT INTO intents (path, hash, source, username, operation_id, opened_at, before_hash, before_version, opened_path)
+     VALUES (@path, @hash, @source, @username, @operationId, @openedAt, @beforeHash, @beforeVersion, @openedPath)`,
   )
   const intentById = lazy<[number], IntentRow>(`${INTENT} WHERE id = ?`)
-  const intentFor = lazy<[string, string], IntentRow>(
-    `${INTENT} WHERE path = ? AND hash = ? ORDER BY id DESC LIMIT 1`,
+  const intentsFor = lazy<[string, string], IntentRow>(`${INTENT} WHERE path = ? AND hash = ? ORDER BY id DESC`)
+  const olderIntents = lazy<[{ operationId: string; path: string; id: number }], IntentRow>(
+    `${INTENT} WHERE source = 'operation' AND operation_id = @operationId AND path = @path AND id < @id ORDER BY id`,
+  )
+  // Sinal de que a escrita anunciada aconteceu: a nota teve outro conteúdo depois do anúncio, ou o
+  // conteúdo anunciado apareceu em algum lugar (a nota foi renomeada).
+  const maybeWritten = lazy<[Pick<IntentRow, 'path' | 'hash' | 'beforeHash' | 'beforeVersion'>]>(
+    `SELECT 1 WHERE @beforeVersion IS NULL
+        OR EXISTS (SELECT 1 FROM versions v JOIN notes n ON n.id = v.note_id
+                    WHERE n.path = @path AND v.id > @beforeVersion AND v.hash IS NOT @beforeHash)
+        OR EXISTS (SELECT 1 FROM versions WHERE hash = @hash AND id > @beforeVersion)`,
   )
   const staleIntents = lazy<[number], IntentRow>(`${INTENT} WHERE opened_at < ?`)
   const moveIntents = db.prepare<[string, string]>('UPDATE intents SET path = ? WHERE path = ?')
@@ -609,23 +641,23 @@ function createApi(db: Database.Database): HistoryDb {
       WHERE v.hash IS NULL ORDER BY v.id DESC`,
   )
 
-  // Uma intenção aberta numa nota sem par é uma escrita que pode ter acontecido (o processo caiu
-  // no meio): até a varredura decidir, falta saber se o par existe.
+  // Pode dar falso por engano, e nunca verdadeiro. Uma intenção aberta é uma escrita que pode ter
+  // acontecido (o processo caiu no meio): segura até a varredura decidir.
   const OPERATION = `
     SELECT id, base, op, plan, username, started_at AS startedAt, finished_at AS finishedAt, state,
-           COALESCE((SELECT COUNT(*) FROM operation_notes WHERE operation_id = o.id) >= o.written, 0)
-           AND (SELECT COUNT(*) FROM operation_files WHERE operation_id = o.id AND has_before AND has_after) = 3
-           AND NOT EXISTS (
-             SELECT 1 FROM intents i WHERE i.operation_id = o.id AND i.source = 'operation' AND NOT EXISTS (
-               SELECT 1 FROM operation_notes p JOIN notes n ON n.id = p.note_id
-                WHERE p.operation_id = o.id AND n.path = i.path)
-           ) AS complete
+           o.written IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM json_each(o.written) w WHERE NOT EXISTS (
+             SELECT 1 FROM operation_paths WHERE operation_id = o.id AND path = w.value))
+           AND NOT EXISTS (SELECT 1 FROM operation_lost WHERE operation_id = o.id)
+           AND NOT EXISTS (SELECT 1 FROM intents WHERE operation_id = o.id AND source = 'operation')
+           AND (SELECT COUNT(*) FROM operation_files
+                 WHERE operation_id = o.id AND has_before AND has_after AND NOT reopened) = 3 AS complete
       FROM operations o`
   const addOperation = lazy<[Pick<OperationRow, 'id' | 'base' | 'op' | 'plan' | 'username' | 'startedAt'>]>(
     `INSERT INTO operations (id, base, op, plan, username, started_at, state)
      VALUES (@id, @base, @op, @plan, @username, @startedAt, 'running') ON CONFLICT (id) DO NOTHING`,
   )
-  const endOperation = lazy<[{ id: string; state: OperationState; written: number; at: number }]>(
+  const endOperation = lazy<[{ id: string; state: OperationState; written: string; at: number }]>(
     `UPDATE operations SET state = @state, written = @written, finished_at = @at WHERE id = @id AND state <> 'undone'`,
   )
   const undoneOperation = lazy<[string]>(`UPDATE operations SET state = 'undone' WHERE id = ?`)
@@ -633,19 +665,15 @@ function createApi(db: Database.Database): HistoryDb {
   const listOperations = lazy<[{ base: string | null; limit: number }], OperationRow>(
     `${OPERATION} WHERE @base IS NULL OR base = @base ORDER BY seq DESC LIMIT @limit`,
   )
-  // `mixed`: a gravação de depois não partiu do que a de antes deixou, em qualquer ordem de
-  // confirmação. Uma que cai entre duas já guardadas não dá para conferir, e conta como `mixed`.
-  const putPair = lazy<[{ operationId: string; noteId: number; before: string; after: string; intent: number }]>(
-    `INSERT INTO operation_notes (operation_id, note_id, before_hash, after_hash, first_intent, last_intent)
-     VALUES (@operationId, @noteId, @before, @after, @intent, @intent)
+  const markLost = lazy<[string]>('INSERT INTO operation_lost (operation_id) VALUES (?) ON CONFLICT DO NOTHING')
+  const addPath = lazy<[string, string]>('INSERT INTO operation_paths (operation_id, path) VALUES (?, ?) ON CONFLICT DO NOTHING')
+  // `first` é o antes que vale se a nota ainda não tem par; `before`, o desta gravação. Se ela não
+  // partiu do que a anterior deixou, alguém editou a nota no meio.
+  const putPair = lazy<[{ operationId: string; noteId: number; first: string; before: string; after: string; mixed: number }]>(
+    `INSERT INTO operation_notes (operation_id, note_id, before_hash, after_hash, mixed)
+     VALUES (@operationId, @noteId, @first, @after, @mixed)
      ON CONFLICT (operation_id, note_id) DO UPDATE SET
-       before_hash  = CASE WHEN @intent < first_intent THEN @before ELSE before_hash END,
-       after_hash   = CASE WHEN @intent > last_intent THEN @after ELSE after_hash END,
-       mixed        = MAX(mixed, CASE WHEN @intent > last_intent THEN @before <> after_hash
-                                      WHEN @intent < first_intent THEN @after <> before_hash
-                                      ELSE 1 END),
-       first_intent = MIN(first_intent, @intent),
-       last_intent  = MAX(last_intent, @intent)`,
+       after_hash = @after, mixed = MAX(mixed, @mixed, @before <> after_hash)`,
   )
   const pairsOf = lazy<[string], Omit<OperationNote, 'deleted' | 'mixed'> & { deleted: number; mixed: number }>(
     `SELECT p.note_id AS noteId, n.path, v.hash IS NULL AS deleted, p.before_hash AS before, p.after_hash AS after, p.mixed
@@ -653,7 +681,7 @@ function createApi(db: Database.Database): HistoryDb {
       WHERE p.operation_id = ? ORDER BY p.note_id`,
   )
   const fileOf = lazy<[string, OperationFile], OperationFileRow>(
-    `SELECT path, before_hash AS before, has_before AS hasBefore, after_hash AS after, has_after AS hasAfter, mixed
+    `SELECT path, before_hash AS before, after_hash AS after, has_after AS hasAfter, reopened
        FROM operation_files WHERE operation_id = ? AND file = ?`,
   )
   const addFileBefore = lazy<[string, OperationFile, string, string | null]>(
@@ -661,9 +689,9 @@ function createApi(db: Database.Database): HistoryDb {
   )
   const putFileAfter = lazy<[string, OperationFile, string, string | null]>(
     `INSERT INTO operation_files (operation_id, file, path, after_hash, has_after) VALUES (?, ?, ?, ?, 1)
-     ON CONFLICT (operation_id, file) DO UPDATE SET after_hash = excluded.after_hash, has_after = 1`,
+     ON CONFLICT (operation_id, file) DO UPDATE SET after_hash = excluded.after_hash, has_after = 1, reopened = 0`,
   )
-  const markMixed = lazy<[string, OperationFile]>('UPDATE operation_files SET mixed = 1 WHERE operation_id = ? AND file = ?')
+  const reopenFile = lazy<[string, OperationFile]>('UPDATE operation_files SET reopened = 1 WHERE operation_id = ? AND file = ?')
 
   const last = (p: string): HistoryVersion | null => {
     const note = noteByPath.get(p)
@@ -700,22 +728,51 @@ function createApi(db: Database.Database): HistoryDb {
     return insert(noteByPath.get(p) ?? addNote.get(p)!, hash, at, meta)
   }
 
+  const discard = (intent: IntentRow): void => {
+    dropIntent.run(intent.id)
+    dropOrphanBlob().run({ hash: intent.hash })
+  }
+
+  // Uma intenção que se fecha sem ninguém dizer se a escrita aconteceu.
+  const expire = (intent: IntentRow): void => {
+    const { source, operationId, path: p, hash, beforeHash, beforeVersion } = intent
+    if (source === 'operation' && operationId !== null && maybeWritten().get({ path: p, hash, beforeHash, beforeVersion })) {
+      markLost().run(operationId)
+    }
+    discard(intent)
+  }
+
   // A escrita anunciada aconteceu: se era de uma operação, o antes e o depois da nota entram nela.
   // O antes é o da intenção, e não a versão anterior: numa confirmação atrasada pode haver uma
-  // edição externa entre as duas.
-  const pair = ({ id, path: p, source, operationId, beforeHash, hash }: IntentRow): void => {
-    if (source !== 'operation' || operationId === null || beforeHash === null) return
-    putPair().run({ operationId, noteId: noteByPath.get(p)!.id, before: beforeHash, after: hash, intent: id })
+  // edição externa entre as duas. As intenções mais velhas da mesma operação na nota, que ninguém
+  // decidiu, podem ter sido gravadas: o antes é o da primeira delas, e o par as cobre todas.
+  const pair = (intent: IntentRow): void => {
+    const { id, path: p, source, operationId, beforeHash, hash } = intent
+    if (source !== 'operation' || operationId === null) return
+    const older = olderIntents().all({ operationId, path: p, id })
+    const first = older.length > 0 ? older[0].beforeHash : beforeHash
+    if (beforeHash === null || first === null) {
+      markLost().run(operationId)
+      return
+    }
+    const mixed = older.some(o => o.beforeHash !== beforeHash) ? 1 : 0
+    putPair().run({ operationId, noteId: noteByPath.get(p)!.id, first, before: beforeHash, after: hash, mixed })
+    for (const { openedPath } of [...older, intent]) addPath().run(operationId, openedPath ?? p)
+    older.forEach(discard)
   }
 
   // Um conteúdo visto no disco sem se saber quem o gravou. Se uma escrita do app o anunciou e
-  // ainda não confirmou (o processo caiu, ou é outro processo), a versão é dela. Duas intenções
-  // iguais: vale a mais nova, e as duas se fecham.
+  // ainda não confirmou (o processo caiu, ou é outro processo), a versão é dela. Intenções
+  // iguais: vale a mais nova, e todas se fecham.
   const observe = (p: string, bytes: Buffer, at: number, meta: Meta): HistoryVersion | null => {
     const hash = saveBlob(bytes)
-    const intent = intentFor().get(p, hash)
+    if (last(p)?.hash === hash) return null
+    const [intent, ...others] = intentsFor().all(p, hash)
+    // Antes da versão nova, que faria toda intenção igual parecer gravada. As da mesma operação
+    // são do par.
+    for (const o of others) if (o.source !== 'operation' || o.operationId !== intent.operationId) expire(o)
     const v = append(p, hash, at, intent ?? meta)
-    if (v && intent) {
+    if (intent) {
       pair(intent)
       dropIntentsFor.run(p, hash)
     }
@@ -727,24 +784,25 @@ function createApi(db: Database.Database): HistoryDb {
     if (note && lastOf.get(note.id)?.hash) insert(note, null, at, EXTERNAL)
   }
 
-  const discard = (intent: IntentRow): void => {
-    dropIntent.run(intent.id)
-    dropOrphanBlob().run({ hash: intent.hash })
-  }
-
   const putFile = (id: string, file: OperationFile, side: 'before' | 'after', p: string, bytes: Buffer | null): void => {
     const row = fileOf().get(id, file)
     if (side === 'after') {
       putFileAfter().run(id, file, p, bytes && saveBlob(bytes))
       if (row?.after) dropOrphanBlob().run({ hash: row.after })
-    } else if (!row) {
-      addFileBefore().run(id, file, p, bytes && saveBlob(bytes))
-    } else if ((bytes && hashOf(bytes)) !== (row.hasAfter ? row.after : row.before)) {
-      // Diferente de como a rodada anterior deixou. Sem o `after` dela (caiu no meio), não dá para
-      // saber quem mudou o arquivo, e vale o mesmo cuidado. Um `before` que faltou na primeira
-      // rodada não se completa aqui: este já pode trazer o que ela gravou.
-      markMixed().run(id, file)
+      // Um depois novo sem o antes da rodada dele: não se sabe se alguém mexeu no meio.
+      if (row?.hasAfter && !row.reopened) markLost().run(id)
+      return
     }
+    if (!row) {
+      addFileBefore().run(id, file, p, bytes && saveBlob(bytes))
+      return
+    }
+    // Um antes que faltou na primeira rodada não se completa aqui: este já pode trazer o que ela
+    // gravou.
+    reopenFile().run(id, file)
+    // Diferente de como a rodada anterior deixou. Sem o depois dela (caiu no meio), não dá para
+    // saber quem mudou o arquivo, e vale o mesmo cuidado.
+    if ((bytes && hashOf(bytes)) !== (row.hasAfter ? row.after : row.before)) markLost().run(id)
   }
 
   const operationOf = (row: OperationRow): StoredOperation => ({
@@ -779,7 +837,8 @@ function createApi(db: Database.Database): HistoryDb {
         if (beforeBytes) observe(p, beforeBytes, now, EXTERNAL)
         else markDeleted(p, now)
         const beforeHash = beforeBytes && hashOf(beforeBytes)
-        const row = { path: p, hash: saveBlob(after), openedAt: now, beforeHash, ...metaOf(meta) }
+        const beforeVersion = last(p)?.id ?? 0
+        const row = { path: p, openedPath: p, hash: saveBlob(after), openedAt: now, beforeHash, beforeVersion, ...metaOf(meta) }
         return Number(addIntent().run(row).lastInsertRowid)
       }),
 
@@ -800,7 +859,7 @@ function createApi(db: Database.Database): HistoryDb {
 
     dropStaleIntents: olderThan =>
       writes(() => {
-        for (const intent of staleIntents().all(olderThan)) discard(intent)
+        for (const intent of staleIntents().all(olderThan)) expire(intent)
       }),
 
     markDeleted: (p, at = Date.now()) => writes(() => markDeleted(p, at)),
@@ -861,10 +920,15 @@ function createApi(db: Database.Database): HistoryDb {
         })
       }),
 
-    finishOperation: (id, state, written, at = Date.now()) =>
+    finishOperation: (id: string, state: 'done' | 'abandoned' | 'undone', opts?: { written: string[]; lost?: boolean; at?: number }) =>
       writes(() => {
-        if (state === 'undone') undoneOperation().run(id)
-        else endOperation().run({ id, state, written, at: Math.trunc(at) })
+        if (state === 'undone') {
+          undoneOperation().run(id)
+          return
+        }
+        if (!opts) throw new Refused('operação terminada sem a lista de notas')
+        if (opts.lost) markLost().run(id)
+        endOperation().run({ id, state, written: JSON.stringify(opts.written), at: Math.trunc(opts.at ?? Date.now()) })
       }),
 
     operation: id =>
@@ -885,7 +949,7 @@ function createApi(db: Database.Database): HistoryDb {
     operationFile: (id, file) =>
       guarded(() => {
         const row = hasOperations() ? fileOf().get(id, file) : undefined
-        return row ? { path: row.path, before: row.before, after: row.after, mixed: row.mixed === 1 } : null
+        return row ? { path: row.path, before: row.before, after: row.after } : null
       }),
   }
 }
