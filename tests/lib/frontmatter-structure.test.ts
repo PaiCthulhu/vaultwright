@@ -5,6 +5,9 @@ import {
   formatKey,
   insertFrontmatterKey,
   insertionAfter,
+  putKeyBlock,
+  readKeyBlock,
+  readKeyLead,
   removeFrontmatterKey,
   renameFrontmatterKey,
   reorderFrontmatterKeys,
@@ -827,5 +830,54 @@ describe('reorderFrontmatterKeys: fuzz determinístico', () => {
     expect(counts.moved).toBeGreaterThan(300)
     expect(counts.same).toBeGreaterThan(100)
     expect(counts.refused).toBeGreaterThan(100)
+  })
+})
+
+// ─── Texto cru de uma entrada ─────────────────────────────────────────────────
+
+describe('readKeyBlock', () => {
+  it('o texto exato, sem as brancas e os comentários de coluna 0 do fim', () => {
+    const text = `${BOM}---\r\na: 1 # c\r\n  # rec\r\n\r\n# d\r\nb:\r\n  - x\r\n---\r\n`
+    expect(readKeyBlock(text, 'a')).toBe('a: 1 # c\r\n  # rec\r\n')
+    expect(readKeyBlock(text, 'B')).toBe('b:\r\n  - x\r\n')
+    expect(readKeyLead(text, 'b')).toBe('\r\n# d\r\n')
+    expect(readKeyLead(text, 'a')).toBe('')
+  })
+
+  it('as brancas que são do valor vão junto', () => {
+    expect(readKeyBlock('---\na: |+\n  x\n\n# c\nb: 1\n---\n', 'a')).toBe('a: |+\n  x\n\n')
+    expect(readKeyBlock('---\na: |\n  x\n\nb: 1\n---\n', 'a')).toBe('a: |\n  x\n')
+  })
+
+  it('null sem a chave, com âncora ou alias, ou com o frontmatter que não se lê', () => {
+    for (const text of ['corpo', '---\nb: 1\n---\n', '---\na: &x 1\n---\n', '---\nb: &x 1\na: *x\n---\n', '---\na: "\n---\n']) {
+      expect(readKeyBlock(text, 'a'), text).toBeNull()
+    }
+  })
+})
+
+describe('putKeyBlock', () => {
+  const put = (text: string, key: string, block: string, after: string | null, lead?: string) => putKeyBlock(text, key, block, after, lead)
+
+  it('troca a entrada no lugar, ou a põe depois de `after`', () => {
+    const text = '---\n# t\na: 1\n# b\nb: 2\n---\nx'
+    expect(put(text, 'a', "a: 'z' # c\n", 'b')).toEqual({ ok: true, text: "---\n# t\na: 'z' # c\n# b\nb: 2\n---\nx" })
+    expect(put(text, 'n', 'n:\n  - 1\n', 'a')).toEqual({ ok: true, text: '---\n# t\na: 1\nn:\n  - 1\n# b\nb: 2\n---\nx' })
+    expect(put(text, 'n', 'n: 1\n', 'a', '# b\n')).toEqual({ ok: true, text: '---\n# t\na: 1\n# b\nn: 1\nb: 2\n---\nx' })
+    expect(put(text, 'n', 'n: 1\n', null)).toEqual({ ok: true, text: '---\n# t\nn: 1\na: 1\n# b\nb: 2\n---\nx' })
+    expect(put(text, 'n', 'n: 1\n', 'falta')).toEqual({ ok: true, text: '---\n# t\na: 1\n# b\nb: 2\nn: 1\n---\nx' })
+    expect(put('x', 'n', 'n: 1\n', null)).toEqual({ ok: true, text: '---\nn: 1\n---\nx' })
+  })
+
+  it('recusa bloco que não é uma entrada só de `key`', () => {
+    for (const block of ['', 'n: 1', 'm: 1\n', 'n: 1\nm: 2\n', 'n: 1\n---\n', 'n: "\n', '# c\nn: 1\n', 'n: 1\nn: 2\n']) {
+      expect(put('---\na: 1\n---\n', 'n', block, null).ok, block).toBe(false)
+    }
+    expect(put('---\na: &x 1\n---\n', 'n', 'n: *x\n', null).ok).toBe(false)
+  })
+
+  it('recusa trocar entrada com âncora e nota com duas grafias da chave', () => {
+    expect(put('---\na: &x 1\nb: *x\n---\n', 'a', 'a: 2\n', null)).toEqual({ ok: false, reason: 'anchor' })
+    expect(put('---\na: 1\nA: 2\n---\n', 'a', 'a: 2\n', null)).toEqual({ ok: false, reason: 'duplicate-key' })
   })
 })

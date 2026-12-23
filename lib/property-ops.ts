@@ -669,7 +669,7 @@ async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
 // ─── Plano ────────────────────────────────────────────────────────────────────
 
 /** O que o início decide e Continuar repete igual; vai na pendência. */
-interface OpPlan {
+export interface OpPlan {
   kind: 'create' | 'rename' | 'duplicate' | 'retype' | 'delete' | 'rename-option' | 'delete-option'
   /** A chave (no criar, o nome novo já normalizado). */
   key: string

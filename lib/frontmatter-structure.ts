@@ -22,8 +22,9 @@ import {
   type EditNext,
   type EditRefusal,
   type EditResult,
+  type FrontmatterModel,
 } from '@/lib/frontmatter-edit'
-import { findKey, foldKey } from '@/lib/nfc'
+import { findKey, foldKey, sameKey } from '@/lib/nfc'
 
 // ─── Nome da chave ────────────────────────────────────────────────────────────
 
@@ -173,11 +174,12 @@ const taken = (keys: readonly string[], name: string, self: string | null): bool
 
 // A linha da chave com outro nome: `nome:` no lugar do texto até o `:` separador, e o resto da
 // linha como está. Um valor colado no `:` (`"a":b`, que o YAML aceita depois de chave entre
-// aspas) ganha um espaço, senão o nome simples engoliria o valor.
-function renamedLine(line: string, prefix: string, name: string): string {
+// aspas) ganha um espaço, senão o nome simples engoliria o valor. `head` é o nome já escrito, com
+// o `:`, quando não é o do `formatKey`.
+function renamedLine(line: string, prefix: string, name: string, head = `${formatKey(name)}:`): string {
   const rest = line.slice(prefix.length)
   const glue = rest === '' || /^[ \t\r\n]/.test(rest) ? '' : ' '
-  return `${formatKey(name)}:${glue}${rest}`
+  return `${head}${glue}${rest}`
 }
 
 // A releitura de uma mudança de estrutura: as chaves em `order` (na ordem do arquivo), cada
@@ -206,9 +208,10 @@ function readBlock(text: string, key: string) {
  * Troca o nome da chave `from` (exato) por `to`, só no texto da linha dela: o valor, os
  * comentários e a posição ficam. Renomear só a caixa ou a forma Unicode é permitido. Recusa
  * `missing-key` sem `from`, `duplicate-key` quando outra chave já é `to` em NFC sem caixa, e as
- * recusas da edição quando o frontmatter não é seguro.
+ * recusas da edição quando o frontmatter não é seguro. `written` (só ao desfazer) é o
+ * nome `to` como estava escrito, até o `:` (`KeyToken.prefix`): volta igual, aspas inclusive.
  */
-export function renameFrontmatterKey(text: string, from: string, to: string): EditResult {
+export function renameFrontmatterKey(text: string, from: string, to: string, written?: string): EditResult {
   const read = readFrontmatterData(text)
   if (!read.ok) return refuse(read.reason)
   if (!Object.hasOwn(read.data, from)) return refuse('missing-key')
@@ -221,7 +224,7 @@ export function renameFrontmatterKey(text: string, from: string, to: string): Ed
   const at = keyLines.findIndex((k) => k.key === from)
   const { index, prefix } = keyLines[at]
 
-  const out = bom + lines.slice(0, index).join('') + renamedLine(lines[index], prefix, to) + lines.slice(index + 1).join('')
+  const out = bom + lines.slice(0, index).join('') + renamedLine(lines[index], prefix, to, written) + lines.slice(index + 1).join('')
   const order = keyLines.map((k) => (k.key === from ? to : k.key))
   const values = new Map(keyLines.map((k) => [k.key === from ? to : k.key, data[k.key]]))
   return verifyStructure(text, out, order, values) ? { ok: true, text: out } : refuse('verify-failed')
@@ -328,10 +331,163 @@ export function duplicateFrontmatterKey(text: string, key: string, copy: string)
   return refuse('verify-failed')
 }
 
+// ─── Texto cru de uma entrada ─────────────────────────────────────────────────
+
+const isBlank = (line: string): boolean => line.trim() === ''
+const LINES = /[^\n]*\n|[^\n]+$/g
+
+// Onde a entrada `at` termina: antes das brancas e dos comentários de coluna 0 do fim do bloco
+// dela, menos as brancas que são do valor (um `|+`). null = alguma outra linha do fim é do valor
+// (um texto entre aspas aberto até ali). O `#` no lugar das linhas tiradas fecha o valor em bloco:
+// sem ele, no fim do frontmatter, o gray-matter comeria a última quebra do valor.
+function entryEnd(model: FrontmatterModel, at: number): number | null {
+  const { data, bom, lines } = model
+  const { end, blockEnd } = keyBlock(model, at)
+  if (end === blockEnd) return end
+  let blanks = end
+  while (blanks < blockEnd && isBlank(lines[blanks])) blanks++
+  for (const cut of blanks > end ? [end, blanks] : [end]) {
+    if (cut === blockEnd) return cut
+    const probe = readFrontmatterData(bom + lines.slice(0, cut).join('') + '#\n' + lines.slice(blockEnd).join(''))
+    if (probe.ok && sameYamlValue(probe.data, data)) return cut
+  }
+  return null
+}
+
+/**
+ * O texto YAML exato da entrada de `key` (achada pelo `findKey`): a linha da chave e as do valor,
+ * com os comentários recuados e a quebra do fim. As brancas e os comentários de coluna 0 que vêm
+ * depois não são dela. null quando a nota não tem a chave ou quando o texto não vale fora dali:
+ * frontmatter que o modelo de linhas não garante, bloco com âncora ou alias.
+ */
+export function readKeyBlock(text: string, key: string): string | null {
+  const read = readFrontmatterModel(text)
+  if (!read.ok) return null
+  const { lines, keyLines } = read.model
+  const name = findKey(keyLines.map((k) => k.key), key)
+  if (name === undefined) return null
+  const at = keyLines.findIndex((k) => k.key === name)
+  const end = entryEnd(read.model, at)
+  if (end === null || scanKeyBlock(read.model, at, end) !== 'ok') return null
+  return lines.slice(keyLines[at].index, end).join('')
+}
+
+/**
+ * O que há entre a entrada anterior (ou a abertura) e a de `key` (achada pelo `findKey`): brancas
+ * e comentários de coluna 0, '' sem nada. null nos casos do `readKeyBlock`, menos âncora e alias.
+ */
+export function readKeyLead(text: string, key: string): string | null {
+  const read = readFrontmatterModel(text)
+  if (!read.ok) return null
+  const { lines, keyLines } = read.model
+  const name = findKey(keyLines.map((k) => k.key), key)
+  if (name === undefined) return null
+  const at = keyLines.findIndex((k) => k.key === name)
+  const from = at === 0 ? 1 : entryEnd(read.model, at - 1)
+  return from === null ? null : lines.slice(from, keyLines[at].index).join('')
+}
+
+// O valor de um bloco que é a entrada de `key` e mais nada, lido sozinho. São dois quando ele é um
+// `|+`: o gray-matter come a última quebra do valor que termina junto com o frontmatter.
+function readEntry(block: string, key: string): { ok: true; values: unknown[] } | { ok: false; reason: EditRefusal } {
+  if (!block.endsWith('\n')) return { ok: false, reason: 'unsupported' }
+  const values: unknown[] = []
+  for (const end of ['#\n', '']) {
+    const read = readFrontmatterModel(`---\n${block}${end}---\n`)
+    if (!read.ok) return read
+    const { data, lines, close, keyLines } = read.model
+    if (close !== lines.length - 1 || keyLines.length !== 1 || keyLines[0].index !== 1 || keyLines[0].key !== key) {
+      return { ok: false, reason: 'unsupported' }
+    }
+    const scan = scanKeyBlock(read.model, 0, close)
+    if (scan !== 'ok') return { ok: false, reason: scan === 'anchor' ? 'anchor' : 'unsupported' }
+    values.push(data[key])
+  }
+  return { ok: true, values }
+}
+
+/**
+ * Põe `block`, o texto exato de uma entrada (`readKeyBlock`), no lugar da entrada de `key`, em
+ * qualquer grafia que a nota a tenha, ou, sem ela, depois da entrada de `after` (null = antes da
+ * primeira chave; uma chave que a nota não tem = no fim). `lead` são as brancas e os comentários de
+ * coluna 0 que havia em cima da entrada (`readKeyLead`): ela entra depois deles, e se havia
+ * comentário e ele não está mais ali, recusa. Sem frontmatter, cria o bloco antes do corpo. Recusa
+ * `duplicate-key` quando a nota tem mais de uma grafia da chave, e as recusas da edição.
+ */
+export function putKeyBlock(text: string, key: string, block: string, after: string | null, lead?: string): EditResult {
+  const entry = readEntry(block, key)
+  if (!entry.ok) return refuse(entry.reason)
+  const verified = (out: string, order: string[], others: [string, unknown][]): EditResult =>
+    entry.values.some((value) => verifyStructure(text, out, order, new Map([...others, [key, value]])))
+      ? { ok: true, text: out }
+      : refuse('verify-failed')
+  const read = readFrontmatterModel(text)
+  if (!read.ok) {
+    if (read.reason !== 'no-frontmatter') return refuse(read.reason)
+    const bom = text.startsWith(BOM) ? BOM : ''
+    const eol = block.endsWith('\r\n') ? '\r\n' : '\n'
+    const out = `${bom}---${eol}${block}---${eol}${text.slice(bom.length)}`
+    return verified(out, [key], [])
+  }
+  const { data, bom, lines, close, keyLines } = read.model
+  const names = keyLines.map((k) => k.key)
+  const present = names.filter((k) => sameKey(k, key))
+  if (present.length > 1) return refuse('duplicate-key')
+
+  const order = [...names]
+  let from: number
+  let to: number
+  if (present.length === 1) {
+    const at = names.indexOf(present[0])
+    const end = entryEnd(read.model, at)
+    if (end === null) return refuse('unsupported')
+    const scan = scanKeyBlock(read.model, at, end)
+    if (scan !== 'ok') return refuse(scan === 'anchor' ? 'anchor' : 'unsupported')
+    from = keyLines[at].index
+    to = end
+    order[at] = key
+  } else {
+    const found = after === null ? undefined : findKey(names, after)
+    const at = after === null ? -1 : found === undefined ? names.length - 1 : names.indexOf(found)
+    const gapStart = at < 0 ? 1 : entryEnd(read.model, at)
+    if (gapStart === null) return refuse('unsupported')
+    const gapEnd = at + 1 < keyLines.length ? keyLines[at + 1].index : close
+    from = at < 0 && lead === undefined ? gapEnd : gapStart
+    if (lead) {
+      const above = lead.replace(/\r\n/g, '\n').match(LINES) ?? []
+      const there = lines.slice(gapStart, gapEnd).map((line) => line.replace(/\r\n$/, '\n'))
+      if (above.every((line, i) => line === there[i])) from += above.length
+      else if (!above.every(isBlank)) return refuse('unsupported')
+    }
+    to = from
+    order.splice(at + 1, 0, key)
+  }
+
+  // As brancas do fim de um `|+` podem já estar no arquivo, onde ficaram quando a entrada saiu:
+  // o bloco as reaproveita em vez de repetir, porque uma a mais mudaria o valor.
+  const own = block.match(LINES) ?? []
+  for (let i = own.length - 1; i >= 0 && isBlank(own[i]) && isBlank(lines[to]); i--) to++
+  const out = bom + lines.slice(0, from).join('') + block + lines.slice(to).join('')
+  return verified(out, order, names.map((k) => [k, data[k]]))
+}
+
 // ─── Itens de uma lista ───────────────────────────────────────────────────────
 
 const KEY_LINE_REST = /^(?:[ \t]+(?:#.*)?)?$/
 const ITEM_LINE = /^[ \t]*-(?:[ \t].*)?$/
+
+// O que vem depois do `:` ou do `-` quando é um escalar numa linha só, entre aspas ou simples; o grupo
+// é o fim da linha, com o comentário se houver. Etiqueta, âncora, bloco e flow não casam.
+const SCALAR_REST = /^[ \t]+(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#&*!|>%@`[{].*?)([ \t]+#.*|[ \t]*)$/
+
+/**
+ * O comentário de fim de linha depois de um escalar, com os espaços antes dele ('' sem comentário).
+ * `rest` é o que vem depois do `:` ou do `-`, sem a quebra. null = a linha tem outra forma.
+ */
+export function commentTail(rest: string): string | null {
+  const m = SCALAR_REST.exec(rest)
+  return m === null ? null : m[1].trimEnd()
+}
 
 // Uma linha de item lida sozinha: a lista de um item só, ou null quando não é isso.
 function readItemLine(line: string): unknown[] | null {
@@ -350,9 +506,15 @@ function readItemLine(line: string): unknown[] | null {
  * novo, e o comentário de fim de linha dela sai junto. Só sabe reescrever a lista em bloco
  * com um item por linha (`  - x`): outra forma (lista em flow, item em várias linhas, linha que
  * não é item nem comentário) é `unsupported`, e o valor que não é lista também. A lista que fica
- * vazia vira `key: []`, como na edição de valor.
+ * vazia vira `key: []`, como na edição de valor. Com `keepComments` (só ao desfazer), o comentário de
+ * fim de linha do item trocado fica, e é `unsupported` o que perderia um comentário.
  */
-export function editListItems(text: string, key: string, edits: ReadonlyMap<number, string | null>): EditResult {
+export function editListItems(
+  text: string,
+  key: string,
+  edits: ReadonlyMap<number, string | null>,
+  keepComments = false,
+): EditResult {
   const read = readFrontmatterData(text)
   if (!read.ok) return refuse(read.reason)
   if (!Object.hasOwn(read.data, key)) return refuse('missing-key')
@@ -387,10 +549,12 @@ export function editListItems(text: string, key: string, edits: ReadonlyMap<numb
     if (!edits.has(item)) out.push(lines[i])
     else {
       const to = edits.get(item)
+      const indent = /^[ \t]*/.exec(body)![0]
+      const tail = keepComments ? commentTail(body.slice(indent.length + 1)) : ''
+      if (tail === null) return refuse('unsupported')
       if (to !== null && to !== undefined) {
-        const indent = /^[ \t]*/.exec(body)![0]
-        out.push(`${indent}- ${yamlString(to)}${eolOf(lines[i]) || model.eol}`)
-      }
+        out.push(`${indent}- ${yamlString(to)}${tail}${eolOf(lines[i]) || model.eol}`)
+      } else if (tail !== '') return refuse('unsupported')
     }
     item++
   }

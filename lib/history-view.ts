@@ -83,7 +83,7 @@ const MAX_CHARS = 1_000_000
 // aponta para si mesmo também chega a ele. Vem depois do `frontmatterTooHeavy`, que limita o que o
 // próprio parser expande: aqui se limita o que se expande ao ler o resultado. Comparar, resumir e
 // montar as linhas só recebem um frontmatter que passou aqui.
-function withinLimits(root: unknown): boolean {
+export function withinLimits(root: unknown): boolean {
   let values = 0
   let chars = 0
   const stack: unknown[] = [root]

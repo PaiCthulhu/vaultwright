@@ -1,0 +1,465 @@
+import { describe, it, expect } from 'vitest'
+import { planNote, type OpPlan } from '@/lib/property-ops'
+import { undoNote, type NoteUndo } from '@/lib/undo-note'
+
+const BOM = String.fromCharCode(0xfeff)
+const NFD = 'ação' // "ação" com o cedilha e o til decompostos
+const b = (s: string): Buffer => Buffer.from(s, 'utf8')
+
+// A nota como a operação de verdade a deixa.
+function run(before: string, plan: OpPlan): string {
+  const r = planNote(before, plan)
+  if (r.kind !== 'write') throw new Error(`a operação não gravou: ${JSON.stringify(r)}`)
+  return r.text
+}
+
+const undo = (before: string, after: string, current: string, plan: OpPlan): NoteUndo =>
+  undoNote(b(before), b(after), b(current), plan)
+
+function textOf(r: NoteUndo, kind: 'whole' | 'keys' = 'keys'): string {
+  if (r.kind !== kind) throw new Error(`esperava ${kind}: ${JSON.stringify(r)}`)
+  return r.bytes.toString('utf8')
+}
+
+function swap(text: string, from: string, to: string): string {
+  if (!text.includes(from)) throw new Error(`não achei ${JSON.stringify(from)} em ${JSON.stringify(text)}`)
+  return text.replace(from, () => to)
+}
+
+const EDITED = { kind: 'kept', reason: 'key-edited' }
+const UNSAFE = { kind: 'kept', reason: 'unsafe' }
+const UNREADABLE = { kind: 'kept', reason: 'unreadable' }
+
+const NOTE = `---
+title: Um
+# sobre o estado
+status: 'aberto' # nota
+
+tags:
+  - "um"
+  - dois # par
+nota: |
+  linha 1
+
+  linha 2
+fim: 9
+---
+# Corpo
+
+texto
+`
+
+interface Case {
+  name: string
+  plan: OpPlan
+  /** [trecho em `after`, trecho com a própria chave editada] */
+  own: [string, string]
+  /** O que a chave editada dá: o motivo, ou [trecho no resultado do desfazer igual a `before`, trecho esperado]. */
+  ownResult: 'kept' | [string, string]
+}
+
+const CASES: Case[] = [
+  { name: 'criar', plan: { kind: 'create', key: 'novo', toType: 'text' }, own: ['novo:', 'novo: x'], ownResult: 'kept' },
+  {
+    name: 'renomear',
+    plan: { kind: 'rename', key: 'status', to: 'Estado' },
+    own: ["Estado: 'aberto'", 'Estado: fechado'],
+    ownResult: ["status: 'aberto'", 'status: fechado'],
+  },
+  { name: 'duplicar', plan: { kind: 'duplicate', key: 'status', copy: 'status 2' }, own: ["status 2: 'aberto'", 'status 2: x'], ownResult: 'kept' },
+  {
+    name: 'trocar o formato',
+    plan: { kind: 'retype', key: 'status', format: 'multi-select', toType: 'multitext' },
+    own: ['  - "aberto"', '  - "aberto"\n  - "x"'],
+    ownResult: 'kept',
+  },
+  { name: 'excluir', plan: { kind: 'delete', key: 'status' }, own: ['fim: 9', 'fim: 9\nstatus: outro'], ownResult: 'kept' },
+  {
+    name: 'renomear opção',
+    plan: { kind: 'rename-option', key: 'tags', option: 'dois', to: 'três' },
+    own: ['  - "três"', '  - "três"\n  - quatro'],
+    ownResult: ['  - dois # par', '  - "dois"\n  - quatro'],
+  },
+  { name: 'excluir opção', plan: { kind: 'delete-option', key: 'tags', option: 'dois' }, own: ['  - "um"', '  - "um"\n  - x'], ownResult: 'kept' },
+]
+
+describe.each(CASES)('desfazer $name', ({ plan, own, ownResult }) => {
+  const after = run(NOTE, plan)
+
+  it('igual a como a operação deixou: voltam os bytes de antes', () => {
+    expect(textOf(undo(NOTE, after, after, plan), 'whole')).toBe(NOTE)
+  })
+
+  it('corpo editado depois: a chave volta com o texto de antes, no lugar dela', () => {
+    expect(textOf(undo(NOTE, after, swap(after, 'texto', 'texto novo'), plan))).toBe(swap(NOTE, 'texto', 'texto novo'))
+  })
+
+  it('outra chave editada: ela fica como está', () => {
+    expect(textOf(undo(NOTE, after, swap(after, 'title: Um', 'title: "Dois" # meu'), plan))).toBe(
+      swap(NOTE, 'title: Um', 'title: "Dois" # meu'),
+    )
+  })
+
+  it('a própria chave editada', () => {
+    const r = undo(NOTE, after, swap(after, ...own), plan)
+    if (ownResult === 'kept') expect(r).toEqual(EDITED)
+    else expect(textOf(r)).toBe(swap(NOTE, ...ownResult))
+  })
+
+  it('já desfeita, inteira ou só na chave', () => {
+    expect(undo(NOTE, after, NOTE, plan)).toEqual({ kind: 'same' })
+    expect(undo(NOTE, after, swap(NOTE, 'texto', 'texto novo'), plan)).toEqual({ kind: 'same' })
+  })
+
+  it.each([
+    ['CRLF', (s: string) => s.replace(/\n/g, '\r\n')],
+    ['BOM', (s: string) => BOM + s],
+  ])('com %s os bytes voltam iguais', (_name, form) => {
+    const before = form(NOTE)
+    const done = run(before, plan)
+    expect(textOf(undo(before, done, done + 'mais', plan))).toBe(before + 'mais')
+  })
+
+  it('o editor trocou a quebra de linha do arquivo: a chave volta com a quebra atual', () => {
+    const crlf = (s: string) => s.replace(/\n/g, '\r\n')
+    expect(textOf(undo(NOTE, after, crlf(after), plan))).toBe(crlf(NOTE))
+  })
+
+  it('ilegível, pesado demais ou fora de UTF-8 fica como está', () => {
+    expect(undo(NOTE, after, swap(after, 'title: Um', 'title: "Um'), plan)).toEqual(UNREADABLE)
+    expect(undo(NOTE, after, swap(after, 'title: Um', 'title: Um\ntitle: Dois'), plan)).toEqual(UNREADABLE)
+    expect(undo(NOTE, after, swap(after, 'title: Um', `title: ${'x'.repeat(70_000)}`), plan)).toEqual(UNREADABLE)
+    expect(undoNote(b(NOTE), b(after), Buffer.concat([b(after), Buffer.from([0xff])]), plan)).toEqual(UNREADABLE)
+  })
+
+  it('aliases que crescem sem fim não travam a comparação', () => {
+    const bomb = ['a0: &a0 [x, x, x, x, x, x, x, x, x, x]']
+    for (let i = 1; i <= 9; i++) bomb.push(`a${i}: &a${i} [${Array(10).fill(`*a${i - 1}`).join(', ')}]`)
+    expect(undo(NOTE, after, swap(after, 'title: Um', bomb.join('\n')), plan)).toEqual(UNREADABLE)
+    expect(undo(NOTE, after, swap(after, 'title: Um', 'title: &t [*t]'), plan)).toEqual(UNREADABLE)
+  })
+})
+
+describe.each(CASES)('gravada duas vezes com uma edição no meio (`mixed`): $name', ({ plan }) => {
+  const mixed = (before: string, after: string, current: string) => undoNote(b(before), b(after), b(current), plan, true)
+  const after = run(NOTE, plan)
+
+  it.each([
+    ['corpo editado no meio', 'texto', 'texto novo'],
+    ['outra chave editada no meio', 'title: Um', 'title: "Dois" # meu'],
+  ])('%s: a edição fica, mesmo com a nota igual a como a operação deixou', (_name, from, to) => {
+    const left = swap(after, from, to)
+    expect(textOf(mixed(NOTE, left, left))).toBe(swap(NOTE, from, to))
+    expect(textOf(mixed(NOTE, left, left + 'mais'))).toBe(swap(NOTE, from, to) + 'mais')
+  })
+
+  it('nunca volta inteira, e igual a antes continua sendo `same`', () => {
+    expect(textOf(mixed(NOTE, after, after))).toBe(NOTE)
+    expect(mixed(NOTE, after, NOTE)).toEqual({ kind: 'same' })
+  })
+})
+
+describe('`mixed` com a própria opção editada no meio', () => {
+  const before = '---\nk:\n  - velho # c\n  - x\n---\n'
+  const mixed = (after: string, plan: OpPlan) => undoNote(b(before), b(after), b(after), plan, true)
+
+  it('renomear: o item posto no meio fica', () => {
+    const plan: OpPlan = { kind: 'rename-option', key: 'k', option: 'velho', to: 'novo' }
+    expect(textOf(mixed('---\nk:\n  - "novo"\n  - x\n  - meu\n---\n', plan))).toBe('---\nk:\n  - "velho"\n  - x\n  - meu\n---\n')
+  })
+
+  it('excluir: a lista não é mais a de antes sem a opção, fica', () => {
+    const plan: OpPlan = { kind: 'delete-option', key: 'k', option: 'velho' }
+    const after = '---\nk:\n  - x\n  - meu\n---\n'
+    expect(mixed(after, plan)).toEqual(EDITED)
+    expect(undoNote(b(before), b(after), b(before + 'x'), plan, true)).toEqual({ kind: 'same' })
+  })
+
+  it('excluir de um valor solto', () => {
+    const plan: OpPlan = { kind: 'delete-option', key: 'k', option: 'velho' }
+    const solo = '---\nk: velho # c\n---\n'
+    const after = run(solo, plan)
+    expect(textOf(undoNote(b(solo), b(after), b(after), plan, true))).toBe(solo)
+  })
+})
+
+describe('nota que não é UTF-8 e não mudou', () => {
+  it('volta inteira sem ler', () => {
+    const before = Buffer.from([0xff, 1])
+    const after = Buffer.from([0xff, 2])
+    const plan: OpPlan = { kind: 'delete', key: 'k' }
+    expect(undoNote(before, after, after, plan)).toEqual({ kind: 'whole', bytes: before })
+    expect(undoNote(before, after, before, plan)).toEqual({ kind: 'same' })
+    expect(undoNote(before, after, b('x'), plan)).toEqual(UNREADABLE)
+  })
+})
+
+describe('ordem das chaves', () => {
+  const plan: OpPlan = { kind: 'delete', key: 'b', order: ['d', 'c', 'a'] }
+  const before = '---\na: 1\nb: 2\nc: 3\nd: 4\n---\nx\n'
+  const after = run(before, plan)
+
+  it('volta só na nota inteira; na editada, a chave entra depois da vizinha de antes', () => {
+    expect(after).toBe('---\nd: 4\nc: 3\na: 1\n---\nx\n')
+    expect(textOf(undo(before, after, after, plan), 'whole')).toBe(before)
+    expect(textOf(undo(before, after, after + 'y', plan))).toBe('---\nd: 4\nc: 3\na: 1\nb: 2\n---\nx\ny')
+  })
+})
+
+describe('excluir: onde a chave volta', () => {
+  const plan: OpPlan = { kind: 'delete', key: 'b' }
+  const back = (before: string, edit: (after: string) => string) => undo(before, run(before, plan), edit(run(before, plan)), plan)
+
+  it('a vizinha de antes saiu: vale a anterior a ela, senão a seguinte', () => {
+    expect(textOf(back('---\nz: 0\na: 1\nb: 2\nc: 3\n---\n', (t) => swap(t, 'a: 1\n', '')))).toBe('---\nz: 0\nb: 2\nc: 3\n---\n')
+    expect(textOf(back('---\na: 1\nb: 2\nc: 3\n---\n', (t) => swap(t, 'a: 1\n', 'n: 0\n')))).toBe('---\nn: 0\nb: 2\nc: 3\n---\n')
+  })
+
+  it('a vizinha mudou só de caixa', () => {
+    expect(textOf(back('---\na: 1\nb: 2\nc: 3\n---\n', (t) => swap(t, 'a: 1', 'A: 1')))).toBe('---\nA: 1\nb: 2\nc: 3\n---\n')
+  })
+
+  it.each([
+    ['comentários de coluna 0 em volta', '---\n# topo\na: 1\n# de b\n\nb: 2 # x\n  # recuado\n# de c\nc: 3\n---\n'],
+    ['primeira chave, com comentário em cima', '---\n# de b\nb: 2\n# de c\nc: 3\n---\n'],
+    ['primeira chave, com comentário da seguinte', '---\nb: 2\n# de c\nc: 3\n---\n'],
+    ['última chave, com comentário no fim', '---\na: 1\nb: 2\n# fim\n---\n'],
+    ['única chave', '---\nb: 2\n---\n'],
+    ['brancas em volta', '---\na: 1\n\nb: 2\n\nc: 3\n---\n'],
+    ['valor em bloco que guarda as brancas do fim', '---\na: 1\nb: |+\n  x\n\n\nc: 3\n---\n'],
+    ['depois de um valor em bloco que guarda as brancas', '---\na: |+\n  x\n\nb: 2\nc: 3\n---\n'],
+    ['chaves que parecem número', '---\nz: 1\nb: 2\n"10": 3\n---\n'],
+  ])('%s: volta igual', (_name, before) => {
+    expect(textOf(back(before, (t) => t + 'mais'))).toBe(before + 'mais')
+  })
+
+  it('o comentário que estava em cima da chave mudou: na dúvida, fica', () => {
+    expect(back('---\na: 1\n# de b\nb: 2\nc: 3\n---\n', (t) => swap(t, '# de b', '# outro'))).toEqual(UNSAFE)
+  })
+
+  it('o frontmatter inteiro saiu depois: volta com a chave', () => {
+    expect(textOf(back('---\nb: 2\n---\ncorpo\n', () => 'corpo 2\n'))).toBe('---\nb: 2\n---\ncorpo 2\n')
+  })
+
+  it('a chave voltou com outra grafia', () => {
+    expect(back('---\na: 1\nb: 2\n---\n', (t) => swap(t, 'a: 1', 'a: 1\nB: 2'))).toEqual(EDITED)
+  })
+})
+
+describe('criar', () => {
+  const plan: OpPlan = { kind: 'create', key: 'k', toType: 'text' }
+
+  it('nota sem frontmatter: o bloco que a operação criou sai junto', () => {
+    const after = run('corpo\n', plan)
+    expect(textOf(undo('corpo\n', after, after + 'mais\n', plan))).toBe('corpo\nmais\n')
+    expect(undo('corpo\n', after, 'corpo\nmais\n', plan)).toEqual({ kind: 'same' })
+  })
+
+  it('o bloco fica quando já tem outra coisa, ou quando o corpo viraria frontmatter', () => {
+    const after = run('corpo\n', plan)
+    expect(textOf(undo('corpo\n', after, swap(after, 'k:', 'x: 1\nk:'), plan))).toBe('---\nx: 1\n---\ncorpo\n')
+    expect(textOf(undo('corpo\n', after, swap(after, 'k:', '# c\n\nz: 1\nk:'), plan))).toBe('---\n# c\n\nz: 1\n---\ncorpo\n')
+    expect(textOf(undo('corpo\n', after, swap(after, 'corpo', '---\na: 1\n---'), plan))).toBe('---\n---\n---\na: 1\n---\n')
+  })
+
+  it('comentário novo em cima da chave criada: fica', () => {
+    const before = '---\na: 1\n---\n'
+    const after = run(before, plan)
+    expect(undo(before, after, swap(after, 'k:', '# para que serve\nk:'), plan)).toEqual(EDITED)
+  })
+
+  it('a chave criada já foi apagada à mão', () => {
+    const before = '---\na: 1\n---\n'
+    expect(undo(before, run(before, plan), '---\na: 2\n---\n', plan)).toEqual({ kind: 'same' })
+  })
+})
+
+describe('duplicar', () => {
+  it('a operação repetiu um comentário junto com a cópia: fica, a não ser que volte inteira', () => {
+    const plan: OpPlan = { kind: 'duplicate', key: 'k', copy: 'k2' }
+    const before = '---\nk: |+\n  x\n\n# c\nz: 1\n---\n'
+    const after = run(before, plan)
+    expect(after.match(/# c/g)).toHaveLength(2)
+    expect(undo(before, after, after + 'x', plan)).toEqual(UNSAFE)
+    expect(textOf(undo(before, after, after, plan), 'whole')).toBe(before)
+    expect(undo(before, after, before + 'x', plan)).toEqual({ kind: 'same' })
+  })
+})
+
+describe('trocar o formato', () => {
+  const plan: OpPlan = { kind: 'retype', key: 'k', format: 'multi-select', toType: 'multitext' }
+
+  it('a chave apagada depois conta como editada', () => {
+    const before = '---\na: 1\nk: 5\n---\n'
+    expect(undo(before, run(before, plan), '---\na: 1\n---\n', plan)).toEqual(EDITED)
+  })
+
+  it('âncora posta depois na chave conta como edição', () => {
+    const before = '---\na: 1\nk: 5\n---\n'
+    const after = run(before, plan)
+    expect(undo(before, after, swap(after, 'k:', 'k: &x'), plan)).toEqual(EDITED)
+  })
+})
+
+describe('renomear chave', () => {
+  const plan: OpPlan = { kind: 'rename', key: 'a', to: 'novo' }
+
+  it('volta com o texto da chave de antes, aspas e espaços inclusive', () => {
+    for (const line of ['"a": 1 # c', "'a'  : 1", '"\\u0061": 1']) {
+      const before = `---\n${line}\nz: 1\n---\n`
+      const after = run(before, plan)
+      expect(textOf(undo(before, after, after + 'x', plan))).toBe(before + 'x')
+    }
+  })
+
+  it('entrada com âncora usada por outra chave: só o nome muda', () => {
+    const before = '---\na: &x [1]\nz: *x\n---\n'
+    const after = run(before, plan)
+    expect(textOf(undo(before, after, swap(after, '[1]', '[2]'), plan))).toBe('---\na: &x [2]\nz: *x\n---\n')
+  })
+
+  it('só a caixa ou a forma Unicode', () => {
+    const before = `---\n${NFD}: 1\n---\n`
+    const p: OpPlan = { kind: 'rename', key: 'ação', to: 'Ação' }
+    const after = run(before, p)
+    expect(textOf(undo(before, after, swap(after, ': 1', ': 2'), p))).toBe(`---\n${NFD}: 2\n---\n`)
+    expect(undo(before, after, `---\n${NFD}: 3\n---\n`, p)).toEqual({ kind: 'same' })
+  })
+
+  it('o nome novo em outra grafia ainda é a chave', () => {
+    const before = '---\na: 1\n---\n'
+    expect(textOf(undo(before, run(before, plan), '---\n"NOVO": 2\n---\n', plan))).toBe('---\na: 2\n---\n')
+  })
+
+  it('as duas chaves presentes, ou nenhuma: fica', () => {
+    const before = '---\na: 1\nz: 1\n---\n'
+    const after = run(before, plan)
+    expect(undo(before, after, swap(after, 'z: 1', 'A: 1'), plan)).toEqual(EDITED)
+    expect(undo(before, after, '---\nz: 1\n---\n', plan)).toEqual(EDITED)
+  })
+
+  it('já com o nome antigo e outro valor', () => {
+    const before = '---\na: 1\n---\n'
+    expect(undo(before, run(before, plan), '---\na: 7\n---\n', plan)).toEqual({ kind: 'same' })
+  })
+})
+
+describe('renomear opção', () => {
+  const plan: OpPlan = { kind: 'rename-option', key: 'k', option: 'velho', to: 'novo' }
+  const from = (before: string, current: string) => undo(before, run(before, plan), current, plan)
+  const LIST = '---\nk:\n  - velho\n  - x\n---\n'
+
+  it('valor solto com comentário novo: o comentário fica', () => {
+    const before = '---\nk: velho\n---\n'
+    expect(textOf(from(before, '---\nk: "novo"  # meu\n  # outro\n---\n'))).toBe('---\nk: "velho"  # meu\n  # outro\n---\n')
+    expect(textOf(from(before, "---\nk: 'novo'\n---\n"))).toBe('---\nk: "velho"\n---\n')
+    expect(textOf(from(before, '---\nk:\n  novo\n---\n'))).toBe('---\nk: "velho"\n---\n')
+    expect(from(before, '---\nk:\n  novo # meu\n---\n')).toEqual(UNSAFE)
+  })
+
+  it('valor solto que virou lista, e lista que virou valor solto', () => {
+    expect(textOf(from('---\nk: velho\n---\n', '---\nk:\n  - y\n  - novo # meu\n---\n'))).toBe('---\nk:\n  - y\n  - "velho" # meu\n---\n')
+    expect(textOf(from(LIST, '---\nk: novo\n---\n'))).toBe('---\nk: "velho"\n---\n')
+  })
+
+  it('o antigo já está de volta na lista: não repete', () => {
+    expect(textOf(from(LIST, '---\nk:\n  - "novo"\n  - x\n  - velho\n---\n'))).toBe('---\nk:\n  - x\n  - velho\n---\n')
+    expect(textOf(from(LIST, '---\nk:\n  - novo\n  - y\n  - novo\n---\n'))).toBe('---\nk:\n  - "velho"\n  - y\n---\n')
+    expect(from(LIST, '---\nk:\n  - novo # meu\n  - velho\n---\n')).toEqual(UNSAFE)
+  })
+
+  it('lista em flow: regravada em bloco, e recusada quando perderia um comentário', () => {
+    expect(textOf(from(LIST, '---\nk: [novo, " y "]\n---\n'))).toBe('---\nk:\n  - "velho"\n  - " y "\n---\n')
+    expect(from(LIST, '---\nk: [novo, y] # meu\n---\n')).toEqual(UNSAFE)
+    expect(from(LIST, '---\nk: [novo, 3]\n---\n')).toEqual(UNSAFE)
+  })
+
+  it('o atual não tem o nome novo', () => {
+    expect(from(LIST, '---\nk:\n  - y\n---\n')).toEqual(EDITED)
+    expect(from(LIST, '---\nk:\n  - y\n  - velho\n---\n')).toEqual({ kind: 'same' })
+    expect(from(LIST, '---\nz: 1\n---\n')).toEqual(EDITED)
+  })
+
+  it('a nota já tinha os dois nomes: não dá para saber qual é qual, fica', () => {
+    const before = '---\nk:\n  - velho\n  - novo\n---\n'
+    expect(from(before, '---\nk:\n  - novo\n  - y\n---\n')).toEqual(EDITED)
+    expect(textOf(from(before, run(before, plan) + 'x'))).toBe(before + 'x')
+  })
+
+  it('o nome antigo volta na grafia que a nota tinha', () => {
+    const p: OpPlan = { kind: 'rename-option', key: 'k', option: 'ação', to: 'novo' }
+    const before = `---\nk:\n  - ${NFD}\n---\n`
+    expect(textOf(undo(before, run(before, p), '---\nk:\n  - novo\n  - y\n---\n', p))).toBe(`---\nk:\n  - "${NFD}"\n  - y\n---\n`)
+  })
+
+  it('a volta não monta um embed de imagem com o que foi editado', () => {
+    const p: OpPlan = { kind: 'rename-option', key: 'k', option: '![[a', to: 'novo' }
+    const before = '---\nk:\n  - "![[a"\n---\n'
+    expect(undo(before, run(before, p), '---\nk:\n  - novo\n  - ".png]]"\n---\n', p)).toEqual(UNSAFE)
+  })
+})
+
+describe('chaves difíceis', () => {
+  it.each([
+    ['__proto__', '__proto__'],
+    ['constructor', 'constructor'],
+    [NFD, 'ação'],
+    ['"com: dois"', 'com: dois'],
+    ["'aspas'", 'aspas'],
+    ['Caixa', 'caixa'],
+  ])('%s', (written, key) => {
+    const before = `---\na: 1\n${written}: 2\nz: 3\n---\n`
+    for (const plan of [
+      { kind: 'delete', key },
+      { kind: 'rename', key, to: 'outro' },
+      { kind: 'duplicate', key, copy: 'cópia' },
+      { kind: 'retype', key, format: 'multi-select', toType: 'multitext' },
+    ] as OpPlan[]) {
+      const after = run(before, plan)
+      expect(textOf(undo(before, after, after + 'x', plan)), plan.kind).toBe(before + 'x')
+    }
+  })
+})
+
+describe('fuzz', () => {
+  it('corpo editado: a nota volta ou fica, e as outras chaves não mudam', () => {
+    let seed = 7
+    const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n
+    const values = [' 1', '', ' "x" # c', ' |\n  l1\n\n  l2', ' |+\n  l1\n\n', '\n  - a\n  - b # c', ' [a, b]', "\n- a\n- 'b'", ' >-\n  a\n  b', ' a\n  # rec']
+    const gaps = ['', '', '', '\n', '# c\n', '\n# c\n\n']
+    let exact = 0
+    for (let n = 0; n < 1500; n++) {
+      const eol = rnd(3) === 0 ? '\r\n' : '\n'
+      const keys = ['a', 'k', '"m n"', 'z'].filter((k) => k === 'k' || rnd(4) > 0)
+      if (rnd(2)) keys.reverse()
+      const before = ('---\n' + keys.map((k) => gaps[rnd(gaps.length)] + k + ':' + values[rnd(values.length)] + '\n').join('') + gaps[rnd(gaps.length)] + '---\ncorpo\n').replace(/\n/g, eol)
+      const plans: OpPlan[] = [
+        { kind: 'create', key: 'novo', toType: 'multitext' },
+        { kind: 'rename', key: 'k', to: 'K2' },
+        { kind: 'duplicate', key: 'k', copy: 'k2' },
+        { kind: 'retype', key: 'k', format: 'multi-select', toType: 'multitext' },
+        { kind: 'delete', key: 'k' },
+        { kind: 'rename-option', key: 'k', option: 'a', to: 'q' },
+        { kind: 'delete-option', key: 'k', option: 'b' },
+      ]
+      const plan = plans[rnd(plans.length)]
+      const r = planNote(before, plan)
+      if (r.kind !== 'write') continue
+      const out = undo(before, r.text, r.text + 'mais', plan)
+      const where = `${plan.kind} em ${JSON.stringify(before)}`
+      if (plan.kind === 'duplicate' && /\|\+[^#]*\n#/.test(before) && out.kind === 'kept') {
+        expect(out, where).toEqual(UNSAFE)
+        continue
+      }
+      expect(out.kind, where).toBe('keys')
+      const text = textOf(out)
+      // As brancas à volta de um `|+` podem não voltar todas; o resto é igual.
+      const solid = (s: string) => s.split(/\r?\n/).filter((l) => l.trim() !== '')
+      expect(solid(text), where).toEqual(solid(before + 'mais'))
+      if (text === before + 'mais') exact++
+      else expect(before, where).toContain('|+')
+      expect(undoNote(b(before), b(r.text), b(text), plan), where).toEqual({ kind: 'same' })
+    }
+    expect(exact).toBeGreaterThan(700)
+  })
+})
