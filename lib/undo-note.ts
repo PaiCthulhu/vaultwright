@@ -304,6 +304,32 @@ function restoreScalar(current: Note, key: string, block: string, name: unknown,
   return editFrontmatterValue(current.text, key, { type: 'text', value: name })
 }
 
+// ─── De qual nota é o valor ───────────────────────────────────────────────────
+
+/**
+ * O que se vai gravar só tem o que a nota já mostra? É a prova para quando não se sabe de qual nota da
+ * operação ela é: sem um valor que venha só do histórico, não há como gravar nela o de outra. Tirar a
+ * propriedade criada e trocar o nome de volta não trazem valor; trocar o formato, só com os mesmos
+ * itens e sem comentário; excluir e as opções sempre trazem.
+ */
+export function addsNothing(current: Buffer, written: Buffer, plan: UndoPlan): boolean {
+  if (plan.kind === 'create' || plan.kind === 'duplicate' || plan.kind === 'rename') return true
+  if (plan.kind !== 'retype') return false
+  const [is, next] = [current, written].map(readNote)
+  if (is === null || next === null) return false
+  const [from, to] = [variants(is, plan.key), variants(next, plan.key)]
+  if (from.length !== 1 || to.length !== 1) return false
+  const marks = readKeyMarks(next.text, to[0])
+  if (marks === null || marks.comment || marks.tag) return false
+  const [now, then] = [itemsOf(is.data[from[0]]), itemsOf(next.data[to[0]])].map((items) => items.map(itemKey))
+  return now.length === then.length && now.every((t, i) => t !== null && t === then[i])
+}
+
+// Um inteiro que o número arredonda não se compara.
+function itemKey(item: unknown): string | null {
+  return typeof item === 'number' && Number.isInteger(item) && !Number.isSafeInteger(item) ? null : optionText(item)
+}
+
 // ─── A nota ───────────────────────────────────────────────────────────────────
 
 /**

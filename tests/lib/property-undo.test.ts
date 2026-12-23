@@ -643,16 +643,132 @@ describe('o que não se sabe não conta como voltado', () => {
     for (const n of NOTES) expect(tree(v.dir)[n]).toBe(start[n])
   })
 
-  it('duas notas que trocaram de nome: cada uma recebe o próprio valor', async () => {
-    const [n2, n3] = [v.read('Games/N2.md'), v.read('Games/N3.md')]
-    const id = await run({ kind: 'delete', key: 'rating' })
+  // Notas de um modelo: o mesmo corpo, e só os valores mudam.
+  const template = (values: string[]) => values.forEach((x, i) => v.write(`Games/N${i + 1}.md`, note(`rating: ${i + 1}\ngenre: ${x}\nfase: f${i + 1}\n`)))
+  const DELETE = OPS[4]
+  const twin = (id: string, n: number) => v.write(`Games/N${n}.md`, v.read(`Games/N${id}.md`))
+  /** O que cada nota tinha antes, pela `fase`, que a operação não toca. */
+  const byPhase = () => new Map(NOTES.filter(n => v.exists(n)).map(n => [/fase: (.*)/.exec(v.read(n))![1], v.read(n)]))
+
+  it.each(OPS.map(op => ({ op })))('$op.kind: troca de nomes de verdade, a dois e em ciclo: volta certa ou fica como está', async ({ op }) => {
+    for (const cycle of [['N2', 'N3'], ['N1', 'N2', 'N3']]) {
+      forget()
+      template(['rpg', op.kind === 'rename-option' ? '[rpg, fps]' : '[fps, rpg]', '[rpg, x]'])
+      const start = byPhase()
+      const id = await run(op)
+      await later()
+      cycle.forEach((n, i) => move(`Games/${n}.md`, `Games/T${i}.md`))
+      cycle.forEach((_, i) => move(`Games/T${i}.md`, `Games/${cycle[(i + 1) % cycle.length]}.md`))
+      const now = byPhase()
+      const p = await previewUndo(v.vault, id)
+      const s = await undo(id)
+      expect(s).toMatchObject({ state: 'done', failures: [], keptNotes: p.keptNotes })
+      expect(p.whole + p.keys).toBe(s.back)
+      const end = byPhase()
+      for (const [phase, text] of end) expect([start.get(phase), now.get(phase)], `${op.kind} ${phase}`).toContain(text)
+      expect([...end].filter(([phase, text]) => text !== start.get(phase))).toHaveLength(s.kept!)
+      if (op.kind === 'delete') expect(s.keptNotes).toEqual(cycle.map(n => ({ path: `Games/${n}`, reason: 'unsafe' })))
+      if (['create', 'rename', 'duplicate', 'retype'].includes(op.kind)) expect(s.kept).toBe(0)
+    }
+  })
+
+  it.each(OPS.map(op => ({ op })))('$op.kind: editada até ficar igual a outra que também mudou: nunca recebe o valor dela', async ({ op }) => {
+    const others: [string, () => void][] = [
+      ['editada até a terceira', () => twin('3', 2)],
+      ['corpo editado', () => append('Games/N2.md', 'mais\n')],
+      ['apagada', () => fs.rmSync(path.join(v.dir, 'Games/N2.md'))],
+    ]
+    for (const [name, change] of others) {
+      forget()
+      template(['[rpg, a]', '[rpg, b]', '[rpg, c]'])
+      const second = v.read('Games/N2.md')
+      const id = await run(op)
+      await later()
+      const now = v.read('Games/N2.md')
+      twin('2', 1)
+      change()
+      const p = await previewUndo(v.vault, id)
+      const s = await undo(id)
+      expect(s, name).toMatchObject({ state: 'done', failures: [], keptNotes: p.keptNotes })
+      const got = v.read('Games/N1.md')
+      // Renomear a opção: os dois cálculos escrevem a lista de jeitos diferentes, e isso já é dúvida.
+      if (['delete', 'delete-option', 'rename-option'].includes(op.kind)) {
+        expect(got, name).toBe(now)
+        expect(s.keptNotes, name).toContainEqual({ path: 'Games/N1', reason: 'unsafe' })
+      } else {
+        // O valor que a nota mostra é o que ela tem: volta só a forma.
+        expect(got, name).toBe(second)
+      }
+      v.write('Games/N2.md', '')
+    }
+  })
+
+  it('excluir: notas de modelo, editada até ficar igual a outra que saiu do lugar: fica como está', async () => {
+    const others: (() => void)[] = [
+      () => swap('Games/N2.md', 'doing', 'done'),
+      () => append('Games/N2.md', 'mais\n'),
+      () => fs.rmSync(path.join(v.dir, 'Games/N2.md')),
+    ]
+    for (const change of others) {
+      forget()
+      ;['todo', 'doing', 'done'].forEach((g, i) => v.write(`Games/N${i + 1}.md`, note(`rating: ${i + 1}\ngenre: ${g}\n`)))
+      const id = await run(DELETE)
+      await later()
+      swap('Games/N1.md', 'todo', 'doing')
+      change()
+      expect(await undo(id)).toMatchObject({ state: 'done', keptNotes: [{ path: 'Games/N1', reason: 'unsafe' }] })
+      expect(v.read('Games/N1.md')).toBe(note('genre: doing\n'))
+      if (v.exists('Games/N2.md')) expect(v.read('Games/N2.md')).toContain('rating: 2\n')
+      expect(v.read('Games/N3.md')).toContain('rating: 3\n')
+    }
+  })
+
+  it.each(OPS.map(op => ({ op })))('$op.kind: nomes deslocados em cadeia, para trás e para a frente: nenhuma recebe o valor de outra', async ({ op }) => {
+    const chains: [string, string][][] = [
+      [['N2', 'N1'], ['N3', 'N2']],
+      [['N3', 'N4'], ['N2', 'N3'], ['N1', 'N2']],
+    ]
+    for (const chain of chains) {
+      forget()
+      fs.rmSync(path.join(v.dir, 'Games/N4.md'), { force: true })
+      template(['[rpg, a]', '[rpg, b]', '[rpg, c]'])
+      const start = byPhase()
+      const id = await run(op)
+      await later()
+      if (chain.length === 2) fs.rmSync(path.join(v.dir, 'Games/N1.md'))
+      for (const [from, to] of chain) move(`Games/${from}.md`, `Games/${to}.md`)
+      const all = () => new Map(['N1', 'N2', 'N3', 'N4'].map(n => `Games/${n}.md`).filter(n => v.exists(n)).map(n => [/fase: (.*)/.exec(v.read(n))![1], v.read(n)]))
+      const now = all()
+      expect(await undo(id)).toMatchObject({ state: 'done', failures: [], deleted: 1 })
+      for (const [phase, text] of all()) expect([start.get(phase), now.get(phase)], `${op.kind} ${phase}`).toContain(text)
+      // O último nome é novo para o histórico: o que está nele não volta.
+      if (chain.length === 3) expect(all().get('f3')).toBe(now.get('f3'))
+    }
+  })
+
+  it('excluir: com o mesmo valor nas duas, não há dúvida, e ele volta', async () => {
+    v.write('Games/N1.md', note('rating: 5\ngenre: a\n'))
+    v.write('Games/N2.md', note('rating: 5\ngenre: b\n'))
+    const id = await run(DELETE)
     await later()
-    move('Games/N2.md', 'Games/T.md')
-    move('Games/N3.md', 'Games/N2.md')
-    move('Games/T.md', 'Games/N3.md')
-    expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 3, kept: 0 })
-    expect(await undo(id)).toMatchObject({ state: 'done', back: 3 })
-    expect([v.read('Games/N3.md'), v.read('Games/N2.md')]).toEqual([n2, n3])
+    twin('2', 1)
+    append('Games/N2.md', 'mais\n')
+    expect(await undo(id)).toMatchObject({ state: 'done', back: 3, kept: 0 })
+    expect(v.read('Games/N1.md')).toBe(note('rating: 5\ngenre: b\n'))
+  })
+
+  it('trocar o formato com perda: o valor que só a outra nota tinha não aparece nesta', async () => {
+    v.write('Games/N1.md', note('rating: "7"\ngenre: a\n'))
+    v.write('Games/N2.md', note('rating: xyz\ngenre: b\n'))
+    const id = await run({ kind: 'retype', key: 'rating', format: 'number' })
+    await later()
+    expect(v.read('Games/N2.md')).not.toContain('xyz')
+    twin('2', 1)
+    append('Games/N2.md', 'mais\n')
+    const now = v.read('Games/N1.md')
+    expect(await undo(id)).toMatchObject({ state: 'done', keptNotes: [{ path: 'Games/N1', reason: 'unsafe' }] })
+    expect(v.read('Games/N1.md')).toBe(now)
+    expect(v.read('Games/N2.md')).toContain('rating: xyz\n')
   })
 
   it('editada até ficar igual a outra nota, que não saiu do lugar: recebe o próprio valor', async () => {

@@ -2,7 +2,7 @@ import matter from 'gray-matter'
 import { describe, it, expect } from 'vitest'
 import { planNote, type OpPlan } from '@/lib/property-ops'
 import { readKeyBlock } from '@/lib/frontmatter-structure'
-import { undoNote, type NoteUndo } from '@/lib/undo-note'
+import { addsNothing, undoNote, type NoteUndo } from '@/lib/undo-note'
 
 const BOM = String.fromCharCode(0xfeff)
 const NFD = 'ação' // "ação" com o cedilha e o til decompostos
@@ -629,5 +629,29 @@ describe('fuzz', () => {
     }
     expect(exact).toBeGreaterThan(700)
     for (const [kind, { back, kept }] of dumped) expect(back, `${kind}: ${kept} ficam`).toBeGreaterThan(kept)
+  })
+})
+
+describe('addsNothing: o que se grava só tem o que a nota já mostra', () => {
+  const fm = (s: string) => b(`---\n${s}\n---\nCorpo.\n`)
+  const retype: OpPlan = { kind: 'retype', key: 'k', format: 'multi-select' } as OpPlan
+
+  it.each<[string, string, string, boolean]>([
+    ['o mesmo item, em lista e solto', 'k:\n  - "2"', 'k: 2', true],
+    ['os mesmos itens', 'k:\n  - a\n  - b', 'k: [a, b]', true],
+    ['outro item', 'k:\n  - "2"', 'k: 3', false],
+    ['vazia agora', 'k:', 'k: xyz', false],
+    ['sem a chave agora', 'x: 1', 'k: 2', false],
+    ['com um comentário a mais', 'k:\n  - "2"', 'k: 2 # dois', false],
+    ['mapa', 'k:\n  a: 1', 'k:\n  a: 1', false],
+    ['inteiro que se arredonda', 'k: 12345678901234567890', 'k: 12345678901234567891', false],
+  ])('trocar o formato: %s', (_, now, next, ok) => {
+    expect(addsNothing(fm(now), fm(next), retype)).toBe(ok)
+  })
+
+  it('excluir e as opções trazem valor; criar, duplicar e renomear, não', () => {
+    const say = (kind: string) => addsNothing(fm('k: 1'), fm('k: 1'), { ...retype, kind } as OpPlan)
+    expect(['delete', 'rename-option', 'delete-option'].map(say)).toEqual([false, false, false])
+    expect(['create', 'duplicate', 'rename'].map(say)).toEqual([true, true, true])
   })
 })
