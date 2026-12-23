@@ -94,7 +94,7 @@ import {
 } from '@/lib/property-pending'
 import { MAX_EDIT_ATTEMPTS, readPropertyConfig } from '@/lib/property-store'
 import { reasonOf } from '@/lib/error-reason'
-import { captured, flushCaptures, isHistoryPaused } from '@/lib/history-capture'
+import { captured, flushCaptures, isHistoryPaused, pauseIfLocked } from '@/lib/history-capture'
 import { historyFile } from '@/lib/history-store'
 import { sweepVault } from '@/lib/history-sweep'
 import { CONFIG_FILE, TYPES_FILE, newRecord, operationHistory, type OnReplace, type OperationHistory } from '@/lib/operation-history'
@@ -2225,12 +2225,14 @@ async function runContext(
 
 // Uma nota que mudou de lugar por fora leva o histórico junto antes de a operação gravar nela: depois, o
 // caminho novo já teria um histórico seu, e o que veio antes ficaria no antigo. Só mexe no histórico, e
-// a operação não depende dela. Sem banco não há o que levar.
+// a operação não depende dela. Sem banco não há o que levar. Com o banco preso, a espera daqui é a única:
+// a pausa vale para o resto da operação, que fica sem registro.
 async function followMoved(vault: VaultConfig): Promise<void> {
   if (!fs.existsSync(historyFile(vault.path)) || isHistoryPaused(vault.path)) return
   try {
     await sweepVault(vault)
   } catch (e) {
+    if (pauseIfLocked(vault.path, e)) return
     console.warn(`[history] ${JSON.stringify(vault.slug)}: varredura antes da operação: ${reasonOf(e)}`)
   }
 }

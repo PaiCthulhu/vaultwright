@@ -194,13 +194,26 @@ describe('operação comum', () => {
 
   it('a varredura do começo que falha não impede a operação nem muda o que ela conta', async () => {
     await later()
+    db.code = 'SQLITE_FULL'
     db.fails = () => db.calls === 1
     db.calls = 0
     const s = await start()
     expect(s).toMatchObject({ state: 'done', written: 3, failures: [] })
     expect(v.read('Games/N1.md')).toContain('nota: 1')
     expect(only().complete).toBe(true)
-    expect(vi.mocked(console.warn).mock.calls).toEqual([[expect.stringMatching(/^\[history\] "v": .*SQLITE_BUSY$/)]])
+    expect(vi.mocked(console.warn).mock.calls).toEqual([[expect.stringMatching(/^\[history\] "v": .*SQLITE_FULL$/)]])
+  })
+
+  it('a varredura do começo que acha o banco preso põe o histórico em pausa: a operação não espera de novo', async () => {
+    await later()
+    db.fails = () => true
+    db.calls = 0
+    const s = await start()
+    expect(s).toMatchObject({ state: 'done', written: 3, failures: [] })
+    expect(db.calls).toBe(1)
+    expect(vi.mocked(console.warn).mock.calls).toEqual([[expect.stringMatching(/^\[history\] .*SQLITE_BUSY.*; nova tentativa só daqui a 30 s$/)]])
+    db.fails = () => false
+    expect(operations()).toEqual([])
   })
 
   it('sem histórico no vault, ou com ele em pausa, não há varredura antes', async () => {

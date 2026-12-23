@@ -5,7 +5,7 @@ import fs from 'fs'
 import nodePath from 'path'
 import { extractFrontmatter, frontmatterTooHeavy } from '@/builder/frontmatter'
 import { isCommentNote, isInCommentsFolder } from '@/builder/note-family'
-import { HistoryUnavailable, isCorrupt, withHistory, type HistoryDb, type VersionMeta } from '@/lib/history-store'
+import { HistoryUnavailable, isCorrupt, isLocked, withHistory, type HistoryDb, type VersionMeta } from '@/lib/history-store'
 import { sameKey } from '@/lib/nfc'
 import { codeOf, readBytes } from '@/lib/vault-write'
 
@@ -83,6 +83,13 @@ function failed(state: VaultState, e: unknown): void {
   const warned = isPaused(state)
   state.pausedUntil = performance.now() + PAUSE_MS
   if (!warned) console.warn(`[history] ${e.message}; nova tentativa só daqui a ${PAUSE_MS / 1000} s`)
+}
+
+/** Uma falha de quem usou o histórico por fora daqui: com o banco preso, começa a pausa, e `true`. */
+export function pauseIfLocked(vaultPath: string, e: unknown): boolean {
+  if (!isLocked(e)) return false
+  failed(stateOf(vaultPath), e)
+  return true
 }
 
 type Unclosed = VaultState['unclosed'][number]
