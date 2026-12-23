@@ -861,6 +861,77 @@ describe('operações: arquivos e complete', () => {
     expect(isComplete('op-1')).toBe(true)
   })
 
+  describe('escrita lenta: a intenção expira antes de a escrita terminar', () => {
+    // A nota A já tem par, e a segunda gravação dela demora mais que o prazo da varredura.
+    const slow = (before = 'b') => {
+      begin('op-1')
+      putFiles('op-1')
+      run('op-1', 'A', 'a', 'b')
+      const id = write(h => h.openIntent('A', b(before), b('c'), op('op-1')))
+      expire()
+      return id
+    }
+    const mixed = () => write(h => h.operationNotes('op-1')).map(n => n.mixed)
+
+    it.each([['b', false], ['x', true]])('a confirmação ainda grava a versão e o par, a partir de "%s": mixed %s', (before, isMixed) => {
+      const id = slow(before)
+      write(h => h.confirmIntent(id))
+      expect(write(h => h.last('A'))).toMatchObject({ hash: sha('c'), source: 'operation', operationId: 'op-1' })
+      expect(pairs('op-1')).toEqual([['A', 'a', 'c']])
+      expect(mixed()).toEqual([isMixed])
+      expect(sql('SELECT id FROM intents')).toEqual([])
+      finish('op-1', ['A'])
+      expect(isComplete('op-1')).toBe(true)
+    })
+
+    it('a varredura seguinte vê o conteúdo antes da confirmação: o par entra do mesmo jeito', () => {
+      const id = slow()
+      expire()
+      write(h => h.record('A', b('c'), EXT))
+      write(h => h.confirmIntent(id))
+      expect(pairs('op-1')).toEqual([['A', 'a', 'c']])
+      expect(texts('A')).toEqual(['a', 'b', 'c'])
+    })
+
+    it('sem escrita, cancelada ou não, a linha sai e a operação é complete', () => {
+      const id = slow()
+      expect(sql('SELECT id FROM intents')).toHaveLength(1)
+      write(h => h.cancelIntent(id))
+      expect(sql('SELECT id FROM intents')).toEqual([])
+      write(h => h.openIntent('A', b('b'), b('d'), op('op-1')))
+      expire()
+      finish('op-1', ['A'])
+      expect(sql('SELECT id FROM intents')).toEqual([])
+      expect(isComplete('op-1')).toBe(true)
+      // Bem depois, o mesmo conteúdo escrito à mão é uma edição externa.
+      expect(write(h => h.record('A', b('d'), EXT))).toMatchObject({ source: 'external', operationId: null })
+      expect(pairs('op-1')).toEqual([['A', 'a', 'b']])
+    })
+
+    it.each([[true, 'antes'], [false, 'depois']])('a operação termina primeiro (expirou %s, %s do fim): a confirmação tira o complete, e o cancelamento não', expiredFirst => {
+      begin('op-1')
+      putFiles('op-1')
+      run('op-1', 'A', 'a', 'b')
+      const open = () => write(h => h.openIntent('A', b('b'), b('c'), op('op-1')))
+      const [written, cancelled] = [open(), open()]
+      if (expiredFirst) expire()
+      finish('op-1', ['A'])
+      if (!expiredFirst) expire()
+      write(h => h.cancelIntent(cancelled))
+      write(h => h.confirmIntent(cancelled))
+      expect(isComplete('op-1')).toBe(true)
+      write(h => h.confirmIntent(written))
+      expect(isComplete('op-1')).toBe(false)
+    })
+
+    it('a nota mudou entre a expiração e o fim da operação: não é complete', () => {
+      slow()
+      write(h => h.record('A', b('x'), EXT))
+      finish('op-1', ['A'])
+      expect(isComplete('op-1')).toBe(false)
+    })
+  })
+
   it.each<[string, (h: HistoryDb) => void]>([
     ['editada por fora', h => h.record('B', b('x'), EXT)],
     ['editada por fora e de volta', h => {

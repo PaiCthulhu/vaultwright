@@ -453,6 +453,23 @@ describe('sweepVault', () => {
     expect(open()).toBe(false)
   })
 
+  it('segunda gravação de uma operação, parada por mais de 60 s: a varredura expira a intenção e a confirmação guarda o par', async () => {
+    const op = { source: 'operation', username: 'ana', operationId: 'op1' } as const
+    put('A', 'a')
+    await sweep()
+    db(h => h.beginOperation({ id: 'op1', base: 'A.base', op: {}, plan: {}, username: 'ana', startedAt: 1 }))
+    db(h => h.confirmIntent(h.openIntent('A', Buffer.from('a'), Buffer.from('b'), op)))
+    put('A', 'b')
+    const id = db(h => h.openIntent('A', Buffer.from('b'), Buffer.from('c'), op))
+    await sweep(() => Date.now() + 70_000)
+    // Só agora a escrita termina.
+    put('A', 'c')
+    db(h => h.confirmIntent(id))
+    const [note] = db(h => h.operationNotes('op1'))
+    expect(db(h => [note.before, note.after].map(hash => `${h.content(hash)}`))).toEqual(['a', 'c'])
+    expect(note.mixed).toBe(false)
+  })
+
   it('nota que some entre a listagem e o stat: as intenções ficam para a varredura seguinte', async () => {
     put('A', 'a')
     put('B', 'b')

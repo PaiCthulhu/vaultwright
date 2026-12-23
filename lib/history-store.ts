@@ -89,13 +89,14 @@ export interface HistoryDb {
    * vai ser gravado. `before` null = o arquivo não existe. Devolve o número da intenção.
    */
   openIntent(path: string, before: Buffer | null, after: Buffer, meta: VersionMeta): number
-  /** A escrita aconteceu: a intenção vira versão. Já fechada, não faz nada. */
+  /** A escrita aconteceu: a intenção vira versão, mesmo expirada. Já fechada, nenhuma versão entra. */
   confirmIntent(id: number): void
   /** A escrita não aconteceu. */
   cancelIntent(id: number): void
   /**
    * Descarta as intenções abertas antes de `olderThan` (ms epoch). A de uma operação que pode ter
-   * sido gravada deixa a operação sem ser `complete` para sempre.
+   * sido gravada deixa a operação sem ser `complete` para sempre; a que não foi gravada ainda pode
+   * ser confirmada até a operação terminar.
    */
   dropStaleIntents(olderThan: number): void
   /** Marca a nota como apagada. Sem histórico, ou já apagada, não faz nada. */
@@ -290,7 +291,10 @@ const SCHEMA = `
 // A versão 2: as operações em massa. Nenhum `operation_id` referencia `operations`, porque o registro
 // da operação pode falhar e o das notas não.
 //   - `intents`: `opened_path` é o caminho na hora da escrita (`path` segue a nota renomeada), e
-//     `before_version`, a última versão da nota ao anunciar (0 = nenhuma).
+//     `before_version`, a última versão da nota ao anunciar (0 = nenhuma). `expired` = passou do
+//     prazo sem sinal de escrita, e a operação ainda roda: a escrita pode só estar lenta.
+//   - `operation_intents_closed`: as fechadas como não gravadas. Uma confirmação ainda pode chegar, e
+//     aí falta à operação o par dela.
 //   - `operations.written`: lista JSON dos caminhos gravados, conferida com `operation_paths`, os
 //     que os pares cobrem.
 //   - `operation_lost`: as operações com algo que os pares e os arquivos guardados não desfazem, ou
@@ -301,6 +305,7 @@ const SCHEMA_2 = `
   ALTER TABLE intents ADD COLUMN before_hash TEXT REFERENCES blobs(hash);
   ALTER TABLE intents ADD COLUMN before_version INTEGER;
   ALTER TABLE intents ADD COLUMN opened_path TEXT;
+  ALTER TABLE intents ADD COLUMN expired INTEGER NOT NULL DEFAULT 0;
 
   CREATE TABLE operations (
     seq         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -331,6 +336,11 @@ const SCHEMA_2 = `
   );
 
   CREATE TABLE operation_lost (operation_id TEXT PRIMARY KEY);
+
+  CREATE TABLE operation_intents_closed (
+    intent_id    INTEGER PRIMARY KEY,
+    operation_id TEXT NOT NULL
+  );
 
   CREATE TABLE operation_files (
     operation_id TEXT NOT NULL,
@@ -626,7 +636,13 @@ function createApi(db: Database.Database): HistoryDb {
                     WHERE n.path = @path AND v.id > @beforeVersion AND v.hash IS NOT @beforeHash)
         OR EXISTS (SELECT 1 FROM versions WHERE hash = @hash AND id > @beforeVersion)`,
   )
-  const staleIntents = lazy<[number], IntentRow>(`${INTENT} WHERE opened_at < ?`)
+  const staleIntents = lazy<[number], IntentRow>(`${INTENT} WHERE opened_at < ? AND NOT expired`)
+  const markExpired = lazy<[number]>('UPDATE intents SET expired = 1 WHERE id = ?')
+  const expiredOf = lazy<[string], IntentRow>(`${INTENT} WHERE operation_id = ? AND expired`)
+  const addClosed = lazy<[number, string]>('INSERT INTO operation_intents_closed (intent_id, operation_id) VALUES (?, ?)')
+  const takeClosed = lazy<[number], { operationId: string }>(
+    'DELETE FROM operation_intents_closed WHERE intent_id = ? RETURNING operation_id AS operationId',
+  )
   const moveIntents = db.prepare<[string, string]>('UPDATE intents SET path = ? WHERE path = ?')
   const dropIntent = db.prepare<[number]>('DELETE FROM intents WHERE id = ?')
   const dropIntentsFor = db.prepare<[string, string]>('DELETE FROM intents WHERE path = ? AND hash = ?')
@@ -649,7 +665,7 @@ function createApi(db: Database.Database): HistoryDb {
            AND NOT EXISTS (SELECT 1 FROM json_each(o.written) w WHERE NOT EXISTS (
              SELECT 1 FROM operation_paths WHERE operation_id = o.id AND path = w.value))
            AND NOT EXISTS (SELECT 1 FROM operation_lost WHERE operation_id = o.id)
-           AND NOT EXISTS (SELECT 1 FROM intents WHERE operation_id = o.id AND source = 'operation')
+           AND NOT EXISTS (SELECT 1 FROM intents WHERE operation_id = o.id AND source = 'operation' AND NOT expired)
            AND (SELECT COUNT(*) FROM operation_files
                  WHERE operation_id = o.id AND has_before AND has_after AND NOT reopened) = 3 AS complete
       FROM operations o`
@@ -660,6 +676,7 @@ function createApi(db: Database.Database): HistoryDb {
   const endOperation = lazy<[{ id: string; state: OperationState; written: string; at: number }]>(
     `UPDATE operations SET state = @state, written = @written, finished_at = @at WHERE id = @id AND state <> 'undone'`,
   )
+  const isRunning = lazy<[string]>(`SELECT 1 FROM operations WHERE id = ? AND state = 'running'`)
   const undoneOperation = lazy<[string]>(`UPDATE operations SET state = 'undone' WHERE id = ?`)
   const operationById = lazy<[string], OperationRow>(`${OPERATION} WHERE id = ?`)
   const listOperations = lazy<[{ base: string | null; limit: number }], OperationRow>(
@@ -733,13 +750,25 @@ function createApi(db: Database.Database): HistoryDb {
     dropOrphanBlob().run({ hash: intent.hash })
   }
 
-  // Uma intenção que se fecha sem ninguém dizer se a escrita aconteceu.
-  const expire = (intent: IntentRow): void => {
-    const { source, operationId, path: p, hash, beforeHash, beforeVersion } = intent
-    if (source === 'operation' && operationId !== null && maybeWritten().get({ path: p, hash, beforeHash, beforeVersion })) {
-      markLost().run(operationId)
+  const wasMaybeWritten = ({ path: p, hash, beforeHash, beforeVersion }: IntentRow): boolean =>
+    maybeWritten().get({ path: p, hash, beforeHash, beforeVersion }) !== undefined
+
+  // Fecha uma intenção sem ninguém dizer se a escrita aconteceu.
+  const close = (intent: IntentRow): void => {
+    if (intent.source === 'operation' && intent.operationId !== null) {
+      if (wasMaybeWritten(intent)) markLost().run(intent.operationId)
+      else addClosed().run(intent.id, intent.operationId)
     }
     discard(intent)
+  }
+
+  // Passou do prazo. Enquanto a operação roda, a que não foi gravada fica à espera: a escrita pode
+  // estar parada (a máquina suspensa no meio) e terminar depois.
+  const expire = (intent: IntentRow): void => {
+    const { id, source, operationId } = intent
+    const waits = source === 'operation' && operationId !== null && isRunning().get(operationId) && !wasMaybeWritten(intent)
+    if (waits) markExpired().run(id)
+    else close(intent)
   }
 
   // A escrita anunciada aconteceu: se era de uma operação, o antes e o depois da nota entram nela.
@@ -770,7 +799,7 @@ function createApi(db: Database.Database): HistoryDb {
     const [intent, ...others] = intentsFor().all(p, hash)
     // Antes da versão nova, que faria toda intenção igual parecer gravada. As da mesma operação
     // são do par.
-    for (const o of others) if (o.source !== 'operation' || o.operationId !== intent.operationId) expire(o)
+    for (const o of others) if (o.source !== 'operation' || o.operationId !== intent.operationId) close(o)
     const v = append(p, hash, at, intent ?? meta)
     if (intent) {
       pair(intent)
@@ -845,7 +874,11 @@ function createApi(db: Database.Database): HistoryDb {
     confirmIntent: id =>
       writes(() => {
         const intent = intentById().get(id)
-        if (!intent) return
+        if (!intent) {
+          const closed = takeClosed().get(id)
+          if (closed) markLost().run(closed.operationId)
+          return
+        }
         append(intent.path, intent.hash, Date.now(), intent)
         pair(intent)
         dropIntent.run(id)
@@ -855,6 +888,7 @@ function createApi(db: Database.Database): HistoryDb {
       writes(() => {
         const intent = intentById().get(id)
         if (intent) discard(intent)
+        else takeClosed().get(id)
       }),
 
     dropStaleIntents: olderThan =>
@@ -922,6 +956,7 @@ function createApi(db: Database.Database): HistoryDb {
 
     finishOperation: (id: string, state: 'done' | 'abandoned' | 'undone', opts?: { written: string[]; lost?: boolean; at?: number }) =>
       writes(() => {
+        expiredOf().all(id).forEach(close)
         if (state === 'undone') {
           undoneOperation().run(id)
           return
