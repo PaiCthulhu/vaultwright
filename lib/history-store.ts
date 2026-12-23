@@ -75,6 +75,8 @@ export interface OperationNote {
   /** Hashes: como a nota estava antes da operação e como ela a deixou. */
   before: string
   after: string
+  /** Alguém editou a nota entre duas gravações da operação: o `before` não tem essa edição. */
+  mixed: boolean
 }
 
 export interface HistoryDb {
@@ -305,6 +307,7 @@ const SCHEMA_2 = `
     after_hash   TEXT NOT NULL REFERENCES blobs(hash),
     first_intent INTEGER NOT NULL,
     last_intent  INTEGER NOT NULL,
+    mixed        INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (operation_id, note_id)
   );
 
@@ -630,17 +633,22 @@ function createApi(db: Database.Database): HistoryDb {
   const listOperations = lazy<[{ base: string | null; limit: number }], OperationRow>(
     `${OPERATION} WHERE @base IS NULL OR base = @base ORDER BY seq DESC LIMIT @limit`,
   )
+  // `mixed`: a gravação de depois não partiu do que a de antes deixou, em qualquer ordem de
+  // confirmação. Uma que cai entre duas já guardadas não dá para conferir, e conta como `mixed`.
   const putPair = lazy<[{ operationId: string; noteId: number; before: string; after: string; intent: number }]>(
     `INSERT INTO operation_notes (operation_id, note_id, before_hash, after_hash, first_intent, last_intent)
      VALUES (@operationId, @noteId, @before, @after, @intent, @intent)
      ON CONFLICT (operation_id, note_id) DO UPDATE SET
        before_hash  = CASE WHEN @intent < first_intent THEN @before ELSE before_hash END,
        after_hash   = CASE WHEN @intent > last_intent THEN @after ELSE after_hash END,
+       mixed        = MAX(mixed, CASE WHEN @intent > last_intent THEN @before <> after_hash
+                                      WHEN @intent < first_intent THEN @after <> before_hash
+                                      ELSE 1 END),
        first_intent = MIN(first_intent, @intent),
        last_intent  = MAX(last_intent, @intent)`,
   )
-  const pairsOf = lazy<[string], Omit<OperationNote, 'deleted'> & { deleted: number }>(
-    `SELECT p.note_id AS noteId, n.path, v.hash IS NULL AS deleted, p.before_hash AS before, p.after_hash AS after
+  const pairsOf = lazy<[string], Omit<OperationNote, 'deleted' | 'mixed'> & { deleted: number; mixed: number }>(
+    `SELECT p.note_id AS noteId, n.path, v.hash IS NULL AS deleted, p.before_hash AS before, p.after_hash AS after, p.mixed
        FROM operation_notes p JOIN notes n ON n.id = p.note_id JOIN versions v ON v.id = (${LAST_ID})
       WHERE p.operation_id = ? ORDER BY p.note_id`,
   )
@@ -870,7 +878,7 @@ function createApi(db: Database.Database): HistoryDb {
       guarded(() => (hasOperations() ? listOperations().all({ base, limit }).map(operationOf) : [])),
 
     operationNotes: id =>
-      guarded(() => (hasOperations() ? pairsOf().all(id).map(n => ({ ...n, deleted: n.deleted === 1 })) : [])),
+      guarded(() => (hasOperations() ? pairsOf().all(id).map(n => ({ ...n, deleted: n.deleted === 1, mixed: n.mixed === 1 })) : [])),
 
     putOperationFile: (id, file, side, p, bytes) => writes(() => putFile(id, file, side, p, bytes)),
 

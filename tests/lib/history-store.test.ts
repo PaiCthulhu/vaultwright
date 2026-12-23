@@ -23,6 +23,7 @@ const EXT = { source: 'external' } as const
 const APP = { source: 'app', username: 'ana' } as const
 const STAT = { mtimeMs: 1700000000000.123, ctimeMs: 1700000000001.5, size: 7 }
 const b = (s: string) => Buffer.from(s, 'utf8')
+const sha = (s: string) => createHash('sha256').update(b(s)).digest('hex')
 
 let root: string
 let vault: string
@@ -669,6 +670,45 @@ describe('operações: o par de cada nota', () => {
     write(h => h.confirmIntent(id))
     expect(pairs('op-1')).toEqual([['Notes/Outro', 'a', 'b']])
   })
+
+  const isMixed = () => write(h => h.operationNotes('op-1')).map(n => n.mixed)
+
+  it('gravada de novo a partir do que a operação deixou: não é mixed', () => {
+    run('op-1', NOTE, 'a', 'b')
+    expect(isMixed()).toEqual([false])
+    run('op-1', NOTE, 'b', 'c')
+    expect(isMixed()).toEqual([false])
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'c']])
+  })
+
+  it.each(['confirmação', 'varredura'])('editada por fora entre duas gravações, a segunda pela %s: mixed, e continua assim', how => {
+    run('op-1', NOTE, 'a', 'b')
+    write(h => {
+      const id = h.openIntent(NOTE, b('por fora'), b('c'), op('op-1'))
+      if (how === 'confirmação') h.confirmIntent(id)
+      else h.record(NOTE, b('c'), EXT)
+    })
+    expect(isMixed()).toEqual([true])
+    run('op-1', NOTE, 'c', 'd')
+    expect(isMixed()).toEqual([true])
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'd']])
+  })
+
+  it.each([['por fora', true], ['b', false]])('confirmadas fora de ordem, a segunda a partir de "%s": mixed %s', (from, mixed) => {
+    const first = write(h => h.openIntent(NOTE, b('a'), b('b'), op('op-1')))
+    // Anunciada direto no arquivo: `openIntent` a partir de 'b' já fecharia a primeira.
+    const db = new Database(historyFile(vault))
+    db.pragma('foreign_keys = OFF')
+    db.prepare("INSERT INTO intents (path, hash, source, operation_id, opened_at, before_hash) VALUES (?, ?, 'operation', 'op-1', 1, ?)")
+      .run(NOTE, sha('c'), sha(from))
+    const late = Number(db.prepare('SELECT MAX(id) AS id FROM intents').pluck().get())
+    for (const s of ['c', from]) db.prepare('INSERT OR IGNORE INTO blobs VALUES (?, ?)').run(sha(s), deflateSync(b(s)))
+    db.close()
+    write(h => h.confirmIntent(late))
+    write(h => h.confirmIntent(first))
+    expect(isMixed()).toEqual([mixed])
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'c']])
+  })
 })
 
 describe('operações: arquivos e complete', () => {
@@ -799,7 +839,7 @@ function createV1(at: string): void {
     PRAGMA user_version = 1;
   `)
   const hashes = ['um', 'dois', 'três'].map(text => {
-    const hash = createHash('sha256').update(b(text)).digest('hex')
+    const hash = sha(text)
     db.prepare('INSERT INTO blobs VALUES (?, ?)').run(hash, deflateSync(b(text)))
     return hash
   })
@@ -823,7 +863,9 @@ describe('banco da versão 1', () => {
     expect(pairs('velha')).toEqual([])
     begin('op-1')
     run('op-1', NOTE, 'três', 'quatro')
-    expect(pairs('op-1')).toEqual([[NOTE, 'três', 'quatro']])
+    run('op-1', NOTE, 'por fora', 'cinco')
+    expect(pairs('op-1')).toEqual([[NOTE, 'três', 'cinco']])
+    expect(write(h => h.operationNotes('op-1'))[0].mixed).toBe(true)
     expect(sql('PRAGMA user_version')).toEqual([{ user_version: 2 }])
     expect(sql('PRAGMA foreign_key_check')).toEqual([])
   })
