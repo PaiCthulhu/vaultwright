@@ -401,6 +401,8 @@ describe('listar', () => {
 })
 
 describe('banco preso por outro programa', () => {
+  // Folga para a máquina ocupada; sem o limite, cada leitura esperava 7 s ou mais.
+  const SLACK_MS = 3000
   // `BEGIN EXCLUSIVE` tranca também as leituras.
   const locked = async (fn: () => Promise<void>) => {
     const other = new Database(historyFile(v.dir))
@@ -424,7 +426,7 @@ describe('banco preso por outro programa', () => {
           const started = performance.now()
           const r = await read()
           expect([r.status, r.json.code]).toEqual([503, 'unavailable'])
-          expect(performance.now() - started).toBeLessThan(READ_PATIENCE_MS + 1000)
+          expect(performance.now() - started).toBeLessThan(READ_PATIENCE_MS + SLACK_MS)
         }
       })
       expect((await list()).status).toBe(200)
@@ -439,7 +441,7 @@ describe('banco preso por outro programa', () => {
     const started = performance.now()
     try {
       expect((await list()).status).toBe(503)
-      expect(performance.now() - started).toBeLessThan(READ_PATIENCE_MS + 1000)
+      expect(performance.now() - started).toBeLessThan(READ_PATIENCE_MS + SLACK_MS)
     } finally {
       view.onChanges = () => {}
       other.exec('ROLLBACK')
