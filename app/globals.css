@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./fonts.css";
 @import "./vault-content.css";
+@import "./history.css";
 
 /* A paleta é a da marca (docs/brand.md): ultramar e ouro. O tema claro é o mesmo céu de dia,
    um cinza-azulado frio. O ouro (--accent e os seus) significa uma coisa só: onde a mão está,

@@ -1,0 +1,353 @@
+/* ─── Histórico da nota (components/viewer/HistoryWindow.tsx) ──────────────────
+   Uma janela por cima do viewer: a versão escolhida, a atual e a lista. As larguras são as da
+   janela (container), não as da tela. O conteúdo de cada versão mora noutro documento, um quadro
+   (HistoryFrame.tsx): lá vale só o que parte de `.vault-history-frame`, a classe do `body` dele. */
+
+/* A nota aberta embaixo pode ter regras para `button`, `p` ou `h2`, que valem na página toda. A janela
+   não herda nada e cada elemento dela esquece o que recebeu: o que vem depois declara tudo o que usa.
+   Repetir a classe dá peso para vencer também `.theme button`; as regras seguintes, com duas classes
+   ou mais, vencem esta pela ordem. */
+.vault-history.vault-history {
+  all: initial;
+  position: fixed;
+  inset: 0;
+  z-index: 100; /* acima da prévia de link (70) */
+  display: block;
+  box-sizing: border-box;
+  padding: 1.5rem;
+  color: var(--text);
+  font: 400 1rem/1.5 var(--font-ui);
+  background: rgb(var(--night-rgb) / 0.65);
+}
+.vault-history.vault-history :where(*) { all: unset; box-sizing: border-box; }
+.vault-history.vault-history :where(*)::before,
+.vault-history.vault-history :where(*)::after { all: unset; }
+.vault-history.vault-history :where(div, section, p, h2, ul, li) { display: block; }
+.vault-history.vault-history [hidden] { display: none; }
+
+.vault-history .vault-history-window {
+  container: vault-history / inline-size;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+/* Recebe o foco nas pontas da janela e o passa adiante: nunca aparece. */
+.vault-history .vault-history-guard { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.vault-history .vault-history-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 1rem;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+}
+.vault-history .vault-history-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: 400 1.25rem/1.4 var(--font-display);
+  font-synthesis: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.vault-history .vault-history-btn {
+  flex: none;
+  padding: 0.3rem 0.75rem;
+  font: 500 0.85rem/1.5 var(--font-ui);
+  color: var(--accent-text);
+  text-align: center;
+  white-space: nowrap;
+  user-select: none;
+  background: transparent;
+  border: 1px solid var(--accent-text);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vault-history .vault-history-btn:hover:not([aria-disabled="true"]) { background: var(--accent-bg); }
+.vault-history .vault-history-btn.is-primary {
+  color: var(--on-accent);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+.vault-history .vault-history-btn.is-primary:hover:not([aria-disabled="true"]) {
+  background: var(--accent-strong);
+  filter: brightness(1.1);
+}
+/* Desligado perde o ouro, e não a opacidade: o texto continua legível nos dois temas. */
+.vault-history .vault-history-btn[aria-disabled="true"] {
+  color: var(--text-muted);
+  background: transparent;
+  border-color: var(--border);
+  cursor: default;
+}
+
+.vault-history :is(.vault-history-btn, .vault-history-switch button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.vault-history :is(.vault-history-item, .vault-history-undo):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* A confirmação e o erro, logo abaixo do alto. */
+.vault-history .vault-history-strip {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 1rem;
+  font-size: 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+.vault-history .vault-history-strip[role="alert"] { color: var(--danger-text); }
+
+.vault-history .vault-history-message { padding: 0.75rem 1.25rem; font-size: 0.9rem; line-height: 1.5; color: var(--text-muted); }
+.vault-history .vault-history-message[role="alert"] { color: var(--danger-text); }
+.vault-history .vault-history-message p { margin: 0 0 0.5rem; }
+.vault-history .vault-history-spinner {
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  vertical-align: -0.1em;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: page-status-spin 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vault-history .vault-history-spinner { animation: none; }
+}
+
+/* ── O corpo: as metades e a lista ── */
+
+.vault-history .vault-history-body { display: flex; flex: 1; min-height: 0; }
+.vault-history .vault-history-main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.vault-history .vault-history-halves { display: flex; flex: 1; min-height: 0; }
+
+/* O rótulo é da janela; o quadro ocupa o resto e rola sozinho. */
+.vault-history .vault-history-half { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; }
+.vault-history .vault-history-pane { position: relative; flex: 1; min-height: 0; }
+/* Transparente até o documento desenhar o fundo dele: nada pisca branco. */
+.vault-history .vault-history-pane iframe { display: block; width: 100%; height: 100%; }
+.vault-history .vault-history-pane iframe[hidden] { display: none; }
+.vault-history .vault-history-half + .vault-history-half { border-left: 1px solid var(--border); }
+.vault-history .vault-history-label {
+  flex: none;
+  padding: 0.5rem 1.25rem;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+}
+/* Uma metade só: o rótulo começa onde o texto começa. */
+.vault-history .vault-history-half.is-single .vault-history-label { padding-inline: max(1.25rem, 50% - 28rem + 1.25rem); }
+
+.vault-history .vault-history-list {
+  flex: none;
+  width: 250px;
+  padding: 0.5rem;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--text-muted) transparent;
+  background: var(--bg-secondary);
+  border-left: 1px solid var(--border);
+}
+.vault-history .vault-history-list .vault-history-message { padding: 0.5rem 0.6rem; }
+.vault-history .vault-history-day { margin: 0.75rem 0 0.2rem; padding: 0 0.6rem; font-size: 0.8rem; color: var(--text-muted); }
+.vault-history .vault-history-item {
+  display: block;
+  width: 100%;
+  padding: 0.4rem 0.6rem;
+  font: 400 0.88rem/1.45 var(--font-ui);
+  text-align: left;
+  color: var(--text);
+  user-select: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vault-history .vault-history-item:hover { background: var(--accent-bg); }
+.vault-history .vault-history-item[aria-current] { color: var(--accent-text); background: var(--accent-bg); }
+/* Pela linha de base: a etiqueta fica na primeira linha quando o texto quebra. */
+.vault-history .vault-history-when { display: flex; align-items: baseline; gap: 0.4rem; }
+.vault-history .vault-history-when > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+/* A estrela do item ativo, como na árvore. */
+.vault-history .vault-history-item[aria-current] .vault-history-when::after {
+  content: '';
+  flex: none;
+  width: 9px;
+  height: 9px;
+  align-self: flex-start;
+  margin: 0.4em 0 0 auto;
+  background: var(--accent);
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+}
+.vault-history .vault-history-tag {
+  flex: none;
+  padding: 0 0.35rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+/* Até duas linhas, para o valor novo caber; o "e mais N" fica sempre. */
+.vault-history .vault-history-summary { display: flex; align-items: flex-end; gap: 0.3rem; font-size: 0.82rem; color: var(--text-muted); }
+.vault-history .vault-history-summary > span:first-child {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.vault-history .vault-history-summary.is-whole > span:first-child { display: block; }
+.vault-history .vault-history-count { flex: none; }
+.vault-history .vault-history-undo {
+  margin: 0 0.6rem 0.4rem;
+  font: 400 0.82rem/1.45 var(--font-ui);
+  color: var(--accent-text);
+  text-decoration: underline;
+  user-select: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.vault-history .vault-history-undo:hover { text-decoration: none; }
+.vault-history .vault-history-load { display: block; width: 100%; margin-top: 0.75rem; }
+
+/* ── O seletor das telas em que só cabe uma metade ── */
+
+.vault-history .vault-history-tools { display: none; align-items: center; flex-wrap: wrap; gap: 0.6rem; padding: 0.5rem 1rem; border-bottom: 1px solid var(--border); }
+.vault-history .vault-history-back { display: none; }
+.vault-history .vault-history-switch { display: flex; border: 1px solid var(--border); border-radius: 6px; }
+.vault-history .vault-history-switch button {
+  padding: 0.3rem 0.75rem;
+  font: 500 0.85rem/1.5 var(--font-ui);
+  color: var(--text-muted);
+  user-select: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.vault-history .vault-history-switch button[aria-pressed="true"] { color: var(--accent-text); background: var(--accent-bg); }
+
+/* Abaixo de duas metades de 420px e da lista de 250px. */
+@container vault-history (max-width: 1089.98px) {
+  .vault-history .vault-history-tools:has(.vault-history-switch) { display: flex; }
+  .vault-history .vault-history-body[data-side="version"] .vault-history-half[data-side="current"],
+  .vault-history .vault-history-body[data-side="current"] .vault-history-half[data-side="version"] { display: none; }
+  .vault-history .vault-history-half + .vault-history-half { border-left: 0; }
+}
+
+/* Celular: a lista ou a versão, uma por vez. */
+@container vault-history (max-width: 719.98px) {
+  .vault-history .vault-history-tools { display: flex; padding: 0.35rem 0.75rem; }
+  .vault-history .vault-history-head { gap: 0.4rem; padding: 0.35rem 0.75rem; }
+  .vault-history .vault-history-title {
+    display: -webkit-box;
+    font-size: 1.05rem;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .vault-history .vault-history-long { display: none; }
+  /* Com a confirmação aberta só ela decide: o resto dos controles sai e dá lugar à versão. */
+  .vault-history .vault-history-head:has(~ .vault-history-confirm) .vault-history-restore,
+  .vault-history .vault-history-confirm ~ .vault-history-body .vault-history-tools { display: none; }
+  .vault-history .vault-history-back { display: block; }
+  .vault-history .vault-history-list { width: 100%; border-left: 0; }
+  .vault-history .vault-history-body[data-view="list"] .vault-history-main,
+  .vault-history .vault-history-body[data-view="note"] .vault-history-list { display: none; }
+  /* Restaurar o que não se está vendo seria um engano fácil. */
+  .vault-history .vault-history-head:has(~ .vault-history-body[data-view="list"]) .vault-history-restore { display: none; }
+}
+@media (max-width: 768px) {
+  .vault-history.vault-history { padding: 0; }
+  .vault-history .vault-history-window { border: 0; border-radius: 0; }
+}
+
+/* ── Dentro do quadro ── */
+
+/* O corpo rola, e não a página do quadro: é nele que o foco para, e o anel cerca o que se vê. */
+html:has(> .vault-history-frame) { height: 100%; overflow: hidden; background: var(--bg); }
+.vault-history-frame { height: 100%; margin: 0; overflow: auto; line-height: 1.5; }
+.vault-history-frame,
+.vault-history-frame * { scrollbar-width: thin; scrollbar-color: var(--text-muted) transparent; }
+.vault-history-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.vault-history-frame summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* O que não encolhe rola aqui dentro, sem alargar a metade. */
+.vault-history-frame .vault-history-note { overflow-x: auto; padding-bottom: 2rem; }
+.vault-history-frame .vault-article { max-width: none; padding: 0.75rem 1.25rem; }
+/* Uma metade só, na janela toda: a linha fica na medida da leitura, e o vão da barra de rolagem fica
+   nos dois lados, para o texto continuar alinhado com o rótulo. */
+.vault-history-frame.is-single .vault-article { max-width: 56rem; margin-inline: auto; }
+@media (min-width: 58rem) {
+  .vault-history-frame.is-single { scrollbar-gutter: stable both-edges; }
+}
+.vault-history-frame .vault-article + .vault-article { padding-top: 0; }
+.vault-history-frame .vault-article .vault-page-title { margin: 0.25rem 0 0.75rem; font-size: 1.9rem; }
+.vault-history-frame .vault-banner { max-height: 180px; }
+.vault-history-frame .vault-banner-title { padding: 2rem 1.25rem 0.75rem; font-size: 1.9rem; line-height: 1.15; }
+.vault-history-frame :is(img, svg, video) { max-width: 100%; }
+/* Nada ali age: nem link, nem imagem que amplia. */
+.vault-history-frame :is(a, img, .vault-banner, .dv-card) { cursor: inherit; }
+.vault-history-frame a:hover { text-decoration: none; }
+.vault-history-frame .vault-properties { margin: 0; }
+.vault-history-frame .vault-properties-body { padding: 0; border-top: 0; }
+.vault-history-frame .vault-prop { padding: 0.35rem 0.9rem; }
+
+/* Diferente da outra metade: a tinta do item, e o nome em negrito para não depender da cor. */
+.vault-history-frame .vault-prop.is-different { background: var(--accent-bg); }
+.vault-history-frame .vault-prop.is-different .vault-prop-keyname { font-weight: 700; color: var(--text); }
+
+.vault-history-frame .vault-history-more { border-top: 1px solid var(--border); }
+.vault-history-frame .vault-history-more > summary { padding: 0.4rem 0.9rem; font-size: 0.82rem; color: var(--text-muted); cursor: pointer; }
+
+.vault-history-frame .vault-history-message { margin: 0; padding: 0.75rem 1.25rem; font-size: 0.9rem; color: var(--text-muted); }
+.vault-history-frame .vault-history-raw {
+  margin: 0;
+  padding: 0.75rem 1.25rem;
+  font: 0.85rem/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* No lugar de um bloco do Dataview, que não roda numa versão (builder/body-renderer.ts), ou de um
+   quadro incorporado (lib/history-html.ts). */
+.vault-history-dataview {
+  display: block;
+  margin: 1rem 0;
+  padding: 0.6rem 0.9rem;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  background: var(--bg-secondary);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+}
+
+/* ── O botão que abre, no alto da página ── */
+
+.vault-history-open {
+  padding: 0.15rem 0.6rem;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vault-history-open:hover { color: var(--accent-text); border-color: var(--accent); }
+.vault-history-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

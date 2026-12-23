@@ -5,6 +5,7 @@
 //   - Só recebe bytes: não abre o banco do histórico nem lê a nota do disco. O caminho pode ser o
 //     de uma nota que já não existe.
 //   - Links, imagens, configuração e base são os de hoje, como no build. Nada é gravado.
+import { createHash } from 'crypto'
 import type { VaultConfig } from '@/types'
 import type { PageMeta, PageProperty } from '@/builder/types'
 import { createBodyRenderer } from '@/builder/body-renderer'
@@ -220,6 +221,17 @@ export function versionChanges(
   for (const key of removed) out.push({ kind: 'property', key, before: valueText(before.values.get(key), 'line'), after: null })
   if (nfc(before.body) !== nfc(after.body)) out.push({ kind: 'body' })
   return out
+}
+
+/**
+ * Uma marca por chave do frontmatter: duas versões têm a mesma só quando `versionChanges` diria que o
+ * valor é o mesmo. É com elas que a tela compara duas versões quaisquer, porque a linha mostrada não
+ * diz tudo (os segundos, `5` e `"5"`). null = a nota não se lê.
+ */
+export function valueMarks(bytes: Buffer): [key: string, mark: string][] | null {
+  const note = readNote(bytes)
+  return note && [...note.values].map(([key, v]) =>
+    [key, createHash('sha1').update(canonical(v)).digest('base64url')])
 }
 
 /** O título que a versão `bytes` da nota `path` (sem `.md`) mostra. */

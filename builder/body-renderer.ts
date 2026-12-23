@@ -31,7 +31,7 @@ export interface BodyRendererContext {
 // no dicionário pt-BR; o cliente o troca pelo do idioma ativo (`data-i18n`).
 const DATAVIEW_OFF_NOTICE =
   '<div class="vault-history-dataview" data-i18n="history.dataviewOff">' +
-  'Conteúdo gerado pelo Dataview: não aparece em versões antigas</div>'
+  'Conteúdo gerado pelo Dataview: não aparece no histórico</div>'
 
 // String.replace com substituto assíncrono. Os matches rodam em sequência, na
 // ordem do texto, para o CSS capturado sair na mesma ordem dos blocos.

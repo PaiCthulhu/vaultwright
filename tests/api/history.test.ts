@@ -489,10 +489,11 @@ describe('limites do resumo', () => {
     const [item, first] = (await list()).json.versions
     expect(CHANGES_MAX).toBe(50)
     expect(item.changes).toHaveLength(50)
-    expect(item.changes.slice(0, 3)).toEqual([
-      { kind: 'renamed', from: 'Notes/Old' }, { kind: 'body' }, { kind: 'property', key: 'k0', before: 'a0', after: 'b0' },
+    expect(item.changes.slice(0, 2)).toEqual([
+      { kind: 'renamed', from: 'Notes/Old' }, { kind: 'property', key: 'k0', before: 'a0', after: 'b0' },
     ])
-    expect(item.changes[49].key).toBe('k47')
+    expect(item.changes[48].key).toBe('k47')
+    expect(item.changes[49]).toEqual({ kind: 'body' }) // depois delas, e sem cair no corte
     expect(item.moreChanges).toBe(12)
     expect(first).not.toHaveProperty('moreChanges')
   })
@@ -671,6 +672,74 @@ describe('ver uma versão', () => {
     expect(res.json).toEqual({ path: 'Notes/New Name' })
     expect(bytes('Notes/New Name.md')).toEqual(b(V1))
     expect(v.exists(FILE)).toBe(false)
+  })
+})
+
+describe('ver o estado atual (`id=current`)', () => {
+  it('renderiza o arquivo de hoje, mesmo sem banco, e não grava nada', async () => {
+    v.write(FILE, V3)
+    const before = tree(v.dir)
+    const res = await show('current')
+    expect(res.status).toBe(200)
+    expect(res.json).toMatchObject({ version: null, isCurrent: true, rendered: { title: 'My Note', raw: null } })
+    expect(res.json.rendered.html).toContain('Dois.')
+    expect(res.json.rendered.properties).toEqual([expect.objectContaining({ key: 'status', value: 'done' })])
+    expect(res.json.rendered.properties[0]).not.toHaveProperty('changed')
+    expect(tree(v.dir)).toEqual(before)
+    expect(historyState()).toBeNull()
+  })
+
+  it('com o disco à frente da última versão, vale o disco, e o banco fica como estava', async () => {
+    record(V1)
+    v.write(FILE, V3)
+    const before = historyState()
+    expect((await show('current')).json.rendered.html).toContain('Dois.')
+    expect(historyState()).toEqual(before)
+  })
+
+  it('nota que não está no disco: 404, mesmo com versões', async () => {
+    record(V1)
+    remove(FILE)
+    for (const p of [NOTE, 'Notes/Nenhuma']) {
+      const res = await show('current', p)
+      expect(res.status).toBe(404)
+      expect(res.json.code).toBe('note')
+    }
+  })
+
+  it('as mesmas recusas da versão: caminho, escondida, comentário, leitor e banco ilegível', async () => {
+    expect((await show('current', '../fora')).json.code).toBe('path')
+    v.write('.viewerignore', 'Private/\n')
+    v.write('Private/N.md', V1)
+    expect((await show('current', 'Private/N')).status).toBe(404)
+    v.write('Notes/C.md', note(`note_type: comment\nparent: "[[${NOTE}]]"\n`))
+    expect((await show('current', 'Notes/C')).status).toBe(404)
+    mockToken = 'bia'
+    expect((await show('current')).status).toBe(403)
+    mockToken = 'ana'
+    record(V1)
+    corrupt()
+    expect((await show('current')).json.code).toBe('unavailable')
+  })
+
+  it('frontmatter acima da guarda do YAML: sai cru, sem marcas', async () => {
+    const heavy = note(`a: &a x\nb: [${Array(101).fill('*a').join(', ')}]\n`)
+    v.write(FILE, heavy)
+    const res = await show('current')
+    expect(res.json).toMatchObject({ marks: null, rendered: { html: '', raw: heavy } })
+  })
+})
+
+describe('marcas dos valores', () => {
+  const marks = async (content: string) => new Map<string, string>((await show(record(content))).json.marks)
+
+  it('iguais para o mesmo valor, diferentes para o que a linha não mostra (segundos, tipo)', async () => {
+    const a = await marks(note('when: 2026-10-20T10:30:15\nn: 5\nsame: [x, y]\ngone:\n'))
+    const c = await marks(note('when: 2026-10-20T10:30:40\nn: "5"\nsame:\n  - x\n  - y\n'))
+    expect(a.get('same')).toBe(c.get('same'))
+    expect(a.get('when')).not.toBe(c.get('when'))
+    expect(a.get('n')).not.toBe(c.get('n'))
+    expect([a.has('gone'), c.has('gone')]).toEqual([true, false])
   })
 })
 

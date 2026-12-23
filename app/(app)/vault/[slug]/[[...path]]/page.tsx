@@ -5,6 +5,7 @@ import { getVaultBySlug } from '@/lib/vault-config'
 import { dbUserHasVaultAccess } from '@/lib/db'
 import { canEditVault } from '@/lib/vault-session'
 import { getOperation } from '@/lib/property-ops'
+import { isCanvasOnly } from '@/lib/history-note'
 import { statusReply } from '@/lib/property-ops-api'
 import { getPageData, getPagesIndex, getGraphData, getVaultTree, findHomePage, pageJsonMtimeMs } from '@/lib/vault'
 import { isPending, provisionalPage } from '@/lib/pending-page'
@@ -121,6 +122,7 @@ export default async function VaultPage({ params }: Props) {
       displayNames={displayNames}
       canEditProperties={canEdit}
       canManageProperties={canManage}
+      {...(canEdit && !isFolderPage && !isCanvasOnly(vault.path, page.path) && { noteHistory: true })}
       propertyOperation={operation && operation.state !== 'idle' ? operation : undefined}
     />
   )

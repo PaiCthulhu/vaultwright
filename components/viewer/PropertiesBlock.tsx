@@ -101,11 +101,11 @@ function LockIcon({ reason }: { reason: string }) {
 }
 
 // Vazia: sem valor, lista vazia ou HTML vazio.
-const isEmpty = (p: PageProperty) =>
+export const isEmpty = (p: PageProperty) =>
   p.value === null || (Array.isArray(p.value) && p.value.length === 0) || p.html === ''
 
 // Escondida pela base: `hide` sempre, `hide-empty` quando vazia. Vale para todos os leitores.
-const isHidden = (p: PageProperty) => p.visibility === 'hide' || (p.visibility === 'hide-empty' && isEmpty(p))
+export const isHidden = (p: PageProperty) => p.visibility === 'hide' || (p.visibility === 'hide-empty' && isEmpty(p))
 
 export interface PropertiesEditContext {
   slug: string

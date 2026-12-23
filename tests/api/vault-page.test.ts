@@ -102,6 +102,30 @@ async function render() {
   return el.props
 }
 
+describe('o botão do histórico', () => {
+  it('só para quem edita, como as propriedades, e fora do PageMeta', async () => {
+    mockUser = { id: 1, is_admin: 0 }
+    mockLevel = 'reader'
+    const reader = await render()
+    expect(reader).toMatchObject({ canEditProperties: false })
+    expect(Object.keys(reader)).not.toContain('noteHistory')
+    mockLevel = 'editor'
+    const props = await render()
+    expect(props).toMatchObject({ noteHistory: true, canEditProperties: true })
+    expect(Object.keys(props.page as object)).not.toContain('noteHistory')
+  })
+
+  it('a página de um canvas não tem histórico; a de uma nota apagada tem', async () => {
+    const dir = path.join(tmp, 'vault', 'Notas')
+    fs.mkdirSync(dir, { recursive: true })
+    expect((await render()).noteHistory).toBe(true)
+    fs.writeFileSync(path.join(dir, 'Minha Nota.canvas'), '{}')
+    expect(await render()).not.toHaveProperty('noteHistory')
+    fs.writeFileSync(path.join(dir, 'Minha Nota.md'), '')
+    expect((await render()).noteHistory).toBe(true)
+  })
+})
+
 describe('página do vault com comentários', () => {
   it('a versão renderizada é a do disco e os nomes vão à parte', async () => {
     const props = await render()
