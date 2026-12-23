@@ -12,7 +12,7 @@ import fsp from 'fs/promises'
 import path from 'path'
 import { setImmediate as yieldLoop } from 'timers/promises'
 import { isInCommentsFolder } from '@/builder/note-family'
-import { noteTime, scanVault } from '@/builder/scanner'
+import { noteTime, scanVault, type ScannedFile } from '@/builder/scanner'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
 import { isHistoryNote } from '@/lib/history-capture'
 import {
@@ -26,6 +26,8 @@ import type { VaultConfig } from '@/types'
 
 export const SWEEP_EVERY_MS = 600_000
 export const SETTLE_MS = 2_000
+// Depois de uma varredura que falhou: tempo para uma trava do banco ou do disco passar.
+export const RETRY_MS = 30_000
 
 // Notas por transação e por volta do event loop. Uma transação por nota custa 10 vezes mais.
 const BATCH = 20
@@ -140,31 +142,46 @@ function* chunks<T>(items: T[]): Generator<T[]> {
   for (let i = 0; i < items.length; i += BATCH) yield items.slice(i, i + BATCH)
 }
 
+// As notas que a varredura vê: as do scanner, sem a pasta de comentários.
+const listNotes = (root: string): ScannedFile[] =>
+  scanVault(root, loadVaultIgnore(root)).filter(f => !isInCommentsFolder(f.relativePath))
+
 /**
  * Compara o vault com o histórico e guarda a diferença. A primeira vez, sem banco, é a linha de
  * base. `now` existe para os testes. Lança se a pasta ou o histórico não puderem ser lidos.
  */
 export async function sweepVault(vault: VaultConfig, now: () => number = Date.now): Promise<SweepResult> {
+  return (await sweep(vault, now)).result
+}
+
+// `failed` = um lote não entrou no banco, e o que faltou espera outra varredura.
+async function sweep(vault: VaultConfig, now: () => number): Promise<{ result: SweepResult; failed: boolean }> {
   const root = vault.path
   const result: SweepResult = { recorded: 0, deleted: 0, renamed: 0, unsettled: 0 }
+  const nothing = { result, failed: false }
   try {
-    if (!(await fsp.stat(root)).isDirectory()) return result
+    if (!(await fsp.stat(root)).isDirectory()) return nothing
   } catch (e) {
-    if (isGoneError(e)) return result
+    if (isGoneError(e)) return nothing
     throw e
   }
 
   const startedAt = now()
-  const files = scanVault(root, loadVaultIgnore(root)).filter(f => !isInCommentsFolder(f.relativePath))
+  const files = listNotes(root)
   // Nenhuma nota é disco desmontado, não um vault inteiro apagado: a mesma regra da poda do build.
-  if (files.length === 0) return result
+  if (files.length === 0) return nothing
 
+  // `baseline` só quando esta varredura acha o vault sem banco. Se o app ou o script o criou
+  // antes, ou se a nota era recente demais na hora, a primeira versão dela sai como `external` (ou
+  // com a origem do app): quem mostra o histórico não deduz da origem que a nota foi criada ali.
   const hasHistory = fs.existsSync(historyFile(root))
   const source = hasHistory ? 'external' : 'baseline'
   const known = new Map((hasHistory ? withHistory(root, h => h.live()) : []).map(n => [n.path, n]))
 
-  // Alguma nota ficou sem ler ou sem guardar, por erro.
-  let incomplete = false
+  // Algum lote não entrou no banco.
+  let failed = false
+  // Alguma nota listada sumiu antes do stat: o que ela virou, esta varredura não viu.
+  let vanished = false
   // Notas novas que esta varredura não pôde comparar: uma delas pode ser a que sumiu, renomeada.
   const undecidedFolds = new Set<string>()
   const undecidedSizes = new Set<number>()
@@ -190,7 +207,7 @@ export async function sweepVault(vault: VaultConfig, now: () => number = Date.no
       lastFailed = false
     } catch (e) {
       if (lastFailed) throw e
-      lastFailed = incomplete = true
+      lastFailed = failed = true
       warn(vault.slug, `um lote de notas não foi guardado: ${reasonOf(e)}`)
       return false
     }
@@ -217,7 +234,11 @@ export async function sweepVault(vault: VaultConfig, now: () => number = Date.no
     try {
       st = await fsp.stat(file)
     } catch (e) {
-      if (isGoneError(e)) continue
+      if (isGoneError(e)) {
+        // Um link quebrado também dá ausente, mas continua lá: não é nota que sumiu agora.
+        vanished ||= !(await fsp.lstat(file).then(() => true, () => false))
+        continue
+      }
       present.add(note)
       unreadable.push({ path: note, reason: reasonOf(e) })
       continue
@@ -230,7 +251,15 @@ export async function sweepVault(vault: VaultConfig, now: () => number = Date.no
     else if (now() - noteTime(st, now()) < SETTLE_MS) unsettle(note, st.size)
     else changed.push({ path: note, file, stat })
   }
-  const missing = [...known.values()].filter(n => !present.has(n.path))
+  // Uma nota que a varredura não vê mas existe (escondida pelo `.viewerignore`) não sumiu, e não
+  // pode disputar o par de uma renomeada.
+  const missing: LiveNote[] = []
+  let checks = 0
+  for (const n of known.values()) {
+    if (present.has(n.path)) continue
+    if (++checks % BATCH === 0) await yieldLoop()
+    if (isGone(root, n.path)) missing.push(n)
+  }
   const missingFolds = new Set(missing.map(n => foldKey(n.path)))
   const missingHashes = new Set(missing.map(n => n.hash))
 
@@ -324,7 +353,17 @@ export async function sweepVault(vault: VaultConfig, now: () => number = Date.no
   // marcada agora, o histórico dela se separaria do da nota renomeada.
   const waits = (n: LiveNote) =>
     waitsSpelling(n) || (n.stat === null ? undecidedSizes.size > 0 : undecidedSizes.has(n.stat.size))
-  const gone = missing.filter(n => !renamed.has(n) && !waits(n))
+  let gone = missing.filter(n => !renamed.has(n) && !waits(n))
+  // Uma nota renomeada entre a listagem e o stat dela sumiu com o nome antigo, e o novo não estava
+  // na lista. Se apareceu algum nome, ninguém é marcado agora, e a varredura seguinte decide.
+  if (gone.length > 0) {
+    const listed = new Set(files.map(f => f.relativePath))
+    const newNames = listNotes(root).filter(f => !listed.has(f.relativePath)).length
+    if (newNames > 0) {
+      result.unsettled += newNames
+      gone = []
+    }
+  }
   for (const notes of chunks(gone)) {
     await commit((h, done) => {
       // Se nada do que foi visto está mais lá, quem saiu foi o disco.
@@ -344,10 +383,10 @@ export async function sweepVault(vault: VaultConfig, now: () => number = Date.no
   }
 
   // Uma escrita anunciada antes de `INTENT_MS` já teria aparecido nesta varredura, se ela viu tudo.
-  if (hasHistory && !incomplete && unreadable.length === 0 && result.unsettled === 0) {
+  if (hasHistory && !failed && !vanished && unreadable.length === 0 && result.unsettled === 0) {
     await commit(h => h.dropStaleIntents(startedAt - INTENT_MS))
   }
-  return result
+  return { result, failed }
 }
 
 // ─── Pedidos ──────────────────────────────────────────────────────────────────
@@ -357,6 +396,8 @@ interface Requested {
   phase: 'idle' | 'waiting' | 'sweeping'
   /** Pediram outra durante a varredura. */
   again: boolean
+  /** A nova tentativa depois de uma falha já foi gasta. */
+  retried: boolean
   timer?: NodeJS.Timeout
 }
 
@@ -378,7 +419,7 @@ const state = (): SweepState => ((globalThis as GlobalWithState)[STATE_KEY] ??= 
  */
 export function requestSweep(slug: string): void {
   const { vaults } = state()
-  const req: Requested = vaults.get(slug) ?? { phase: 'idle', again: false }
+  const req: Requested = vaults.get(slug) ?? { phase: 'idle', again: false, retried: false }
   if (req.phase === 'waiting') return
   if (req.phase === 'sweeping') {
     req.again = true
@@ -398,20 +439,31 @@ async function run(slug: string, req: Requested): Promise<void> {
   if (!isCurrent()) return
   req.phase = 'sweeping'
   let unsettled = 0
+  let failed = false
   try {
     const vault = getVaultBySlug(slug)
-    if (vault) unsettled = (await sweepVault(vault)).unsettled
+    if (vault) ({ result: { unsettled }, failed } = await sweep(vault, Date.now))
   } catch (e) {
+    failed = true
     warn(slug, `a varredura parou: ${reasonOf(e)}`)
   }
   if (!isCurrent()) return
   req.phase = 'idle'
+  const inMs = (ms: number) => {
+    req.timer = setTimeout(() => requestSweep(slug), ms)
+    req.timer.unref()
+  }
+  // Uma tentativa só: um banco que nunca abre espera o próximo pedido, ou o próximo intervalo.
+  const retry = failed && !req.retried
+  if (!failed) req.retried = false
   if (req.again) {
     req.again = false
     requestSweep(slug)
-  } else if (unsettled > 0) {
-    req.timer = setTimeout(() => requestSweep(slug), SETTLE_MS + 500)
-    req.timer.unref()
+  } else if (retry) {
+    req.retried = true
+    inMs(RETRY_MS)
+  } else if (unsettled > 0 && !failed) {
+    inMs(SETTLE_MS + 500)
   } else {
     state().vaults.delete(slug)
   }

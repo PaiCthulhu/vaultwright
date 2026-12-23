@@ -17,7 +17,7 @@ vi.mock('@/lib/history-store', async original => {
 })
 
 import { HistoryUnavailable, closeHistory, historyFile, withHistory, type HistoryDb } from '@/lib/history-store'
-import { SETTLE_MS, SWEEP_EVERY_MS, requestSweep, startHistorySweeps, sweepVault } from '@/lib/history-sweep'
+import { RETRY_MS, SETTLE_MS, SWEEP_EVERY_MS, requestSweep, startHistorySweeps, sweepVault } from '@/lib/history-sweep'
 import { runRebuild } from '@/lib/rebuild'
 
 let root: string
@@ -53,6 +53,32 @@ function onRead(n: number, act: (read: string[]) => void): void {
     read.push(path.basename(p, '.md'))
     return original(p)
   }) as never)
+}
+
+// Roda `act` entre a listagem do vault e o primeiro stat de uma nota.
+function onFirstStat(act: () => void): void {
+  const original = fsp.stat
+  let done = false
+  vi.spyOn(fsp, 'stat').mockImplementation((async (p: string) => {
+    if (!done && p.endsWith('.md')) {
+      done = true
+      act()
+    }
+    return original(p)
+  }) as never)
+}
+
+// Confirmar uma intenção descartada não faz nada; a tentativa é desfeita com a transação.
+function isOpen(note: string, intent: number): boolean {
+  let kept = false
+  try {
+    db(h => {
+      h.confirmIntent(intent)
+      kept = h.last(note)?.source === 'app'
+      throw new Error('desfaz')
+    })
+  } catch { /* desfeito */ }
+  return kept
 }
 
 beforeEach(() => {
@@ -203,7 +229,9 @@ describe('sweepVault', () => {
     await sweep()
     fs.renameSync(file('A'), file('B'))
     onRead(1, () => put('A', 'a'))
-    expect(await sweep()).toEqual({ ...NOTHING, recorded: 1 })
+    // A antiga não estava na listagem: conta para a varredura seguinte, que não acha nada a fazer.
+    expect(await sweep()).toEqual({ ...NOTHING, recorded: 1, unsettled: 1 })
+    expect(await sweep()).toEqual(NOTHING)
     expect(live()).toEqual(['A', 'B'])
     expect(story('A')).toEqual([['baseline', 'a']])
   })
@@ -259,6 +287,40 @@ describe('sweepVault', () => {
     expect(await sweep()).toEqual({ ...NOTHING, renamed: 1, recorded: 1 })
     expect(live()).toEqual(['Same', to].sort())
     expect(story(to)).toEqual([['baseline', 'a'], ['external', 'a'], ['external', 'a2']])
+  })
+
+  it('renomeada entre a listagem e o stat: a seguinte decide, e o histórico continua', async () => {
+    put('A', 'a')
+    put('B', 'b')
+    await sweep()
+    onFirstStat(() => {
+      fs.renameSync(file('A'), file('A2'))
+      fs.renameSync(file('B'), file('B2'))
+    })
+    expect(await sweep()).toEqual({ ...NOTHING, unsettled: 2 })
+    expect(live()).toEqual(['A', 'B'])
+    expect(await sweep()).toEqual({ ...NOTHING, renamed: 2 })
+    expect(story('A2')).toEqual([['baseline', 'a'], ['external', 'a']])
+  })
+
+  it('link .md quebrado não segura a marca de apagada nem pede outra varredura', async () => {
+    put('A', 'a')
+    put('B', 'b')
+    fs.symlinkSync(path.join(root, 'ausente'), file('Quebrado'), 'junction')
+    await sweep()
+    fs.unlinkSync(file('A'))
+    expect(await sweep()).toEqual({ ...NOTHING, deleted: 1 })
+    expect(await sweep()).toEqual(NOTHING)
+  })
+
+  it('nota escondida com o mesmo conteúdo não impede o rename de outra', async () => {
+    put('A', 'igual')
+    put('Oculta/B', 'igual')
+    await sweep()
+    fs.writeFileSync(path.join(vault, '.viewerignore'), 'Oculta/\n')
+    fs.renameSync(file('A'), file('A2'))
+    expect(await sweep()).toEqual({ ...NOTHING, renamed: 1 })
+    expect(live()).toEqual(['A2', 'Oculta/B'])
   })
 
   it('dois arquivos iguais que somem com dois iguais que aparecem não viram rename', async () => {
@@ -376,18 +438,7 @@ describe('sweepVault', () => {
     put('A', 'a')
     await sweep()
     const id = db(h => h.openIntent('A', Buffer.from('a'), Buffer.from('nunca'), { source: 'app' }))
-    // Confirmar uma intenção descartada não faz nada; a tentativa é desfeita com a transação.
-    const open = () => {
-      let kept = false
-      try {
-        db(h => {
-          h.confirmIntent(id)
-          kept = h.last('A')?.source === 'app'
-          throw new Error('desfaz')
-        })
-      } catch { /* desfeito */ }
-      return kept
-    }
+    const open = () => isOpen('A', id)
     await sweep()
     expect(open()).toBe(true)
     put('B', 'b')
@@ -397,6 +448,19 @@ describe('sweepVault', () => {
     expect(open()).toBe(true)
     await sweep(() => minute + 10_000)
     expect(open()).toBe(false)
+  })
+
+  it('nota que some entre a listagem e o stat: as intenções ficam para a varredura seguinte', async () => {
+    put('A', 'a')
+    put('B', 'b')
+    await sweep()
+    const id = db(h => h.openIntent('A', Buffer.from('a'), Buffer.from('nunca'), { source: 'app' }))
+    const minute = () => Date.now() + 70_000
+    onFirstStat(() => fs.unlinkSync(file('B')))
+    expect(await sweep(minute)).toEqual({ ...NOTHING, deleted: 1 })
+    expect(isOpen('A', id)).toBe(true)
+    await sweep(minute)
+    expect(isOpen('A', id)).toBe(false)
   })
 
   it('duas varreduras ao mesmo tempo não duplicam', async () => {
@@ -480,6 +544,47 @@ describe('requestSweep e startHistorySweeps', () => {
     await vi.waitFor(() => expect(versionsOf(dir)).toBe(1), { timeout: 6000, interval: 100 })
     expect(settle()).toHaveLength(1)
   }, 10_000)
+
+  // A nova tentativa sai na hora, para não esperar o prazo dela. Devolve quantas foram marcadas.
+  const retryNow = () => {
+    const real = globalThis.setTimeout
+    let retries = 0
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms !== RETRY_MS) return real(fn, ms)
+      retries++
+      return real(fn, 0)
+    }) as never)
+    return () => retries
+  }
+
+  it.each([
+    ['um lote que falha', () => vi.mocked(withHistory).mockImplementationOnce(() => { throw new HistoryUnavailable({ code: 'SQLITE_BUSY' }) })],
+    ['uma varredura que lança', () => vi.spyOn(fsp, 'stat').mockRejectedValueOnce(Object.assign(new Error(root), { code: 'EIO' }))],
+  ])('%s ganha uma nova tentativa, mais tarde', async (_what, fail) => {
+    aheadBy(10_000)
+    expect(RETRY_MS).toBeGreaterThan(SETTLE_MS + 500)
+    const dir = add('one')
+    const retries = retryNow()
+    fail()
+    requestSweep('one')
+    await vi.waitFor(() => expect(versionsOf(dir)).toBe(1))
+    expect(retries()).toBe(1)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('banco que nunca abre: uma tentativa a mais e para, até o próximo pedido', async () => {
+    aheadBy(10_000)
+    fs.writeFileSync(path.join(add('one'), '.vaultwright'), 'não é pasta')
+    const retries = retryNow()
+    requestSweep('one')
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2))
+    await new Promise(r => setTimeout(r, 50))
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(retries()).toBe(1)
+    requestSweep('one')
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(4))
+    expect(retries()).toBe(2)
+  })
 
   it('vault desconhecido não lança nem avisa', async () => {
     expect(() => requestSweep('ninguem')).not.toThrow()
