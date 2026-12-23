@@ -753,6 +753,45 @@ describe('restaurar', () => {
     expect(contentsOf()).toEqual([V1, V3, V2, V1])
   })
 
+  // A troca chega ao disco e o erro vem depois: a versão da restauração entra assim mesmo.
+  const failAfterRename = (code: string) => {
+    const rename = fsp.rename.bind(fsp)
+    vi.spyOn(fsp, 'rename').mockImplementationOnce(async (from, to) => {
+      await rename(from, to)
+      throw Object.assign(new Error('rede'), { code })
+    })
+  }
+
+  it.each([['EIO', 500], ['ENOENT', 500], ['EBUSY', 200]])('a troca chega ao disco com %s: a versão entra', async (code, status) => {
+    const id = record(V1)
+    v.write(FILE, V2)
+    failAfterRename(code)
+    expect((await restore(id)).status).toBe(status)
+    expect(bytes()).toEqual(b(V1))
+    expect(versionsOf().map(x => x.source)).toEqual(['restore', 'external', 'external'])
+    expect(contentsOf()).toEqual([V1, V2, V1])
+  })
+
+  it('e a nota não se lê: a varredura põe a versão, com quem restaurou', async () => {
+    const id = record(V1)
+    v.write(FILE, V2)
+    failAfterRename('EIO')
+    const read = fsp.readFile
+    let reads = 0
+    const spy = vi.spyOn(fsp, 'readFile').mockImplementation(((file: string, ...rest: unknown[]) =>
+      // Depois da troca, o disco tem V1 e já não se lê.
+      String(file).endsWith('My Note.md') && fs.readFileSync(file, 'utf8') === V1 && ++reads
+        ? Promise.reject(Object.assign(new Error('rede'), { code: 'EIO' }))
+        : read(file, ...(rest as []))) as typeof fsp.readFile)
+    expect((await restore(id)).status).toBe(500)
+    expect(reads).toBeGreaterThan(0)
+    expect(contentsOf()).toEqual([V2, V1])
+    spy.mockRestore()
+    await sweepVault(v.vault, () => Date.now() + 10_000)
+    expect(versionsOf()[0]).toMatchObject({ source: 'restore', username: 'ana' })
+    expect(contentsOf()).toEqual([V1, V2, V1])
+  })
+
   it('a nota não para de mudar: 409 depois de 4 tentativas, e fica como o outro a deixou', async () => {
     const id = record(V1)
     v.write(FILE, V2)
@@ -817,6 +856,17 @@ describe('recuperar uma nota apagada', () => {
     v.write('Notes/x.md', 'x')
     await sweepVault(v.vault, () => Date.now() + 10_000)
     expect(versionsOf(DEEP)).toHaveLength(3)
+  })
+
+  it('criada com erro na resposta: 409, e a versão entra', async () => {
+    const link = fsp.link.bind(fsp)
+    vi.spyOn(fsp, 'link').mockImplementationOnce(async (...a) => {
+      await link(...a)
+      throw Object.assign(new Error('rede'), { code: 'EIO' })
+    })
+    expect((await restore(id, DEEP)).status).toBe(409)
+    expect(bytes(FILE2)).toEqual(b(V2))
+    expect(versionsOf(DEEP)[0]).toMatchObject({ source: 'restore', username: 'ana' })
   })
 
   it('a pasta existe em outra caixa: volta nela, com o caminho do disco e um histórico só', async ({ skip }) => {

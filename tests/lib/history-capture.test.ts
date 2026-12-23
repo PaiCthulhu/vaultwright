@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { randomBytes } from 'crypto'
 import fs from 'fs'
+import fsp from 'fs/promises'
 import path from 'path'
+import Database from 'better-sqlite3'
 import type { RebuildResult } from '@/lib/rebuild'
 
 vi.mock('@/lib/rebuild', async importActual => ({
@@ -9,14 +11,19 @@ vi.mock('@/lib/rebuild', async importActual => ({
   runRebuild: (): Promise<RebuildResult> => Promise.resolve({ ok: true, output: '' }),
 }))
 
-// O banco de verdade, contando as transações; `failing` faz todas falharem.
-const db = vi.hoisted(() => ({ calls: 0, failing: false, code: 'SQLITE_BUSY' }))
+// O banco de verdade, contando as transações; `failing` faz todas falharem, e `stuck`, todo cancelamento
+// cair numa página corrompida.
+const db = vi.hoisted(() => ({ calls: 0, failing: false, stuck: false, code: 'SQLITE_BUSY' }))
 vi.mock('@/lib/history-store', async importActual => {
   const actual = await importActual<typeof import('@/lib/history-store')>()
   const withHistory: typeof actual.withHistory = (vaultPath, fn) => {
     db.calls++
     if (db.failing) throw new actual.HistoryUnavailable({ code: db.code })
-    return actual.withHistory(vaultPath, fn)
+    if (!db.stuck) return actual.withHistory(vaultPath, fn)
+    const cancelIntent = () => {
+      throw new actual.HistoryUnavailable({ code: 'SQLITE_CORRUPT' })
+    }
+    return actual.withHistory(vaultPath, h => fn({ ...h, cancelIntent }))
   }
   return { ...actual, withHistory }
 })
@@ -84,6 +91,7 @@ let clock: number
 
 beforeEach(() => {
   db.failing = false
+  db.stuck = false
   db.code = 'SQLITE_BUSY'
   forgetOpsState()
   root = makeRoot()
@@ -222,6 +230,82 @@ describe.each([
   })
 })
 
+// Numa pasta de rede ou sincronizada, a troca pode chegar ao disco e a resposta, não.
+describe.each([
+  ['captured', captured],
+  ['capturedStrict', capturedStrict],
+])('%s: a escrita que falha confere o disco', (_name, wrap) => {
+  const intents = () => {
+    closeHistory()
+    const raw = new Database(historyFile(v.dir), { readonly: true })
+    try {
+      return raw.prepare('SELECT path FROM intents').all()
+    } finally {
+      raw.close()
+    }
+  }
+  const broken = (code: string) => Object.assign(new Error('rede'), { code })
+  /** `put` grava (ou não) e a escrita termina com `result`. */
+  const attempt = (put: () => void, result: Error | false) =>
+    wrap(v.dir, NOTE, b('a'), b('b'), APP, async () => {
+      put()
+      if (result) throw result
+      return false
+    })
+
+  beforeEach(() => v.write(`${NOTE}.md`, 'a'))
+
+  it.each(['EIO', 'ENOENT', 'EBUSY'])('%s com o conteúdo novo no disco: o erro sai como veio, e a versão entra', async code => {
+    const error = broken(code)
+    await expect(attempt(() => v.write(`${NOTE}.md`, 'b'), error)).rejects.toBe(error)
+    expect(history()).toEqual([external('a'), app('b')])
+    expect(intents()).toEqual([])
+  })
+
+  it('false com o conteúdo novo no disco: devolve false, e a versão entra', async () => {
+    expect(await attempt(() => v.write(`${NOTE}.md`, 'b'), false)).toBe(false)
+    expect(history()).toEqual([external('a'), app('b')])
+  })
+
+  it.each([
+    ['com o de antes', () => {}],
+    ['com o de outro programa', () => v.write(`${NOTE}.md`, 'c')],
+    ['que sumiu', () => fs.rmSync(path.join(v.dir, `${NOTE}.md`))],
+  ])('disco %s: cancela', async (_disk, put) => {
+    await expect(attempt(put, broken('EIO'))).rejects.toThrow('rede')
+    expect(history()).toEqual([external('a')])
+    expect(intents()).toEqual([])
+  })
+
+  it('o arquivo que está no lugar por um link não é a nota: cancela', async () => {
+    const away = path.join(root, 'fora')
+    await expect(attempt(() => {
+      fs.renameSync(path.join(v.dir, 'Notes'), away)
+      fs.symlinkSync(away, path.join(v.dir, 'Notes'), 'junction')
+      fs.writeFileSync(path.join(away, 'My Note.md'), 'b')
+    }, broken('EIO'))).rejects.toThrow('rede')
+    expect(history()).toEqual([external('a')])
+    expect(intents()).toEqual([])
+  })
+
+  it('nota que não se lê: nem confirma nem cancela, e quem a vê depois decide', async () => {
+    const error = broken('EIO')
+    const spy = vi.spyOn(fsp, 'readFile').mockRejectedValue(broken('EIO'))
+    await expect(attempt(() => v.write(`${NOTE}.md`, 'b'), error)).rejects.toBe(error)
+    spy.mockRestore()
+    expect(history()).toEqual([external('a')])
+    expect(intents()).toEqual([{ path: NOTE }])
+    withHistory(v.dir, h => h.record(NOTE, b('b'), { source: 'external' }))
+    expect(history()).toEqual([external('a'), app('b')])
+  })
+
+  it('escrita que deu certo não relê a nota', async () => {
+    const spy = vi.spyOn(fsp, 'readFile')
+    await wrap(v.dir, NOTE, b('a'), b('b'), APP, async () => true)
+    expect(spy).not.toHaveBeenCalled()
+  })
+})
+
 describe('histórico que não abre', () => {
   it('captured escreve assim mesmo e avisa, sem caminho no aviso', async () => {
     corrupt()
@@ -291,6 +375,56 @@ describe('página corrompida do banco', () => {
     expect(history()).toEqual([external('a'), app('b')])
     expect(historyWarnings()).toEqual([expect.stringContaining('SQLITE_CORRUPT')])
     expect(historyWarnings()[0]).not.toContain(root)
+  })
+
+  it.each(['now', 'later'] as const)('versão que não se fecha (%s): sai da lista com um aviso, e a edição seguinte entra', async close => {
+    db.stuck = true
+    expect(await captured(v.dir, 'Notes/Other', b('0'), b('1'), APP, async () => false, close)).toBe(false)
+    expect(await captured(v.dir, NOTE, b('a'), b('b'), APP, async () => true)).toBe(true)
+    expect(history()).toEqual([external('a'), app('b')])
+    expect(historyWarnings()).toEqual([expect.stringContaining('SQLITE_CORRUPT')])
+    // Não volta a ser tentada: a captura seguinte custa a abertura e o fecho.
+    db.calls = 0
+    await captured(v.dir, NOTE, b('b'), b('c'), APP, async () => true)
+    expect(db.calls).toBe(2)
+  })
+
+  it('as outras da lista se fecham; uma trava no meio guarda as que faltam', async () => {
+    const other = 'Notes/Other'
+    // A trava do banco deixa as três por fechar.
+    const blocked = (p: string, after: Buffer, wrote: boolean) =>
+      captured(v.dir, p, b('a'), after, APP, async () => {
+        db.failing = true
+        return wrote
+      })
+    const reopen = () => {
+      db.failing = false
+      clock += PAUSE_MS
+    }
+    const actual = await vi.importActual<typeof import('@/lib/history-store')>('@/lib/history-store')
+    const ids = actual.withHistory(v.dir, h => [
+      h.openIntent('Notes/Stuck', b('0'), b('1'), APP), h.openIntent(NOTE, b('a'), b('b'), APP),
+    ])
+    db.stuck = true
+    await blocked(other, b('c'), true)
+    const state = (globalThis as unknown as Record<symbol, Map<string, { unclosed: { intent: number; wrote: boolean }[] }>>)[
+      Symbol.for('vault-viewer.history-capture')
+    ].get(path.resolve(v.dir))!
+    state.unclosed.unshift({ intent: ids[0], wrote: false }, { intent: ids[1], wrote: true })
+    reopen()
+    // Falham a transação de todas e, já uma a uma, a terceira: a corrompida e a boa saíram da lista.
+    let n = 0
+    const at = db.calls
+    vi.spyOn(db, 'failing', 'get').mockImplementation(() => db.calls - at === 4 && ++n > 0)
+    flushCaptures(v.dir)
+    expect(n).toBe(1)
+    expect(state.unclosed).toHaveLength(1)
+    expect(history()).toEqual([external('a'), app('b')])
+    expect(history(other)).toEqual([external('a')])
+    clock += PAUSE_MS + 1
+    flushCaptures(v.dir)
+    expect(state.unclosed).toEqual([])
+    expect(history(other)).toEqual([external('a'), app('c')])
   })
 
   it('banco em que toda nota falha: tenta cada uma, com um aviso por vault a cada 30 s', async () => {
@@ -460,6 +594,17 @@ describe('editProperty', () => {
     expect(history(N)).toEqual([external(seeded(1)), app(first), app(v.read(`${N}.md`))])
   })
 
+  it.each(['EIO', 'ENOENT'])('a troca chega ao disco com %s: a edição dá o erro, e a versão entra com quem editou', async code => {
+    const rename = fsp.rename
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      await rename(from, to)
+      if (String(to).endsWith('N1.md')) throw Object.assign(new Error('rede'), { code })
+    })
+    await expect(edit('done')).rejects.toMatchObject({ code })
+    expect(v.read(`${N}.md`)).toContain('status: "done"')
+    expect(history(N)).toEqual([external(seeded(1)), app(v.read(`${N}.md`))])
+  })
+
   it('valor igual não gera versão', async () => {
     expect((await edit('todo')).wrote).toBe(false)
     expect(fs.existsSync(historyFile(v.dir))).toBe(false)
@@ -585,11 +730,11 @@ describe('operação em massa', () => {
     expect(db.calls).toBe(1)
   })
 
-  it('N notas gravadas custam N + 1 transações', async () => {
+  it('N notas gravadas custam N + 5 transações: o fecho da última e as 4 do registro da operação', async () => {
     db.calls = 0
     await start()
     await operationDone('v')
-    expect(db.calls).toBe(NOTES.length + 1)
+    expect(db.calls).toBe(NOTES.length + 5)
   })
 
   it('a rodada que lança também fecha a última nota gravada', async () => {

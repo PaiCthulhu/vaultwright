@@ -7,7 +7,7 @@ import { extractFrontmatter, frontmatterTooHeavy } from '@/builder/frontmatter'
 import { isCommentNote, isInCommentsFolder } from '@/builder/note-family'
 import { HistoryUnavailable, isCorrupt, withHistory, type HistoryDb, type VersionMeta } from '@/lib/history-store'
 import { sameKey } from '@/lib/nfc'
-import { codeOf } from '@/lib/vault-write'
+import { codeOf, readBytes } from '@/lib/vault-write'
 
 /**
  * A nota (`path` sem `.md`) entra no histórico? Fica fora tudo o que está em `_comments/` e o
@@ -82,16 +82,44 @@ function failed(state: VaultState, e: unknown): void {
   if (!warned) console.warn(`[history] ${e.message}; nova tentativa só daqui a ${PAUSE_MS / 1000} s`)
 }
 
-// Uma transação que antes de tudo fecha o que ficou aberto. Se ela falha, a lista fica como
-// estava. Fechar uma intenção que a varredura já fechou não faz nada.
-function settled<T>(vaultPath: string, state: VaultState, fn: (h: HistoryDb) => T): T {
-  const result = withHistory(vaultPath, h => {
-    for (const { intent, wrote } of state.unclosed) {
-      if (wrote) h.confirmIntent(intent)
-      else h.cancelIntent(intent)
+type Unclosed = VaultState['unclosed'][number]
+
+function closeIntent(h: HistoryDb, { intent, wrote }: Unclosed): void {
+  if (wrote) h.confirmIntent(intent)
+  else h.cancelIntent(intent)
+}
+
+// Uma por transação: a que cai numa página corrompida nunca se fecharia, e sai da lista. A linha dela
+// segue aberta no banco, para a varredura decidir. Outra falha lança, e as que faltam ficam na lista.
+function closeEach(vaultPath: string, state: VaultState): void {
+  while (state.unclosed.length > 0) {
+    try {
+      withHistory(vaultPath, h => closeIntent(h, state.unclosed[0]))
+    } catch (e) {
+      if (!isCorrupt(e)) throw e
+      failed(state, e)
     }
-    return fn(h)
-  })
+    state.unclosed = state.unclosed.slice(1)
+  }
+}
+
+// Uma transação que antes de tudo fecha o que ficou aberto. Se ela falha, a lista fica como
+// estava, menos numa página corrompida: aí a lista se fecha à parte, e `fn` roda de novo, sozinha.
+// Fechar uma intenção que a varredura já fechou não faz nada.
+function settled<T>(vaultPath: string, state: VaultState, fn: (h: HistoryDb) => T): T {
+  const attempt = () =>
+    withHistory(vaultPath, h => {
+      for (const u of state.unclosed) closeIntent(h, u)
+      return fn(h)
+    })
+  let result: T
+  try {
+    result = attempt()
+  } catch (e) {
+    if (!isCorrupt(e) || state.unclosed.length === 0) throw e
+    closeEach(vaultPath, state)
+    result = attempt()
+  }
   state.unclosed = []
   state.pausedUntil = 0
   return result
@@ -103,6 +131,22 @@ function closeAll(vaultPath: string, state: VaultState): void {
     settled(vaultPath, state, () => undefined)
   } catch (e) {
     failed(state, e)
+  }
+}
+
+/**
+ * Roda `fn` no histórico com as regras de `captured`: na pausa nem tenta, e a falha é um aviso.
+ * `false` = nada de `fn` foi guardado.
+ */
+export function tryHistory(vaultPath: string, fn: (h: HistoryDb) => void): boolean {
+  const state = stateOf(vaultPath)
+  if (isPaused(state)) return false
+  try {
+    settled(vaultPath, state, fn)
+    return true
+  } catch (e) {
+    failed(state, e)
+    return false
   }
 }
 
@@ -130,7 +174,7 @@ export function isGone(root: string, note: string): boolean {
 // A nota que só mudou de caixa ou de acento, e que a varredura ainda não viu com o nome novo,
 // leva o histórico junto. Depois da escrita seria tarde: o caminho novo já teria o seu. Como na
 // varredura, só vale uma candidata única.
-function followSpelling(h: HistoryDb, vaultPath: string, note: string): void {
+export function followSpelling(h: HistoryDb, vaultPath: string, note: string): void {
   if (h.last(note)) return
   const old = h.live().filter(n => sameKey(n.path, note) && isGone(vaultPath, n.path))
   if (old.length === 1) h.rename(old[0].path, note)
@@ -150,26 +194,48 @@ function open(
   })
 }
 
+// A nota tem no disco os bytes `after`? `null` = não se sabe (não se lê). A que sumiu, ou que se
+// alcança por um link (a pasta trocada no meio da escrita), não tem.
+async function hasOnDisk(vaultPath: string, note: string, after: Buffer): Promise<boolean | null> {
+  try {
+    const root = fs.realpathSync.native(vaultPath)
+    const file = nodePath.join(root, ...`${note}.md`.split('/'))
+    const bytes = await readBytes(file)
+    if (!bytes?.equals(after)) return false
+    const real = fs.realpathSync.native(file)
+    return sameKey(nodePath.relative(root, real).split(nodePath.sep).join('/'), `${note}.md`)
+  } catch {
+    return null
+  }
+}
+
 // Escreve e anota o resultado para fechar a intenção. Se fechar falhar, a escrita vale como foi.
-async function writeNoted(state: VaultState, intent: number, write: () => Promise<boolean>): Promise<boolean> {
+// Uma escrita que falha pode ter chegado ao disco (a rede cai depois da troca): quem diz é o disco.
+// Sem conseguir lê-lo, a intenção fica aberta no banco, para a varredura decidir.
+async function writeNoted(
+  vaultPath: string, state: VaultState, note: string, after: Buffer, intent: number, write: () => Promise<boolean>,
+): Promise<boolean> {
   let wrote = false
   try {
     wrote = await write()
     return wrote
   } finally {
-    state.unclosed.push({ intent, wrote })
+    const landed = wrote || (await hasOnDisk(vaultPath, note, after))
+    if (landed !== null) state.unclosed.push({ intent, wrote: landed })
   }
 }
 
 /**
  * Envolve a troca de uma nota: guarda `before` (null = o arquivo não existe) e `after` como
  * versões. `path` é o caminho canônico no disco, sem `.md`; `write` só faz a troca e devolve se
- * trocou (`false`, ou um erro, cancela a versão). O histórico nunca impede a escrita nem muda o
- * resultado: a falha dele é um aviso no log, e por `PAUSE_MS` as escritas do vault passam sem ele
- * (menos numa página corrompida do banco, que só atinge a nota).
+ * trocou (com `false`, ou um erro, a versão só vale se o conteúdo chegou ao disco). O histórico nunca
+ * impede a escrita nem muda o resultado: a falha dele é um aviso no log, e por `PAUSE_MS` as escritas
+ * do vault passam sem ele (menos numa página corrompida do banco, que só atinge a nota).
  *
  * `close: 'later'` deixa a versão por confirmar até a captura seguinte do vault, na mesma
  * transação: numa operação em massa são metade dos commits. Quem usa chama `flushCaptures` no fim.
+ *
+ * `onMissed` roda antes de uma escrita que vai passar sem o histórico (pausa, falha, comentário).
  */
 export async function captured(
   vaultPath: string,
@@ -179,6 +245,7 @@ export async function captured(
   meta: VersionMeta,
   write: () => Promise<boolean>,
   close: 'now' | 'later' = 'now',
+  onMissed?: () => Promise<void>,
 ): Promise<boolean> {
   const state = stateOf(vaultPath)
   let intent: number | null = null
@@ -189,9 +256,12 @@ export async function captured(
       failed(state, e)
     }
   }
-  if (intent === null) return write()
+  if (intent === null) {
+    await onMissed?.()
+    return write()
+  }
   try {
-    return await writeNoted(state, intent, write)
+    return await writeNoted(vaultPath, state, path, after, intent, write)
   } finally {
     if (close === 'now') flushCaptures(vaultPath)
   }
@@ -214,7 +284,7 @@ export async function capturedStrict(
   const state = stateOf(vaultPath)
   const intent = open(vaultPath, state, path, before, after, meta)
   try {
-    return await writeNoted(state, intent, write)
+    return await writeNoted(vaultPath, state, path, after, intent, write)
   } finally {
     closeAll(vaultPath, state)
   }

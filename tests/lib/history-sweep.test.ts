@@ -4,6 +4,7 @@ import fs from 'fs'
 import fsp from 'fs/promises'
 import os from 'os'
 import path from 'path'
+import Database from 'better-sqlite3'
 import type { VaultConfig } from '@/types'
 
 const config = vi.hoisted(() => ({ vaults: [] as { slug: string; path: string }[] }))
@@ -452,6 +453,23 @@ describe('sweepVault', () => {
       expect(live()).toEqual(['A', 'B', 'Big'])
       expectOneWarning()
       expect(await sweep()).toEqual(NOTHING)
+    })
+
+    it('intenção vencida com o conteúdo corrompido: ela e as outras se fecham, sem aviso', async () => {
+      const lostContent = randomBytes(40_000)
+      db(h => {
+        h.openIntent('A', Buffer.from('a'), lostContent, { source: 'app' })
+        h.openIntent('A', Buffer.from('a'), Buffer.from('z'), { source: 'app' })
+      })
+      breakPages(vault, lostContent)
+      const old = () => Date.now() + 120_000
+      expect(await sweep(old)).toEqual(NOTHING)
+      expect(await sweep(old)).toEqual(NOTHING)
+      expect(warn).not.toHaveBeenCalled()
+      closeHistory()
+      const raw = new Database(historyFile(vault), { readonly: true })
+      expect(raw.prepare('SELECT id FROM intents').all()).toEqual([])
+      raw.close()
     })
 
     it('mais de um lote afetado não encerra a varredura', async () => {
