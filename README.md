@@ -20,7 +20,7 @@ It is made first for people who build worlds: a setting for a novel, a tabletop 
 
 > **How it started:** as yet another Obsidian publish tool, called Vault Viewer. It exists because the existing ones didn't cover my case: faithful rendering of the plugins I rely on, fully self-hosted, multiple vaults from one instance, and per-user access control.
 
-> **What it is now:** **Vaultwright**, a Notion interface that stays compatible with Obsidian: the vault on disk is the source of truth, and everything the app writes is plain markdown, frontmatter or config that Obsidian reads.
+> **What it is now:** **Vaultwright**, a Notion interface that stays compatible with Obsidian: the vault on disk is the source of truth, and everything the app writes is plain markdown, frontmatter or config that Obsidian reads, plus a [history](#version-history) of the notes' earlier versions.
 
 > **Where it is going:** tools for worldbuilding and for running campaigns, on top of that interface: timelines, family and organization trees, a view of factions and their relations, fictional calendars. None of them exists yet; the [roadmap](docs/roadmap.md) says what does and what comes next, and the [brand guide](docs/brand.md) explains the name and the symbol.
 
@@ -61,6 +61,7 @@ There are great tools for publishing Obsidian vaults — [Quartz](https://quartz
 - **Right panel** with collapsible sections: local graph, **table of contents**, and **backlinks** ("mentioned in"). Collapse state persists across navigation within a session.
 - **Properties block** — a collapsible, Obsidian-style frontmatter table at the top of each page, with property types (from Obsidian's `types.json` or inferred from the values), list values as colored chips (a vault can pick the chip color of a value, make a text property a single choice from a list of options, and make a list property cite the notes of a folder with a Notion-style relation picker, whose notes show by their titles instead of chips, in its `.vaultwright/properties.json`), empty properties shown as "Empty", locked (read-only) properties marked with a lock; editors (and admins) change property values right on the page, Notion-style: the change shows at once and the vault rebuilds in the background; wikilink values become links, image properties (e.g. `screenshots`) become clickable thumbnails.
 - **Properties per base** — an Obsidian base (a `.base` file) works like a Notion database: on a vault with `manageProperties` turned on, editors create, rename, retype, duplicate and delete a property in every note of the base at once, set its visibility, drag the properties into the base's order, and edit the options and colors of a select. See [Properties per base](#properties-per-base).
+- **Version history** — every note keeps its earlier versions, made in the app or outside it: editors see one side by side with the current note, restore it, and recover deleted notes. See [Version history](#version-history).
 - **Interactive Dataview tables** (filter + sort) and **Notion-style filters** for galleries.
 - **Link hover previews** — internal links show a thumbnail + snippet; external links fetch Open Graph metadata (title/description/image/favicon).
 - **Image lightbox**, dark/light theme, mobile drawers, and SPA navigation.
@@ -70,7 +71,7 @@ There are great tools for publishing Obsidian vaults — [Quartz](https://quartz
 
 - **Child notes** — a note whose frontmatter has `note_type: tab` or `note_type: comment` and `parent: "[[path/of/mother]]"` belongs to that mother note. It is left out of the file tree, the search and the graph. Membership is by `parent` alone (a path from the vault root, quoted), whatever folder the file is in.
 - **Tabs** — a `note_type: tab` child is a page of its own, reached through a **tab bar** shown on its mother and on every sibling tab. The mother comes first (labelled with its `tab_label`, or its title), then the tabs by `order`. Each tab has its own URL, so reload, back and copied links work.
-- **Comments** — on a vault with `comments` turned on, every note with a Properties block gets a **comment strip** between the properties and the body: the latest conversations, one level of replies, edit and delete. Anyone who can see the vault can comment; only the author edits; the author or an admin deletes. A comment is a markdown file the app writes under `_comments/` in the vault (the only thing it ever writes there), rendered in a restricted way: no raw HTML, no Dataview execution, no images or embeds. See [Comments](#comments).
+- **Comments** — on a vault with `comments` turned on, every note with a Properties block gets a **comment strip** between the properties and the body: the latest conversations, one level of replies, edit and delete. Anyone who can see the vault can comment; only the author edits; the author or an admin deletes. A comment is a markdown file the app writes under `_comments/` in the vault (the only thing it writes in that folder), rendered in a restricted way: no raw HTML, no Dataview execution, no images or embeds. See [Comments](#comments).
 
 ### Hosting & administration
 
@@ -218,7 +219,7 @@ npx tsx builder/index.ts --all            # all vaults
 
 ### Managing users
 
-In `/admin` → **Users**: create user/admin accounts, set passwords and display names, and grant per-vault access: each vault has a three-way control (no access, reader, editor), and the users table marks the vaults where someone is an editor. An `editor` changes values, not code: the property row, the banner and Dataview show a saved value escaped or sanitized. The vault's own DataviewJS is the exception: a block that writes a value with `innerHTML` (or into a `class` or `style`) writes it raw, so in a vault with such code grant `editor` only to someone you already trust as much as whoever writes the vault's files. The level is read from the database on every edit, so a change applies right away, without the user logging in again. An existing `users.db` gets the level on first start, and grants made before it become reader. The first admin is created with the seed script above.
+In `/admin` → **Users**: create user/admin accounts, set passwords and display names, and grant per-vault access: each vault has a three-way control (no access, reader, editor), and the users table marks the vaults where someone is an editor. An `editor` changes values, not code: the property row, the banner and Dataview show a saved value escaped or sanitized. They can also restore an earlier version of a note, with whatever code its body had then. The vault's own DataviewJS is the exception: a block that writes a value with `innerHTML` (or into a `class` or `style`) writes it raw, so in a vault with such code grant `editor` only to someone you already trust as much as whoever writes the vault's files. The level is read from the database on every edit, so a change applies right away, without the user logging in again. An existing `users.db` gets the level on first start, and grants made before it become reader. The first admin is created with the seed script above.
 
 ---
 
@@ -278,7 +279,7 @@ An Obsidian base (a `.base` file) groups the notes its filter accepts, the way a
 - **Property menu.** Clicking a property's name opens a menu to rename it, change its type (text, number, select, multi-select, date, date and time, checkbox, URL, email, phone), set its visibility (always shown, hidden when empty, always hidden), duplicate it or delete it, in every note of the base. **+ Add property** creates one in all of them. A note that lacks a property of its base shows it empty, ready to fill.
 - **Order.** Dragging a property by its handle sets the order for the whole base; notes take it as they are saved.
 - **Options.** A select or multi-select has an options panel: create, reorder, rename, delete and color its options, with the palette or a **custom color** (any hex, at an opacity, readable in both themes). Once a base declares the options of a property, a new value typed into a note becomes an option too.
-- **Safe by default.** Every change that rewrites notes shows a preview first, counting the notes that change and the ones that would lose a value, and is refused when it would break something (a property the base's filter uses, the vault's title, a protected key). An operation that stops halfway can be continued or abandoned.
+- **Safe by default.** Every change that rewrites notes shows a preview first, counting the notes that change and the ones that would lose a value, and is refused when it would break something (a property the base's filter uses, the vault's title, a protected key). An operation that stops halfway can be continued or abandoned, and one that ended can be [undone](#version-history).
 
 Everything is written to plain files Obsidian reads: the notes' frontmatter, the `.base`, `.obsidian/types.json`, and the base's settings in `.vaultwright/properties.json`. It is **off by default**: turn it on per vault with the **Manage properties** checkbox in the admin panel, or `"manageProperties": true` in `vaults.config.json`. Only editors and admins of the vault get the controls, and only on a note that belongs to exactly one base the app understands.
 
@@ -310,6 +311,21 @@ npx tsx scripts/properties.ts undo <id> --vault <slug>                          
 - Some properties can't be changed: one the base's filter uses, one that is protected or read-only, the vault's title or cover property, and the keys the app reserves (`tags`, `aliases`, `cover`, `banner`, …). Neither can a new name the base's filter uses. Formulas and view filters that use the property are never rewritten; the preview warns about them, and also when the `.base` itself can't be rewritten safely.
 - If some notes fail (for example a note being edited at the same time), the operation stays pending: fix them and run `continue`, or `abandon` it. `relink` points the settings of a base that was moved or renamed at its new path.
 - `--user <name>` is the name written to the log (default `script`). The exit code is 0 on success and 1 on a refusal (a dry run included), an error, a failed note, a failed build, an operation of another process or an `abandon` that couldn't write some of the settings (it lists them; the operation stays pending only when a file was busy, and then run `abandon` again).
+
+---
+
+## Version history
+
+The app keeps the earlier versions of every note, in every vault, with nothing to turn on. It records what is changed in the browser, with who changed it, and it looks for changes made outside (in Obsidian, by a script, by a sync tool) when it starts, every 10 minutes and at each build.
+
+- **See and restore.** Editors and admins get **History** at the top of a note: the versions by day, and the chosen one side by side with the current note. **Restore this version** puts the whole note back; the state it replaces stays in the history.
+- **Deleted notes.** The button at the bottom of the side bar lists them and brings one back to its place.
+- **Undo an operation.** A change made to a property in a whole base can be undone, the newest first. A note edited since keeps those edits.
+- **Where it lives.** In `.vaultwright/history.db`, inside the vault folder. Every version is kept, so the file only grows. Deleting it loses the history and no note; the app starts a new one.
+- **Backups.** Copying the vault folder brings the history with it. Git doesn't: the app adds a `.gitignore` in `.vaultwright/` that leaves it out. The history sits on the same disk as the notes, so it doesn't replace a backup.
+- **What it doesn't keep.** Comments, images and canvases.
+
+How it works and its known limits are in [docs/history.md](docs/history.md).
 
 ---
 
@@ -353,7 +369,7 @@ components/   # viewer + admin React components
 lib/          # auth, db, vault data loaders, helpers
 data/         # build output per vault (gitignored)
 scripts/      # seed-admin, properties
-docs/         # roadmap, properties, screenshots
+docs/         # roadmap, properties, history, internals, screenshots
 examples/     # made-up vaults to try the app with
 vaults.config.json   # vault definitions
 ```

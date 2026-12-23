@@ -252,7 +252,7 @@ Each note is written with the same safe edit a value change uses: only the lines
 
 The steps run in this order: the notes, the `.base`, `types.json`, the base's settings, then one rebuild of the vault. The settings are updated even when some notes failed.
 
-Each run logs one line, `[properties] <op|continue|abandon> "<user>" "<vault>" "<base>" <operation> <written>/<total> falhas <n>`.
+Each run logs one line, `[properties] <op|continue|abandon|undo|undo-continue|undo-abandon> "<user>" "<vault>" "<base>" <operation> <written>/<total> falhas <n>`.
 
 ### Stopped operations
 
@@ -345,7 +345,7 @@ npx tsx scripts/properties.ts rename-option --vault my-vault --base "Notes/My Ba
 npx tsx scripts/properties.ts rename-option --vault my-vault --base "Notes/My Base.base" --key status --option todo --to "to do" --yes
 ```
 
-To undo an operation, find its id, see the preview, then apply it:
+To undo an operation (what comes back and what doesn't is in [history.md](history.md)), find its id, see the preview, then apply it:
 
 ```bash
 npx tsx scripts/properties.ts operations --vault my-vault --base "Notes/My Base.base"
