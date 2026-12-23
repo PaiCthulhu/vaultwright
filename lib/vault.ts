@@ -45,17 +45,21 @@ export function pageJsonMtimeMs(slug: string, pagePath: string): number | null {
   }
 }
 
-export function getPageData(slug: string, pathSegments: string[]): PageMeta | null {
-  if (pathSegments.length === 0) return null
-  const pagePath = pathSegments.map(s => decodeURIComponent(s)).join('/')
+// A página de uma nota no último build, pelo caminho já decodificado; null se não há ou se o JSON
+// não se lê (lido no meio da gravação, por exemplo).
+export function builtPage(slug: string, pagePath: string): PageMeta | null {
   const filePath = pageFilePath(slug, pagePath)
   if (!filePath) return null
-  if (!fs.existsSync(filePath)) return null
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as PageMeta
   } catch {
     return null
   }
+}
+
+export function getPageData(slug: string, pathSegments: string[]): PageMeta | null {
+  if (pathSegments.length === 0) return null
+  return builtPage(slug, pathSegments.map(s => decodeURIComponent(s)).join('/'))
 }
 
 export function getPagesIndex(slug: string): PageSummary[] {

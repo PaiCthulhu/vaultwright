@@ -5,7 +5,6 @@
 //   - Só recebe bytes: não abre o banco do histórico nem lê a nota do disco. O caminho pode ser o
 //     de uma nota que já não existe.
 //   - Links, imagens, configuração e base são os de hoje, como no build. Nada é gravado.
-import fs from 'fs'
 import type { VaultConfig } from '@/types'
 import type { PageMeta, PageProperty } from '@/builder/types'
 import { createBodyRenderer } from '@/builder/body-renderer'
@@ -34,7 +33,7 @@ import { scanImages } from '@/builder/scanner'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
 import { baseView } from '@/builder/vaultwright'
 import { findKey, nfc } from '@/lib/nfc'
-import { getBases, pageFilePath } from '@/lib/vault'
+import { builtPage, getBases } from '@/lib/vault'
 import { vaultLinkResolver } from '@/lib/vault-write'
 
 export type VersionChange =
@@ -259,18 +258,6 @@ export function versionChanges(
 }
 
 // ─── Render ───────────────────────────────────────────────────────────────────
-
-// A página da nota no último build, para a base dela e o tipo das chaves ausentes; null = não há
-// (nota apagada ou nunca gerada) ou o JSON não se lê.
-function builtPage(slug: string, notePath: string): PageMeta | null {
-  const file = pageFilePath(slug, notePath)
-  if (!file) return null
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf-8')) as PageMeta
-  } catch {
-    return null
-  }
-}
 
 /**
  * A versão `bytes` da nota `path` (sem `.md`), com as propriedades que mudaram em relação a

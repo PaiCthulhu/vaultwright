@@ -3,7 +3,7 @@
 // se a varredura de outro processo vir a nota primeiro, a versão sai com a origem certa.
 import fs from 'fs'
 import nodePath from 'path'
-import { extractFrontmatter } from '@/builder/frontmatter'
+import { extractFrontmatter, frontmatterTooHeavy } from '@/builder/frontmatter'
 import { isCommentNote, isInCommentsFolder } from '@/builder/note-family'
 import { HistoryUnavailable, withHistory, type HistoryDb, type VersionMeta } from '@/lib/history-store'
 import { sameKey } from '@/lib/nfc'
@@ -12,13 +12,13 @@ import { codeOf } from '@/lib/vault-write'
 /**
  * A nota (`path` sem `.md`) entra no histórico? Fica fora tudo o que está em `_comments/` e o
  * que o build classifica como comentário pelo próprio frontmatter. Frontmatter ilegível é nota
- * comum, como no build.
+ * comum, como no build; o que é pesado demais para o parser também, sem chegar a ele.
  */
 export function isHistoryNote(path: string, bytes: Buffer): boolean {
   if (isInCommentsFolder(path)) return false
   // Lê como o build lê: CRLF → LF, só YAML.
-  const { frontmatter } = extractFrontmatter(bytes.toString('utf8').replace(/\r\n/g, '\n'), '')
-  return !isCommentNote(frontmatter)
+  const text = bytes.toString('utf8').replace(/\r\n/g, '\n')
+  return frontmatterTooHeavy(text) || !isCommentNote(extractFrontmatter(text, '').frontmatter)
 }
 
 /** `capturedStrict` recusou: a nota é um comentário, e o histórico não os guarda. */
@@ -104,9 +104,10 @@ export function flushCaptures(vaultPath: string): void {
 
 // ─── Captura ──────────────────────────────────────────────────────────────────
 
-// A nota não existe mais com este nome? Cópia da `isGone` de `lib/history-sweep.ts`, que importa
-// este módulo: mude lá e aqui juntos.
-function isGone(root: string, note: string): boolean {
+// A nota não existe mais com este nome? Num disco que não diferencia caixa, o nome antigo ainda
+// abre o arquivo que só mudou de grafia. Um arquivo que existe e a varredura não vê (escondido
+// pelo `.viewerignore`) não sumiu, e um erro que não seja o de ausência não prova nada.
+export function isGone(root: string, note: string): boolean {
   try {
     const real = fs.realpathSync.native(nodePath.join(root, ...`${note}.md`.split('/')))
     const canon = nodePath.relative(fs.realpathSync.native(root), real).split(nodePath.sep).join('/')

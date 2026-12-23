@@ -14,11 +14,11 @@ import { setImmediate as yieldLoop } from 'timers/promises'
 import { isInCommentsFolder } from '@/builder/note-family'
 import { noteTime, scanVault, type ScannedFile } from '@/builder/scanner'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
-import { isHistoryNote } from '@/lib/history-capture'
+import { isGone, isHistoryNote } from '@/lib/history-capture'
 import {
   HistoryUnavailable, historyFile, withHistory, type HistoryDb, type LiveNote, type NoteStat,
 } from '@/lib/history-store'
-import { foldKey, sameKey } from '@/lib/nfc'
+import { foldKey } from '@/lib/nfc'
 import { onRebuildRequested } from '@/lib/rebuild'
 import { getAllVaultSlugs, getVaultBySlug } from '@/lib/vault-config'
 import { codeOf, overLocks } from '@/lib/vault-write'
@@ -69,19 +69,6 @@ function isUntouched(note: ReadNote): boolean {
     return sameStat(statOf(fs.statSync(note.file)), note.stat)
   } catch {
     return false
-  }
-}
-
-// A nota não existe mais com este nome? Num disco que não diferencia caixa, o nome antigo ainda
-// abre o arquivo que só mudou de grafia. Um arquivo que existe e a varredura não vê (escondido
-// pelo `.viewerignore`) não sumiu, e um erro que não seja o de ausência não prova nada.
-function isGone(root: string, note: string): boolean {
-  try {
-    const real = fs.realpathSync.native(noteFile(root, note))
-    const canon = path.relative(fs.realpathSync.native(root), real).split(path.sep).join('/')
-    return canon !== `${note}.md` && sameKey(canon, `${note}.md`)
-  } catch (e) {
-    return isGoneError(e)
   }
 }
 

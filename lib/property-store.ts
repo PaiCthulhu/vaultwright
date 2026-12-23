@@ -32,11 +32,10 @@
 //     linha `missing`) se preenche gravando a chave no lugar da `order` (`insertFrontmatterKey`,
 //     que cria o frontmatter numa nota sem ele); se outro já criou a chave, em qualquer grafia,
 //     é 409 com a linha atual.
-import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
 import type { VaultConfig } from '@/types'
-import type { PageMeta, PageProperty } from '@/builder/types'
+import type { PageProperty } from '@/builder/types'
 import type { LinkResolver } from '@/builder/link-resolver'
 import { ImageHandler } from '@/builder/image-handler'
 import { isInCommentsFolder, noteFamilyFields } from '@/builder/note-family'
@@ -67,7 +66,7 @@ import {
 import { insertFrontmatterKey, insertionAfter, reorderFrontmatterKeys } from '@/lib/frontmatter-structure'
 import { captured } from '@/lib/history-capture'
 import { safePagePath, scannedVaultFile } from '@/lib/pending-page'
-import { getBases, pageFilePath } from '@/lib/vault'
+import { builtPage, getBases } from '@/lib/vault'
 import { MALFORMED_REREAD_MS, updateVaultwright } from '@/lib/vaultwright-store'
 import { findKey, nfc } from '@/lib/nfc'
 import { baseView, type BaseView } from '@/builder/vaultwright'
@@ -203,18 +202,6 @@ function renderContext(vault: VaultConfig, ig: VaultIgnore, config: PropertyConf
     renderWikilinks: s => (resolver ??= vaultLinkResolver(vault.path, ig)).replaceWikilinksEscaped(s, vault.slug),
     resolveImage: p => (images ??= new ImageHandler(vault.path, vault.slug, scanImages(vault.path, ig))).resolve(p),
     config,
-  }
-}
-
-// A página da nota no build. `null` = ausente ou ilegível (um JSON lido no meio da
-// gravação não parseia).
-function builtPage(slug: string, notePath: string): PageMeta | null {
-  const file = pageFilePath(slug, notePath)
-  if (!file) return null
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf-8')) as PageMeta
-  } catch {
-    return null
   }
 }
 

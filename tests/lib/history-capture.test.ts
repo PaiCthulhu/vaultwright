@@ -61,6 +61,13 @@ describe('isHistoryNote', () => {
     expect(Object.hasOwn(globalThis, '__ran')).toBe(false)
     expect(isHistoryNote('Notes/My Note', Buffer.from([0xff, 0xfe, 0x00]))).toBe(true)
   })
+
+  it('frontmatter pesado demais é nota comum, e não chega ao parser', () => {
+    const comment = (aliases: number) =>
+      `---\nnote_type: comment\nparent: "[[Mother]]"\na: &a x\nb: [${Array(aliases).fill('*a').join(', ')}]\n---\ntexto`
+    expect(note(comment(10))).toBe(false)
+    expect(note(comment(101))).toBe(true)
+  })
 })
 
 const NOTE = 'Notes/My Note'
