@@ -601,6 +601,21 @@ describe('o que não se sabe não conta como voltado', () => {
     expect(v.read(CONFIG)).not.toContain('"nova"')
   })
 
+  it.each(['EISDIR', 'EIO', 'EACCES'])('criar: nota de fora que nunca se lê (%s) segura a configuração, e o desfazer acaba', async code => {
+    const older = await run(OPS[5])
+    const id = await run(CREATE)
+    const real = fsp.readFile as (...a: unknown[]) => Promise<unknown>
+    vi.spyOn(fsp, 'readFile').mockImplementation((async (...a: unknown[]) => {
+      if (String(a[0]).endsWith('Fora.md')) throw eio(code)
+      return real(...a)
+    }) as typeof fsp.readFile)
+    const p = await previewUndo(v.vault, id)
+    const s = await undo(id)
+    expect(s).toMatchObject({ state: 'done', back: 3, files: p.files })
+    expect(s.files).toContainEqual({ file: 'config', result: 'kept', reason: 'notes' })
+    expect(undoableOperation(v.vault, BASE)?.id).toBe(older)
+  })
+
   it('.base que some e volta: não conta como apagado', async () => {
     const before = v.read(BASE)
     const id = await run(RENAME)
@@ -640,14 +655,40 @@ describe('o que não se sabe não conta como voltado', () => {
     expect([v.read('Games/N3.md'), v.read('Games/N2.md')]).toEqual([n2, n3])
   })
 
-  it('trocada por um conteúdo que serve a duas notas: fica como está', async () => {
+  it('editada até ficar igual a outra nota, que não saiu do lugar: recebe o próprio valor', async () => {
+    v.write('Games/N1.md', note('rating: 1\ngenre: fps\n'))
+    v.write('Games/N2.md', note('rating: 2\ngenre: rpg\n'))
+    const id = await run({ kind: 'delete', key: 'rating' })
+    await later()
+    swap('Games/N1.md', 'fps', 'rpg')
+    expect(v.read('Games/N1.md')).toBe(v.read('Games/N3.md'))
+    expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 2, keys: 1, kept: 0 })
+    expect(await undo(id)).toMatchObject({ state: 'done', back: 3, kept: 0 })
+    expect(sorted(v.read('Games/N1.md'))).toEqual(sorted(note('rating: 1\ngenre: rpg\n')))
+    expect(v.read('Games/N3.md')).toBe(note('rating: 3\ngenre: rpg\n'))
+  })
+
+  it('editada até ficar igual a uma nota renomeada: recebe o próprio valor', async () => {
+    v.write('Games/N1.md', note('rating: 1\ngenre: fps\n'))
+    const id = await run({ kind: 'delete', key: 'rating' })
+    move('Games/N3.md', 'Games/Outra.md')
+    swap('Games/N1.md', 'fps', 'rpg')
+    expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 2, keys: 1, kept: 0, deleted: 0 })
+    expect(await undo(id)).toMatchObject({ state: 'done', back: 3 })
+    expect(v.read('Games/N1.md')).toContain('rating: 1\n')
+    expect(v.read('Games/Outra.md')).toContain('rating: 3\n')
+  })
+
+  it('trocada por um conteúdo que serve a duas notas fora do lugar: fica como está', async () => {
     v.write('Games/N1.md', note('genre: rpg\nrating: 1\n'))
     v.write('Games/N3.md', note('genre: rpg\nrating: 3\n'))
     const id = await run({ kind: 'delete', key: 'rating' })
     await later()
     v.write('Games/N2.md', v.read('Games/N1.md'))
+    fs.rmSync(path.join(v.dir, 'Games/N1.md'))
+    fs.rmSync(path.join(v.dir, 'Games/N3.md'))
     const now = v.read('Games/N2.md')
-    expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 2, keptNotes: [{ path: 'Games/N2', reason: 'unsafe' }] })
+    expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 0, deleted: 2, keptNotes: [{ path: 'Games/N2', reason: 'unsafe' }] })
     expect(await undo(id)).toMatchObject({ state: 'done', keptNotes: [{ path: 'Games/N2', reason: 'unsafe' }] })
     expect(v.read('Games/N2.md')).toBe(now)
   })
@@ -818,17 +859,41 @@ describe('histórico com defeito', () => {
     expect(stateOf(id)).toBe('undone')
   })
 
-  it('conteúdo guardado danificado: só aquela nota falha', async () => {
-    const id = await run(RENAME)
-    const hash = readHistory(v.dir, h => h.operationNotes(id).find(n => n.path === 'Games/N2')!.before)
+  const damage = (hash: string) => {
     closeHistory()
     const raw = new Database(historyFile(v.dir))
     raw.prepare('UPDATE blobs SET data = ? WHERE hash = ?').run(Buffer.from('lixo'), hash)
     raw.close()
-    expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 2, failing: 1 })
-    expect(await undo(id)).toMatchObject({ state: 'incomplete', back: 2, failures: [{ path: 'Games/N2', reason: 'history-damaged' }] })
+  }
+
+  it('conteúdo de antes danificado: aquela nota fica como está, contada, e o desfazer acaba', async () => {
+    const id = await run(RENAME)
+    damage(readHistory(v.dir, h => h.operationNotes(id).find(n => n.path === 'Games/N2')!.before)!)
+    const keptNotes = [{ path: 'Games/N2', reason: 'unreadable' }]
+    expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 2, failing: 0, keptNotes })
+    expect(await undo(id)).toMatchObject({ state: 'done', back: 2, keptNotes, failures: [] })
     expect(v.read('Games/N2.md')).toContain('nota: 2')
-    expect(stateOf(id)).toBe('done')
+    expect(stateOf(id)).toBe('undone')
+  })
+
+  it('conteúdo de depois danificado, com a nota intocada: ela mesma o tem, e volta', async () => {
+    const before = tree(v.dir)
+    const id = await run(RENAME)
+    damage(readHistory(v.dir, h => h.operationNotes(id).find(n => n.path === 'Games/N2')!.after)!)
+    expect(await undo(id)).toMatchObject({ state: 'done', back: 3, kept: 0 })
+    expect(tree(v.dir)).toEqual(before)
+  })
+
+  it('configuração guardada danificada: o arquivo fica como está, contado, e o desfazer acaba', async () => {
+    const id = await run(RENAME)
+    const after = v.read(CONFIG)
+    damage(readHistory(v.dir, h => h.operationFile(id, 'config')!.before)!)
+    const p = await previewUndo(v.vault, id)
+    const s = await undo(id)
+    expect(s).toMatchObject({ state: 'done', back: 3, files: p.files, failures: [] })
+    expect(s.files).toContainEqual({ file: 'config', result: 'kept', reason: 'unreadable' })
+    expect(v.read(CONFIG)).toBe(after)
+    expect(v.read(BASE)).toContain('note.rating')
   })
 })
 
@@ -884,7 +949,7 @@ describe('Continuar e Abandonar', () => {
     await crash(id, 'Games/N2')
     // N2 foi gravada, mas a pendência não sabe.
     const s = await abandonOperation(v.vault, { username: 'caio' })
-    expect(s).toMatchObject({ state: 'done', undoOf: id, back: 2, total: 3, failures: [{ path: 'Games/N3', reason: 'untreated' }] })
+    expect(s).toMatchObject({ state: 'done', undoOf: id, back: 2, written: 2, total: 3, failures: [{ path: 'Games/N3', reason: 'untreated' }] })
     for (const f of [BASE, TYPES, CONFIG]) expect(tree(v.dir)[f]).toBe(after[f])
     expect(stateOf(id)).toBe('done')
     expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 1, done: 2 })
@@ -1046,11 +1111,13 @@ describe('Continuar e Abandonar', () => {
               removeRoot(copy)
               continue
             } else if (how === 'continuar') {
-              expect((await resume()).state, label).toBe('done')
+              const s = await resume()
+              expect(s, label).toMatchObject({ state: 'done', written: s.total, back: s.total })
               resumed++
             } else {
               const config = [BASE, TYPES, CONFIG].map(f => tree(v.dir)[f])
               const s = await abandonOperation(v.vault)
+              expect(s.written, label).toBe(s.back)
               expect(s.back! + s.failures.length, label).toBe(s.total)
               expect([BASE, TYPES, CONFIG].map(f => tree(v.dir)[f]), label).toEqual(config)
             }
