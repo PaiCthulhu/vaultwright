@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { spawn } from 'child_process'
+import { randomBytes } from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -340,6 +341,26 @@ describe('arquivo', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(after)
   })
 
+  it('.gitignore: a linha volta também num banco que já existe', () => {
+    write(h => h.live())
+    closeHistory()
+    const file = path.join(dir(), '.gitignore')
+    fs.unlinkSync(file)
+    write(h => h.live())
+    expect(fs.readFileSync(file, 'utf8')).toBe('history.db*\n.gitignore\n')
+  })
+
+  it('.gitignore como link para fora do vault: recusado, sem criar o banco', () => {
+    const outside = path.join(root, 'fora')
+    fs.mkdirSync(outside)
+    fs.mkdirSync(dir())
+    // Junction de pasta: um link de arquivo pede privilégio no Windows.
+    fs.symlinkSync(outside, path.join(dir(), '.gitignore'), 'junction')
+    expect(unavailable(() => write(h => h.live())).message).toContain('o caminho sai do vault')
+    expect(fs.readdirSync(outside)).toEqual([])
+    expect(fs.readdirSync(dir())).toEqual(['.gitignore'])
+  })
+
   it('.vaultwright como link para fora do vault, ou para a raiz dele: recusado e nada criado', () => {
     const outside = path.join(root, 'fora')
     fs.mkdirSync(outside)
@@ -438,26 +459,98 @@ describe('conexão', () => {
     expect(connections()).toEqual([])
   })
 
-  it('dois processos gravando na mesma nota: nenhuma versão se perde', async () => {
-    const child = spawn(
-      process.execPath,
-      ['--import', 'tsx', path.join('tests', 'lib', 'history-store-writer.ts'), vault, NOTE, '50'],
-      { stdio: ['pipe', 'pipe', 'pipe'] },
-    )
+  it('closeHistory dentro de uma chamada só fecha quando ela termina, e nada se perde', () => {
+    write(h => {
+      h.record(NOTE, b('a'), EXT)
+      closeHistory(vault)
+      h.record(NOTE, b('b'), EXT)
+    })
+    expect(connections()).toEqual([])
+    expect(texts()).toEqual(['a', 'b'])
+  })
+
+  it('o timer de ociosidade não fecha uma conexão que não é a dele, nem uma em uso', () => {
+    vi.useFakeTimers()
+    write(h => h.live())
+    const cache = (globalThis as Record<symbol, unknown>)[Symbol.for('vault-viewer.history')] as Map<string, { db: Database.Database }>
+    const [[key, old]] = [...cache]
+    // Outra conexão toma o lugar com o timer da primeira ainda de pé.
+    cache.delete(key)
+    write(h => h.live())
+    const current = cache.get(key)!
+    write(h => {
+      vi.advanceTimersByTime(6000)
+      expect(current.db.open).toBe(true)
+      expect(cache.get(key)).toBe(current)
+      h.record(NOTE, b('a'), EXT)
+    })
+    expect(old.db.open).toBe(false)
+    expect(texts()).toEqual(['a'])
+  })
+
+  it('o banco que desfaz a transação inteira: o resto da chamada é recusado, e nada fica pela metade', () => {
+    write(h => h.record(NOTE, b('a'), EXT))
+    const [[, { db }]] = connections()
+    db.pragma(`max_page_count = ${db.pragma('page_count', { simple: true })}`)
+    let after: unknown
+    unavailable(() => write(h => {
+      h.record('Antes', b('x'), EXT)
+      expect(unavailable(() => h.record('Grande', randomBytes(200_000), EXT)).message).toContain('SQLITE_FULL')
+      expect(db.inTransaction).toBe(false)
+      after = unavailable(() => h.record('Depois', b('y'), EXT))
+    }))
+    expect(after).toBeInstanceOf(HistoryUnavailable)
+    // A conexão com erro saiu do cache, e com ela o limite: a próxima chamada grava.
+    expect(write(h => h.live()).map(n => n.path)).toEqual([NOTE])
+    expect(write(h => h.record('Depois', b('y'), EXT))).not.toBeNull()
+  })
+})
+
+describe('dois processos', () => {
+  async function child(...args: string[]) {
+    const p = spawn(process.execPath, ['--import', 'tsx', path.join('tests', 'lib', 'history-store-writer.ts'), ...args], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
     let err = ''
-    child.stderr.on('data', d => (err += d))
-    const exit = new Promise<number | null>(done => child.once('close', done))
-    await Promise.race([new Promise(done => child.stdout.once('data', done)), exit])
-    child.stdin.write('vai\n')
+    p.stderr.on('data', d => (err += d))
+    const done = new Promise<{ code: number | null; err: string }>(ok => p.once('close', code => ok({ code, err })))
+    await Promise.race([new Promise(ok => p.stdout.once('data', ok)), done])
+    return { go: (line: string) => new Promise<void>(ok => p.stdin.write(`${line}\n`, () => ok())), done }
+  }
+
+  it('gravando na mesma nota: nenhuma versão se perde', async () => {
+    const other = await child('gravar', vault, NOTE, '50')
+    await other.go('vai')
     for (let i = 0; i < 50; i++) {
       write(h => h.record(NOTE, b(`pai ${i}`), EXT))
       await tick()
     }
-    expect({ code: await exit, err }).toEqual({ code: 0, err: '' })
+    expect(await other.done).toEqual({ code: 0, err: '' })
     const got = texts()
     expect(got).toHaveLength(100)
     expect(got.filter(t => t!.startsWith('pai'))).toEqual(Array.from({ length: 50 }, (_, i) => `pai ${i}`))
     expect(got.filter(t => t!.startsWith('filho'))).toEqual(Array.from({ length: 50 }, (_, i) => `filho ${i}`))
+  }, 60_000)
+
+  it.each(['criando', 'lendo'])('um cria o banco e o outro está %s na mesma hora: nenhum é recusado', async mode => {
+    const ROUNDS = 60
+    const STEP = 40
+    for (let i = 0; i < ROUNDS; i++) fs.mkdirSync(path.join(vault, String(i)))
+    const other = await child('criar', vault, String(ROUNDS), String(STEP))
+    const start = Date.now() + 200
+    await other.go(String(start))
+    const errors: string[] = []
+    for (let i = 0; i < ROUNDS; i++) {
+      const v = path.join(vault, String(i))
+      while (Date.now() < start + i * STEP);
+      try {
+        if (mode === 'criando') withHistory(v, h => h.live())
+        else while (Date.now() < start + (i + 1) * STEP) if (readHistory(v, h => h.live())) break
+      } catch (e) {
+        errors.push((e as Error).message)
+      }
+    }
+    expect({ errors, other: await other.done }).toEqual({ errors: [], other: { code: 0, err: '' } })
   }, 60_000)
 })
 
