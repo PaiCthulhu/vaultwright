@@ -321,6 +321,26 @@ describe('renderVersion', () => {
     expect(v).toEqual({ title: 'A', html: '', css: '', properties: [], raw: text })
   }, 60_000)
 
+  it('versão pesada demais para o servidor: texto cru, com a marca', async () => {
+    const text = `---\na: 1\n---\n|a|b|\n|-|-|\n${'|x|y|\n'.repeat(4_000)}`
+    const started = performance.now()
+    const v = await renderVersion(vault, 'Notas/A', buf(text))
+    expect(v).toEqual({ title: 'A', html: '', css: '', properties: [], raw: text, tooBig: true })
+    expect(performance.now() - started).toBeLessThan(500)
+    expect(await renderVersion(vault, 'Notas/A', buf(NOTE))).not.toHaveProperty('tooBig')
+  })
+
+  it('um render por vez, e o que falha não prende os seguintes', async () => {
+    let turns = 0
+    const all = [1, 2, 3].map(n => renderVersion(vault, 'Notas/A', buf(`corpo ${n}\n`)).then(v => { turns++; return v.html }))
+    // Entre um e outro o servidor atende o resto.
+    await new Promise(r => setImmediate(r))
+    expect(turns).toBeLessThan(3)
+    expect((await Promise.all(all)).map((h, i) => h.includes(`corpo ${i + 1}`))).toEqual([true, true, true])
+    await expect(renderVersion(null as never, 'Notas/A', buf('x'))).rejects.toThrow()
+    expect((await renderVersion(vault, 'Notas/A', buf('depois\n'))).html).toContain('depois')
+  })
+
   it('fora de UTF-8: texto cru, com U+FFFD no lugar do que não se lê', async () => {
     const v = await renderVersion(vault, 'Notas/A', Buffer.concat([buf('---\na: 1\n---\ncaf'), Buffer.from([0xe9])]))
     expect(v.raw).toBe('---\na: 1\n---\ncaf\uFFFD')

@@ -474,6 +474,7 @@ export const en: Record<string, string> = {
   'history.deletedEmpty': 'No deleted notes. One deleted outside the app shows up here after the vault is read again.',
   'history.noCurrent': 'This note is no longer in the vault.',
   'history.raw': "This version of the note can't be shown formatted. This is its text.",
+  'history.tooBig': 'This version is too big to be shown formatted. This is its text.',
   'history.restore': 'Restore this version',
   'history.recover': 'Recover the note',
   'history.undoOperation': 'Undo the operation…',

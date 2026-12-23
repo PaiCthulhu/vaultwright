@@ -473,6 +473,7 @@ export const ptBR: Record<string, string> = {
   'history.deletedEmpty': 'Nenhuma nota apagada. Uma apagada fora do app aparece aqui depois da próxima leitura do vault.',
   'history.noCurrent': 'Esta nota não está mais no vault.',
   'history.raw': 'Não dá para mostrar esta versão da nota formatada. Este é o texto dela.',
+  'history.tooBig': 'Esta versão é grande demais para aparecer formatada. Este é o texto dela.',
   'history.restore': 'Restaurar esta versão',
   'history.recover': 'Recuperar a nota',
   'history.undoOperation': 'Desfazer a operação…',

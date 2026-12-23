@@ -75,7 +75,7 @@ export function HistoryNote({ rendered, differs }: {
   if (rendered.raw !== null) {
     return (
       <div className="vault-history-note">
-        <p className="vault-history-message">{t('history.raw')}</p>
+        <p className="vault-history-message">{t(rendered.tooBig ? 'history.tooBig' : 'history.raw')}</p>
         <pre className="vault-history-raw">{rendered.raw}</pre>
       </div>
     )

@@ -52,7 +52,7 @@ const isMarks = (v: unknown): boolean =>
 const isView = (v: unknown): v is VersionView =>
   isObject(v) && (v.version === null || isItem(v.version)) && typeof v.isCurrent === 'boolean' && isMarks(v.marks) &&
   isObject(v.rendered) && isText(v.rendered.title) && isText(v.rendered.html) && isText(v.rendered.css) &&
-  isTextOrNull(v.rendered.raw) && Array.isArray(v.rendered.properties) && v.rendered.properties.every(isPageProperty)
+  isTextOrNull(v.rendered.raw) && (v.rendered.tooBig === undefined || v.rendered.tooBig === true) && Array.isArray(v.rendered.properties) && v.rendered.properties.every(isPageProperty)
 
 const isDeleted = (v: unknown): v is { notes: DeletedNote[] } =>
   isObject(v) && Array.isArray(v.notes) &&

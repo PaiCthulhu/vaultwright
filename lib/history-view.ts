@@ -30,6 +30,7 @@ import {
 import { scanImages } from '@/builder/scanner'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
 import { baseView } from '@/builder/vaultwright'
+import { tooHeavyToRender } from '@/lib/history-cost'
 import { findKey, nfc } from '@/lib/nfc'
 import { builtPage, getBases } from '@/lib/vault'
 import { vaultLinkResolver } from '@/lib/vault-write'
@@ -49,10 +50,12 @@ export interface RenderedVersion {
   properties: PageProperty[]
   /**
    * O texto da nota quando o frontmatter não se lê (ou é grande demais), os bytes não são UTF-8, ou o corpo é
-   * fundo demais para o render (e aí `html` é '').
+   * fundo ou pesado demais para o render (e aí `html` é '').
    * É texto puro, NÃO é HTML: quem mostra tem de escapar (um nó de texto do React já escapa).
    */
   raw: string | null
+  /** `raw` porque o render prenderia o servidor (`lib/history-cost.ts`): a nota em si se lê. */
+  tooBig?: true
 }
 
 // ─── Leitura ──────────────────────────────────────────────────────────────────
@@ -232,8 +235,18 @@ export function versionTitle(vault: VaultConfig, path: string, bytes: Buffer): s
 
 // ─── Render ───────────────────────────────────────────────────────────────────
 
-/** A versão `bytes` da nota `path` (sem `.md`). */
-export async function renderVersion(vault: VaultConfig, path: string, bytes: Buffer): Promise<RenderedVersion> {
+// O último render pedido. Um por vez no processo: vários pesados ao mesmo tempo somariam as esperas.
+let lastRender: Promise<unknown> = Promise.resolve()
+
+/** A versão `bytes` da nota `path` (sem `.md`), depois dos renders pedidos antes. */
+export function renderVersion(vault: VaultConfig, path: string, bytes: Buffer): Promise<RenderedVersion> {
+  // O `setImmediate` deixa o servidor atender o resto entre um e outro.
+  const render = lastRender.then(() => new Promise<void>(next => { setImmediate(next) })).then(() => renderNow(vault, path, bytes))
+  lastRender = render.catch(() => {})
+  return render
+}
+
+async function renderNow(vault: VaultConfig, path: string, bytes: Buffer): Promise<RenderedVersion> {
   const fileTitle = path.slice(path.lastIndexOf('/') + 1)
   const note = readNote(bytes)
   const rawVersion = (title: string): RenderedVersion =>
@@ -241,6 +254,8 @@ export async function renderVersion(vault: VaultConfig, path: string, bytes: Buf
   if (!note) return rawVersion(fileTitle)
   const { frontmatter, body } = note
   const title = resolveTitle(frontmatter, fileTitle, vault.titleProperty)
+  const asText = rawVersion(title)
+  if (tooHeavyToRender(asText.raw!, body)) return { ...asText, tooBig: true }
 
   // O contexto do build. O índice de imagens varre o vault: só é montado se um valor precisar.
   const ig = loadVaultIgnore(vault.path)
@@ -282,7 +297,7 @@ export async function renderVersion(vault: VaultConfig, path: string, bytes: Buf
     )
   } catch (e) {
     if (!(e instanceof RangeError)) throw e
-    return rawVersion(title) // elementos demais um dentro do outro: o render é recursivo e estoura a pilha
+    return asText // elementos demais um dentro do outro: o render é recursivo e estoura a pilha
   }
   const { banner, titleHtml, bodyHtml } = placed
   const marker = properties.length > 0 ? PROPERTIES_MARKER : ''
