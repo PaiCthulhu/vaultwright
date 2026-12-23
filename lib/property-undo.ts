@@ -51,7 +51,7 @@ import {
 } from '@/lib/property-pending'
 import { MAX_EDIT_ATTEMPTS } from '@/lib/property-store'
 import { undoBaseFile, undoTypes, undoVaultwright, type FileSides, type FileUndo } from '@/lib/undo-config'
-import { undoNote } from '@/lib/undo-note'
+import { addsNothing, undoNote, type NoteUndo } from '@/lib/undo-note'
 import { codeOf, readBytes, removeFileIfUnchanged, replaceFileIfUnchanged, writeNewFile } from '@/lib/vault-write'
 import { CONFIG_CHANGED, parseSnapshot, recordWrite } from '@/lib/vaultwright-store'
 import type { VaultConfig } from '@/types'
@@ -308,6 +308,23 @@ async function isDisplaced({ vaultPath, moved }: NoteContext, { path: old, befor
   return hash !== after && hash !== before
 }
 
+// O que a nota passa a ser quando ela pode ser qualquer uma de `pairs` (o dela vem primeiro). Só se grava
+// o que serve a todas: o mesmo resultado, ou o de uma só, se ele não traz um valor que a nota já não
+// mostra. Na dúvida, ela fica como está.
+function undoAny(vaultPath: string, pairs: readonly OperationNote[], bytes: Buffer, hash: string, plan: OpPlan): NoteUndo {
+  // O lado que a nota tem agora não precisa do banco, onde pode estar danificado.
+  const side = (h: HistoryDb, want: string) => (want === hash ? bytes : h.content(want))
+  const sides = stored(vaultPath, h => pairs.map(p => ({ before: side(h, p.before), after: side(h, p.after), mixed: p.mixed })))
+  const all = sides.map(s => undoNote(s.before, s.after, bytes, plan, s.mixed))
+  if (all.length === 1) return all[0]
+  const writes = all.filter(r => r.kind === 'whole' || r.kind === 'keys')
+  if (writes.length === 0) return all.find(r => r.kind === 'kept') ?? all[0]
+  const [first] = writes
+  const agreed = writes.every(r => r.bytes.equals(first.bytes))
+  if (!agreed || (writes.length < all.length && !addsNothing(bytes, first.bytes, plan))) return { kind: 'kept', reason: 'unsafe' }
+  return writes.find(r => r.kind === 'whole') ?? first
+}
+
 // O mesmo cálculo para a rodada e para a prévia. `retry`: esta rodada já viu a nota, e a troca
 // anunciada antes dela não conta mais.
 async function planNote(ctx: NoteContext, pair: OperationNote, note: string, retry = false): Promise<NotePlan> {
@@ -321,19 +338,14 @@ async function planNote(ctx: NoteContext, pair: OperationNote, note: string, ret
   const writing = retry ? undefined : ctx.writing.get(pair.noteId)
   if (writing?.to === hash) return { kind: 'same' }
 
-  // Duas notas que trocaram de nome entre duas varreduras: o conteúdo diz de qual delas é o par. Só vale
-  // o de uma que saiu do lugar: a que segue no dela é outra nota, e esta foi editada até ficar igual.
-  let own = pair
+  // Com o conteúdo de outra nota da operação, ou as duas trocaram de nome entre duas varreduras, ou esta
+  // foi editada até ficar igual à outra: o conteúdo não diz qual dos dois. Só conta a que saiu do lugar;
+  // a que segue no dela é outra nota.
+  const pairs = [pair]
   if (hash !== pair.after && hash !== pair.before) {
-    const others: OperationNote[] = []
-    for (const n of ctx.byAfter.get(hash) ?? []) if (await isDisplaced(ctx, n)) others.push(n)
-    if (others.length > 1) return { kind: 'kept', reason: 'unsafe' }
-    own = others[0] ?? pair
+    for (const n of ctx.byAfter.get(hash) ?? []) if (await isDisplaced(ctx, n)) pairs.push(n)
   }
-  // O lado que a nota tem agora não precisa do banco, onde pode estar danificado.
-  const side = (h: HistoryDb, want: string) => (want === hash ? disk.bytes : h.content(want))
-  const sides = stored(vaultPath, h => ({ before: side(h, own.before), after: side(h, own.after) }))
-  const r = undoNote(sides.before, sides.after, disk.bytes, ctx.plan, own.mixed)
+  const r = undoAny(vaultPath, pairs, disk.bytes, hash, ctx.plan)
   if (r.kind === 'same' || r.kind === 'kept') return r
   // Mudada por alguém depois do anúncio: pode já ter voltado, e o que se desfaria seria o dessa pessoa.
   if (writing && writing.from !== hash) return { kind: 'kept', reason: 'unsafe' }
