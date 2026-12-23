@@ -79,6 +79,8 @@ const dropsSettings = (files: readonly UndoneFile[]): boolean => files.some(f =>
 
 // `will` = a prévia, `did` = o que já aconteceu.
 function fileText(t: TFunc, when: 'will' | 'did', f: UndoneFile, base: string): string {
+  // "Não mudou" não serve a um arquivo que sumiu.
+  if (f.result === 'kept' && f.reason === 'missing') return `${fileName(f.file, base)}: ${t(KEY + 'file.reason.missing')}`
   const result = f.result === 'back' || f.result === 'fields' ? f.result : 'kept'
   return `${fileName(f.file, base)}: ` + [
     t(`${KEY}file.${when}.${result}`),
@@ -164,8 +166,8 @@ export function UndoConfirm({ flow, onConfirm, onCancel, onOpen }: {
   const p = flow.preview
   const refusal = p?.refusal
   const blocked = refusal?.blockedBy
-  const made = (o: Pick<BlockedBy, 'username' | 'at' | 'base'>) =>
-    t(KEY + 'made', { user: clip(o.username), date: dateText(locale, o.at), base: clip(o.base, MAX_PATH) })
+  const made = (o: Pick<BlockedBy, 'username' | 'displayName' | 'at' | 'base'>) =>
+    t(KEY + 'made', { user: clip(o.displayName ?? o.username), date: dateText(locale, o.at), base: clip(o.base, MAX_PATH) })
   return (
     <div className="vault-prop-op-confirm" aria-busy={flow.phase === 'confirm' ? undefined : 'true'}>
       <p className="vault-prop-op-title">{undoTitle(t, p?.op)}</p>

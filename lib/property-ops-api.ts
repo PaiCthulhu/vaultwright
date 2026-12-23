@@ -11,7 +11,8 @@ import {
 import { reasonOf } from '@/lib/error-reason'
 import { HistoryUnavailable, readHistory } from '@/lib/history-store'
 import { PropertyError } from '@/lib/property-messages'
-import { UndoSettingsChanged, listOperations } from '@/lib/property-undo'
+import { UndoSettingsChanged, listOperations, type UndoPreview } from '@/lib/property-undo'
+import { dbGetDisplayNames } from '@/lib/db'
 import { isValidOptionName } from '@/builder/vaultwright'
 import { nfc } from '@/lib/nfc'
 import type { VaultConfig } from '@/types'
@@ -129,7 +130,22 @@ export function statusReply(vault: VaultConfig, status: OpStatus): OpStatusReply
 const CONFLICTS: ReadonlySet<RefusalCode> = new Set<RefusalCode>(['running', 'pending', 'other-operation', 'not-undoable', 'not-latest'])
 
 /** A operação que trava outra, como as rotas a entregam: `op` null = o pedido guardado não se lê. */
-export const blockedByReply = (b: BlockingOperation) => ({ ...b, op: parseOp(b.op) })
+const blockedByReply = (b: BlockingOperation) => ({ ...b, displayName: displayNameOf(b.username), op: parseOp(b.op) })
+
+// O nome de exibição de agora, lido a cada resposta como nas rotas do histórico; null = sem nome, ou sem usuário.
+function displayNameOf(username: string): string | null {
+  const names = dbGetDisplayNames([username])
+  return Object.hasOwn(names, username) ? names[username] : null
+}
+
+/** A prévia de um desfazer como as rotas a entregam: com o nome de exibição de quem fez cada operação. */
+export function undoPreviewReply({ refusal, ...preview }: UndoPreview) {
+  return {
+    ...preview,
+    displayName: displayNameOf(preview.username),
+    ...(refusal && { refusal: { code: refusal.code, ...(refusal.blockedBy && { blockedBy: blockedByReply(refusal.blockedBy) }) } }),
+  }
+}
 
 /** O erro do motor como resposta: recusa 422 (as de `CONFLICTS`, 409), perda e ajustes a mais 409, sem o histórico 503, o resto 500. */
 export function opsErrorResponse(err: unknown, slug: string): NextResponse {
@@ -137,7 +153,7 @@ export function opsErrorResponse(err: unknown, slug: string): NextResponse {
     return json({ error: err.message, code: 'lost', preview: err.preview }, 409)
   }
   if (err instanceof UndoSettingsChanged) {
-    return json({ error: err.message, code: 'settings-changed', preview: err.preview }, 409)
+    return json({ error: err.message, code: 'settings-changed', preview: 'files' in err.preview ? undoPreviewReply(err.preview) : err.preview }, 409)
   }
   if (err instanceof OperationRefused) {
     const status = CONFLICTS.has(err.code) ? 409 : err.code === 'disabled' ? 403 : 422

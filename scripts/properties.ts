@@ -141,7 +141,7 @@ function printFiles(out: Out, base: string, files: readonly UndoneFile[]): void 
 }
 
 function printUndone(out: Out, s: OpStatus): void {
-  out(`  estão como antes da operação: ${s.back ?? 0}`)
+  out(`  estão como antes no que a operação mudou: ${s.back ?? 0}`)
   printKept(out, 'ficaram como estavam', s.keptNotes ?? [])
   if (s.deleted) out(`  apagadas depois da operação: ${s.deleted}`)
   printFiles(out, s.base ?? '', s.files ?? [])

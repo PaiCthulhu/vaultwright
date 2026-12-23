@@ -461,6 +461,14 @@ describe('desfazer', () => {
     expect(await previewUndo('v', OP)).toMatchObject({ ok: true, data: { refusal: { code: 'not-latest' } } })
   })
 
+  it('o nome de exibição passa na prévia e em quem vem antes', async () => {
+    const named = { ...UNDO, displayName: 'Ana Lima', refusal: { code: 'not-latest', blockedBy: { ...BLOCK, displayName: null } } }
+    mockFetch([200, named], [200, { ...UNDO, displayName: 3 }], [409, { code: 'not-latest', blockedBy: { ...BLOCK, displayName: 'Ana Lima' } }])
+    expect(await previewUndo('v', OP)).toEqual({ ok: true, data: named })
+    expect(await previewUndo('v', OP)).toMatchObject({ ok: false })
+    expect(await startUndo('v', OP)).toMatchObject({ blockedBy: { displayName: 'Ana Lima' } })
+  })
+
   it('prévia sem forma: erro genérico', async () => {
     const bad = [
       { ...UNDO, whole: '2' }, { ...UNDO, keptNotes: [{ path: 1, reason: 'x' }] }, { ...UNDO, files: {} },

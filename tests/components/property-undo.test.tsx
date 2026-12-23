@@ -161,7 +161,7 @@ describe('a prévia', () => {
       '2 notas voltam só nesta propriedade; o que mudou depois no resto delas fica',
       '1 nota não muda Ver quais',
       '1 nota foi apagada depois e não volta',
-      '2 notas já estão como antes',
+      '2 notas já estão como antes no que a operação mudou',
       '1 nota vai falhar e ficar para o Continuar',
       'Notes/My Base.base: volta só o que a operação mudou',
       '.obsidian/types.json: fica como está; há notas que ainda usam a propriedade',
@@ -180,6 +180,20 @@ describe('a prévia', () => {
     cleanup()
     // Só a configuração muda (trocar o tipo sem converter nada): é ela que se diz que volta.
     expect(lines(await previewed({ ...PREVIEW, whole: 0 }))).toEqual(['Nenhuma nota volta', '.obsidian/types.json: volta inteiro'])
+  })
+
+  it('quem fez a operação aparece pelo nome de exibição, como no histórico; sem ele, pelo usuário', async () => {
+    const made = (el: HTMLElement) => [...strip(el)!.querySelectorAll('.vault-prop-op-made')].map(p => p.textContent!.split(' em ')[0])
+    expect(made(await previewed({
+      ...PREVIEW, displayName: 'Ana Lima', refusal: { code: 'not-latest', blockedBy: { ...BLOCK, displayName: 'Leo Dias' } },
+    }))).toEqual(['Feita por Ana Lima', 'Feita por Leo Dias'])
+    cleanup()
+    expect(made(await previewed({ ...PREVIEW, displayName: null }))).toEqual(['Feita por ana'])
+  })
+
+  it('arquivo que não está mais lá: só isso, sem dizer que não mudou', async () => {
+    const el = await finished({ ...UNDONE, files: [{ file: 'config', result: 'kept', reason: 'missing' }] })
+    expect(lines(el)).toEqual(['.vaultwright/properties.json: não está mais lá'])
   })
 
   it('a lista das que ficam vem recolhida, com motivo, limite e "e mais N"', async () => {
@@ -481,6 +495,50 @@ describe('a prévia recusada porque outra operação roda', () => {
     expect(calls).toHaveLength(4)
   })
 
+  it('por uma parada: é pedida de novo quando outra aba a abandona', async () => {
+    vi.useFakeTimers()
+    const STOPPED = { ...RUNNING, id: 'op-9', state: 'incomplete' }
+    const { container } = render(view(edit()))
+    replies.push({ status: 200, body: { ...PREVIEW, refusal: { code: 'pending' } } }, { status: 200, body: STOPPED })
+    await act(async () => { openUndoPreview('op-1'); await vi.advanceTimersByTimeAsync(10) })
+    expect(alertText(container)).toBe('Há uma operação parada neste vault')
+    // Ainda parada: segue conferindo o estado, sem pedir a prévia.
+    replies.push({ status: 200, body: STOPPED })
+    await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
+    expect(calls.filter(c => c.url.includes('/undo?id=op-1'))).toHaveLength(1)
+    replies.push({ status: 200, body: { ...STOPPED, state: 'done' } }, { status: 200, body: PREVIEW })
+    await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
+    expect(button(container, 'Desfazer a operação')).toBeTruthy()
+    const n = calls.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(calls).toHaveLength(n)
+  })
+
+  it('por uma parada que alguém continua: a recusa passa a ser a de agora, sem laço', async () => {
+    vi.useFakeTimers()
+    const STOPPED = { ...RUNNING, id: 'op-9', state: 'incomplete' }
+    const { container } = render(view(edit()))
+    replies.push({ status: 200, body: { ...PREVIEW, refusal: { code: 'pending' } } }, { status: 200, body: STOPPED })
+    await act(async () => { openUndoPreview('op-1'); await vi.advanceTimersByTimeAsync(10) })
+    const NOW = { status: 200, body: { ...RUNNING, id: 'op-9' } }
+    replies.push(NOW, { status: 200, body: REFUSED }, NOW)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5010) })
+    expect(alertText(container)).toBe('Há uma operação em andamento neste vault')
+    expect(calls.filter(c => c.url.includes('/undo?id=op-1'))).toHaveLength(2)
+  })
+
+  it('sem laço quando a recusa muda com o estado ainda por reler', async () => {
+    vi.useFakeTimers()
+    const { container } = render(view(edit(RUNNING)))
+    const resolve = defer()
+    replies.unshift({ status: 200, body: { ...PREVIEW, refusal: { code: 'pending' } } })
+    await act(async () => { openUndoPreview('op-1'); await vi.advanceTimersByTimeAsync(100) })
+    expect(calls.filter(c => c.url.includes('/undo?id=op-1'))).toHaveLength(1)
+    await act(async () => { resolve({ status: 200, body: { ...RUNNING, state: 'incomplete' } }); await vi.advanceTimersByTimeAsync(100) })
+    expect(alertText(container)).toBe('Há uma operação parada neste vault')
+    expect(calls.filter(c => c.url.includes('/undo?id=op-1'))).toHaveLength(1)
+  })
+
   it('já terminada na releitura: pede de novo só uma vez, sem laço', async () => {
     const { container } = render(view(edit()))
     for (let i = 0; i < 6; i++) replies.push({ status: 200, body: REFUSED }, { status: 200, body: { ...DONE, id: 'op-9' } })
@@ -553,12 +611,12 @@ describe('rodando, terminado e parado', () => {
       ...UNDONE, written: 1, back: 2, kept: 1, keptNotes: [{ path: 'Games/N2', reason: 'key-edited' }], deleted: 1,
       files: [{ file: 'base', result: 'back' }, { file: 'types', result: 'same' }, { file: 'config', result: 'kept', reason: 'edited', dropsSettings: true }],
     })
-    expect(strip(el)?.querySelector('[role="status"]')?.textContent).toBe('Operação desfeita; 2 notas estão como antes dela')
+    expect(strip(el)?.querySelector('[role="status"]')?.textContent).toBe('Operação desfeita; no que ela mudou, 2 notas estão como antes')
     expect(lines(el)).toEqual([
       '1 nota não mudou Ver quais',
       '1 nota foi apagada depois da operação e não voltou',
       'Notes/My Base.base: voltou inteiro',
-      '.vaultwright/properties.json: ficou como estava; foi editado depois',
+      '.vaultwright/properties.json: não mudou; foi editado depois',
       'Saíram também os ajustes feitos depois nesta propriedade: opções, cores e visibilidade',
     ])
     expect(button(el, 'Desfazer')).toBeUndefined()
@@ -571,7 +629,7 @@ describe('rodando, terminado e parado', () => {
 
   it('plurais: nenhuma, uma e várias', async () => {
     for (const [back, text] of [
-      [0, 'Desfazer terminado; nenhuma nota voltou'], [1, 'Operação desfeita; 1 nota está como antes dela'], [2, 'Operação desfeita; 2 notas estão como antes dela'],
+      [0, 'Desfazer terminado; nenhuma nota voltou'], [1, 'Operação desfeita; no que ela mudou, 1 nota está como antes'], [2, 'Operação desfeita; no que ela mudou, 2 notas estão como antes'],
     ] as const) {
       const el = await finished({ ...UNDONE, back })
       expect(strip(el)?.querySelector('[role="status"]')?.textContent).toBe(text)
@@ -584,7 +642,7 @@ describe('rodando, terminado e parado', () => {
   it('parado: Continuar diz o que falta e manda o id do desfazer', async () => {
     const { container } = render(view(edit(STOPPED)))
     expect(strip(container)?.textContent).toBe(
-      'Desfazer: Renomear "rating" para "score"O desfazer parou no meio; 1 nota está como antes da operaçãoContinuarAbandonar')
+      'Desfazer: Renomear "rating" para "score"O desfazer parou no meio; no que a operação mudou, 1 nota está como antesContinuarAbandonar')
     reply(200, { total: 3, changed: 2, lost: 0, failing: 0, kept: 1, left: 3, outside: 0, skipped: [], warnings: [] })
     await click(container, 'Continuar')
     expect(strip(container)?.textContent).toContain('Continuar o desfazer')
@@ -604,7 +662,7 @@ describe('rodando, terminado e parado', () => {
     reply(200, { ...STOPPED, state: 'done', abandoned: true, undoable: true, failures: [{ path: 'Games/N2', reason: 'untreated' }] })
     await click(container, 'Confirmar')
     expect(calls.at(-1)?.body).toEqual({ action: 'abandon', id: 'undo-1' })
-    expect(strip(container)?.querySelector('[role="status"]')?.textContent).toBe('Desfazer abandonado; 1 nota está como antes da operação')
+    expect(strip(container)?.querySelector('[role="status"]')?.textContent).toBe('Desfazer abandonado; no que a operação mudou, 1 nota está como antes')
     expect(lines(container)).toEqual(['A operação ainda pode ser desfeita'])
     expect(strip(container)?.querySelector('[aria-label="Não voltaram"]')?.textContent).toBe('Games/N2: Não tratada')
     // O botão abre de novo a prévia da operação, e não a do desfazer abandonado.
@@ -622,9 +680,9 @@ describe('rodando, terminado e parado', () => {
 
   it('abandonado ou desfeito é o servidor que diz, sem inferir das falhas nem dos arquivos', async () => {
     const text = (el: HTMLElement) => strip(el)?.querySelector('[role="status"]')?.textContent
-    expect(text(await finished({ ...UNDONE, abandoned: true }))).toBe('Desfazer abandonado; 3 notas estão como antes da operação')
+    expect(text(await finished({ ...UNDONE, abandoned: true }))).toBe('Desfazer abandonado; no que a operação mudou, 3 notas estão como antes')
     cleanup()
-    expect(text(await finished({ ...UNDONE, files: [] }))).toBe('Operação desfeita; 3 notas estão como antes dela')
+    expect(text(await finished({ ...UNDONE, files: [] }))).toBe('Operação desfeita; no que ela mudou, 3 notas estão como antes')
   })
 
   it('parado antes de começar: diz isso, e oferece só o Abandonar, que funciona', async () => {

@@ -10,6 +10,7 @@ import type { RebuildResult } from '@/lib/rebuild'
 import { agePending, forgetOpsState, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from '../lib/property-ops-fixture'
 
 let mockToken: string | undefined
+let displayNames: Record<string, string | null> = {}
 vi.mock('next/headers', () => ({
   cookies: async () => ({
     get: (name: string) => (mockToken !== undefined ? { name, value: mockToken } : undefined),
@@ -29,7 +30,7 @@ vi.mock('@/lib/db', () => ({
   dbGetUserById: (id: number) => Object.values(USERS).find(u => u.id === id),
   dbUserHasVaultAccess: (userId: number) => userId === 2 || userId === 3,
   dbGetUserVaultLevel: (userId: number) => (userId === 2 ? 'editor' : userId === 3 ? 'reader' : null),
-  dbGetDisplayNames: () => ({}),
+  dbGetDisplayNames: () => displayNames,
 }))
 let v: TestVault
 let other: TestVault
@@ -242,7 +243,7 @@ describe('de ponta a ponta', () => {
     expect(p.status).toBe(200)
     expect(p.headers.get('cache-control')).toBe('no-store')
     expect(p.json).toEqual({
-      id, base: BASE, op: RENAME, username: 'ana', at: expect.any(Number),
+      id, base: BASE, op: RENAME, username: 'ana', displayName: null, at: expect.any(Number),
       whole: 3, keys: 0, kept: 0, keptNotes: [], deleted: 0, done: 0, failing: 0,
       files: [{ file: 'base', result: 'same' }, { file: 'types', result: 'back' }, { file: 'config', result: expect.any(String) }],
     })
@@ -313,7 +314,7 @@ describe('recusas', () => {
     const second = await run({ kind: 'create', key: 'mood', format: 'text' })
     const r = await undoIt(first)
     const blockedBy = {
-      id: second, base: BASE, op: { kind: 'create', key: 'mood', format: 'text' }, username: 'ana', at: expect.any(Number),
+      id: second, base: BASE, op: { kind: 'create', key: 'mood', format: 'text' }, username: 'ana', displayName: null, at: expect.any(Number),
     }
     expect([r.status, r.json]).toEqual([409, { error: expect.any(String), code: 'not-latest', blockedBy }])
     const p = await see(first)
@@ -378,6 +379,34 @@ describe('recusas', () => {
     expect(vi.mocked(console.error).mock.calls).toEqual([['[properties] erro na operação de estrutura em "v": EIO']])
     opsErrorResponse(new TypeError(`ruim em ${root}`), 'v')
     expect(vi.mocked(console.error).mock.calls[1]).toEqual(['[properties] erro na operação de estrutura em "v": erro inesperado (TypeError)'])
+  })
+})
+
+describe('nome de exibição', () => {
+  afterEach(() => {
+    displayNames = {}
+  })
+
+  it('vai na prévia, em quem vem antes e nas recusas; sem nome, null; nunca na pendência', async () => {
+    const id = await run()
+    expect((await see(id)).json).toMatchObject({ username: 'ana', displayName: null })
+    displayNames = { ana: 'Ana Lima' }
+    expect((await see(id)).json).toMatchObject({ username: 'ana', displayName: 'Ana Lima' })
+    const newer = await run({ kind: 'create', key: 'mood', format: 'select' })
+    const block = { id: newer, username: 'ana', displayName: 'Ana Lima' }
+    expect((await see(id)).json).toMatchObject({ displayName: 'Ana Lima', refusal: { blockedBy: block } })
+    expect((await undoIt(id)).json).toMatchObject({ code: 'not-latest', blockedBy: block })
+    const c = JSON.parse(v.read('.vaultwright/properties.json'))
+    c.bases[BASE].properties.mood.options = [{ name: 'minha' }]
+    v.write('.vaultwright/properties.json', JSON.stringify(c))
+    expect((await undoIt(newer)).json).toMatchObject({ code: 'settings-changed', preview: { displayName: 'Ana Lima' } })
+  })
+
+  it('nem no estado, nem na pendência de um desfazer parado', async () => {
+    displayNames = { ana: 'Ana Lima' }
+    await stopped()
+    expect(JSON.stringify(await status())).not.toContain('Ana Lima')
+    expect(fs.readFileSync(path.join(root, 'data', 'v', 'pending-operation.json'), 'utf8')).not.toContain('Ana Lima')
   })
 })
 

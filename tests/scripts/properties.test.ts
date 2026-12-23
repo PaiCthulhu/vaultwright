@@ -410,7 +410,7 @@ describe('scripts/properties.ts', () => {
       lines = []
       expect(await cli('undo', id, '--vault', 'v', '--yes', '--user', 'bia')).toBe(0)
       expect(output()).toContain(`Estado: done, desfazer rename "rating" → "nota" em ${BASE}, 4/4 notas`)
-      expect(output()).toContain('  estão como antes da operação: 4')
+      expect(output()).toContain('  estão como antes no que a operação mudou: 4')
       expect(output()).toContain('Build concluído.')
       expect(output()).toContain('  .vaultwright/properties.json: de volta inteiro')
       expect(runRebuild).toHaveBeenCalledTimes(1)
@@ -503,7 +503,7 @@ describe('scripts/properties.ts', () => {
       expect(output()).not.toContain('seriam gravadas')
       lines = []
       expect(await cli('continue', '--vault', 'v', '--yes')).toBe(0)
-      expect(output()).toContain('  estão como antes da operação: 4')
+      expect(output()).toContain('  estão como antes no que a operação mudou: 4')
       expect(v.read('Games/N1.md')).toContain('rating: 1')
     })
 
@@ -541,7 +541,7 @@ describe('scripts/properties.ts', () => {
       lines = []
       expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(0)
       expect(output()).toContain('Desfazer abandonado')
-      expect(output()).toContain('  estão como antes da operação: 1')
+      expect(output()).toContain('  estão como antes no que a operação mudou: 1')
       expect(output()).toContain('  não voltou: Games/N2: Não tratada')
       expect(output()).not.toContain('Operação abandonada')
       expect(output()).not.toContain('ficou sem a operação')

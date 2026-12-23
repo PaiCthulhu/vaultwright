@@ -34,12 +34,15 @@ export interface BlockedBy {
   base: string
   op: PropertyOp | null
   username: string
+  /** O nome de exibição de quem fez; null (ou falta) = sem nome, vale o `username`. */
+  displayName?: string | null
   at: number
 }
 
 /** A prévia de um desfazer, como a rota a entrega e já com o `op` conferido. */
 export type UndoPreviewReply = Omit<UndoPreview, 'op' | 'refusal'> & {
   op: PropertyOp | null
+  displayName?: string | null
   refusal?: { code: string; blockedBy?: BlockedBy }
 }
 
@@ -74,6 +77,7 @@ const optionalCount = (v: unknown): boolean => v === undefined || isCount(v)
 
 const isText = (v: unknown): v is string => typeof v === 'string'
 const optionalText = (v: unknown): boolean => v === undefined || isText(v)
+const optionalName = (v: unknown): boolean => v === null || optionalText(v)
 const optionalFlag = (v: unknown): boolean => v === undefined || typeof v === 'boolean'
 
 // O pedido de uma operação, ou null. O de um desfazer vem do banco do histórico, que pode estar
@@ -94,12 +98,12 @@ const isUndoneFiles = (v: unknown): boolean =>
     optionalFlag(f.partial) && optionalFlag(f.dropsSettings))
 
 function blockedByOf(v: unknown): BlockedBy | undefined {
-  if (!isObject(v) || !isText(v.id) || !isText(v.base) || !isText(v.username) || !isCount(v.at)) return undefined
-  return { id: v.id, base: v.base, op: opOf(v.op), username: v.username, at: v.at }
+  if (!isObject(v) || !isText(v.id) || !isText(v.base) || !isText(v.username) || !optionalName(v.displayName) || !isCount(v.at)) return undefined
+  return { id: v.id, base: v.base, op: opOf(v.op), username: v.username, ...(v.displayName !== undefined && { displayName: v.displayName as string | null }), at: v.at }
 }
 
 export function isUndoPreview(v: unknown): v is UndoPreviewReply {
-  return isObject(v) && isText(v.id) && isText(v.base) && isText(v.username) && isCount(v.at) &&
+  return isObject(v) && isText(v.id) && isText(v.base) && isText(v.username) && optionalName(v.displayName) && isCount(v.at) &&
     [v.whole, v.keys, v.kept, v.deleted, v.done, v.failing].every(isCount) &&
     isKeptNotes(v.keptNotes) && isUndoneFiles(v.files) &&
     (v.refusal === undefined || (isObject(v.refusal) && isText(v.refusal.code)))

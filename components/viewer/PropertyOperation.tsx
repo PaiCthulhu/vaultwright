@@ -17,7 +17,7 @@ import type { CreatableFormat, FailureCode, OpPreview, OpStatus, PropertyOp } fr
 import type { OpStatusReply } from '@/lib/property-ops-api'
 import type { BaseConfigState, ConfigChange } from '@/lib/property-config'
 import {
-  fetchBaseConfig, fetchOperation, patchBaseConfig, previewOp, previewResume, resumeOp, startOp, statusOf, watchOperation,
+  POLL_SLOW_MS, fetchBaseConfig, fetchOperation, patchBaseConfig, previewOp, previewResume, resumeOp, startOp, statusOf, watchOperation,
   type OpsFailure, type OpsResult, type UndoPreviewReply,
 } from '@/lib/property-ops-client'
 import type { BusyOptions } from '@/lib/retry-busy'
@@ -583,37 +583,46 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     refocus.current = strayFocus(stripRef.current)
     cancel()
   }, [flow, runningKey, cancel])
-  // A operação do vault que se conhecia ao pedir a prévia, e se alguma rodou desde então.
+  // A operação do vault que se conhecia ao pedir a prévia, e o estado que segura a recusa e que já se viu.
   const known = ops.status?.id ?? null
-  const askedWith = useRef<{ id: string | null; ran: boolean }>({ id: null, ran: false })
+  const vaultState = ops.status?.state
+  const askedWith = useRef<{ id: string | null; seen?: string }>({ id: null })
   const openUndo = (id: string, from: 'undo' | 'request' | null) => {
     if (from) opener.current = from
     setNotice(null)
     setNoticeFor(undefined)
     openedFor.current = null
     undoOpenedIn.current = runningKey
-    askedWith.current = { id: known, ran: runningKey !== null }
+    askedWith.current = { id: known, seen: vaultState }
     quiet.current = false
     void ask(undoSpec(ops.slug, id) as FlowSpec<OpPreview | UndoPreviewReply>)
   }
-  // A recusa porque outra operação roda vale só enquanto ela roda: quando termina, a prévia é pedida de
-  // novo. Se a releitura já a traz terminada, pede uma vez só: outra recusa igual seria um laço.
-  const refused = flow && isUndoFlow(flow) && flow.phase === 'confirm' && flow.preview?.refusal?.code === 'running' ? flow : null
+  // A recusa porque outra operação roda ou está parada vale só enquanto isso dura: depois, a prévia é
+  // pedida de novo. Se a releitura já não a mostra assim, pede uma vez só: outra recusa igual seria um laço.
+  const refusal = flow && isUndoFlow(flow) && flow.phase === 'confirm' ? flow.preview?.refusal?.code : undefined
+  const holds = refusal === 'running' ? 'running' : refusal === 'pending' ? 'incomplete' : null
   const askedAgain = useRef<string | null>(null)
   useEffect(() => {
     if (!flow) askedAgain.current = null
-    if (!refused) return
-    const id = refused.spec.undoId!
-    if (runningKey !== null) {
-      askedWith.current.ran = true
+    if (!holds) return
+    const id = flow!.spec.undoId!
+    if (vaultState === holds) {
+      askedWith.current.seen = holds
       return
     }
-    const { id: before, ran } = askedWith.current
-    if (!ran && (known === before || askedAgain.current === id)) return
-    askedAgain.current = ran ? null : id
+    const { id: before, seen } = askedWith.current
+    if (seen !== holds && (known === before || askedAgain.current === id)) return
+    askedAgain.current = seen === holds ? null : id
     openUndo(id, null)
     quiet.current = true
   })
+  // Só a que roda é acompanhada; a parada pode ser encerrada noutra aba ou pelo script.
+  const { refresh } = ops
+  useEffect(() => {
+    if (holds !== 'incomplete') return
+    const timer = setInterval(refresh, POLL_SLOW_MS)
+    return () => clearInterval(timer)
+  }, [holds, refresh])
   // A janela do histórico pede a prévia de uma operação (`openUndoPreview`), num bloco que vem fechado.
   const requestRef = useRef<(id: string) => void>(() => {})
   useEffect(() => {
