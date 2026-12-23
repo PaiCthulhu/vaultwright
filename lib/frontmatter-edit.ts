@@ -199,10 +199,16 @@ function readKeyToken(line: string): KeyToken | null {
 const ANCHOR_NAME_STOP = ' \t[]{},'
 const FLOW_INDICATORS = ',[]{}'
 
+/** O que `scanKeyBlock` anota no bloco além da âncora: comentário e etiqueta (`!!str`). */
+export interface BlockMarks {
+  comment: boolean
+  tag: boolean
+}
+
 // Varre o bloco da chave atrás de âncora ou alias em início de nó. `open-quote` = o bloco
 // termina dentro de um texto entre aspas, ou seja, o valor continua além do que este modelo
 // de linhas vê (uma linha de coluna 0 que é texto, não comentário nem chave).
-function scanBlock(block: string[], valueStart: number): 'ok' | 'anchor' | 'open-quote' {
+function scanBlock(block: string[], valueStart: number, marks?: BlockMarks): 'ok' | 'anchor' | 'open-quote' {
   let quote: string | null = null
   let depth = 0 // profundidade de flow: `[` e `{` abertos
   let scalarIndent = -1 // >= 0: dentro de um bloco `|`/`>`, cujas linhas têm recuo maior que este
@@ -235,7 +241,10 @@ function scanBlock(block: string[], valueStart: number): 'ok' | 'anchor' | 'open
         continue
       }
       if (c === ' ' || c === '\t') continue
-      if (c === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) break
+      if (c === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) {
+        if (marks) marks.comment = true
+        break
+      }
       if (start) {
         if ((c === '&' || c === '*') && i + 1 < line.length && !ANCHOR_NAME_STOP.includes(line[i + 1])) return 'anchor'
         if (c === '"' || c === "'") {
@@ -245,10 +254,12 @@ function scanBlock(block: string[], valueStart: number): 'ok' | 'anchor' | 'open
         }
         if ((c === '|' || c === '>') && depth === 0) {
           scalarIndent = owner
+          if (marks && /[ \t]#/.test(line.slice(i))) marks.comment = true
           break
         }
         // Etiqueta (`!t`): a âncora pode vir depois dela, no mesmo nó.
         if (c === '!') {
+          if (marks) marks.tag = true
           while (i + 1 < line.length && !wsOrEnd(line, i + 1)) i++
           continue
         }
@@ -454,11 +465,12 @@ export function keyBlock(model: FrontmatterModel, at: number): { start: number; 
 
 /**
  * Varre as linhas do bloco da chave `at`, do começo até `end` (exclusivo), atrás de âncora ou
- * alias (`anchor`) ou de texto entre aspas que continua além delas (`open-quote`).
+ * alias (`anchor`) ou de texto entre aspas que continua além delas (`open-quote`). `marks`, quando
+ * vem, sai com o que mais o bloco tem; só vale com o resultado `ok`.
  */
-export function scanKeyBlock(model: FrontmatterModel, at: number, end: number): 'ok' | 'anchor' | 'open-quote' {
+export function scanKeyBlock(model: FrontmatterModel, at: number, end: number, marks?: BlockMarks): 'ok' | 'anchor' | 'open-quote' {
   const { lines, keyLines } = model
-  return scanBlock(lines.slice(keyLines[at].index, end).map(content), keyLines[at].prefix.length)
+  return scanBlock(lines.slice(keyLines[at].index, end).map(content), keyLines[at].prefix.length, marks)
 }
 
 /**

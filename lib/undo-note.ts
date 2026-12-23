@@ -8,6 +8,7 @@ import { valueCitesImage } from '@/builder/plugins/properties'
 import { listItem } from '@/builder/property-types'
 import {
   editFrontmatterValue,
+  isPlainMap,
   readFrontmatterData,
   readFrontmatterModel,
   sameYamlValue,
@@ -16,13 +17,15 @@ import {
   type FrontmatterModel,
 } from '@/lib/frontmatter-edit'
 import {
-  commentTail,
   editListItems,
   putKeyBlock,
+  readItemText,
   readKeyBlock,
   readKeyLead,
+  readKeyMarks,
   removeFrontmatterKey,
   renameFrontmatterKey,
+  splitScalar,
 } from '@/lib/frontmatter-structure'
 import { withinLimits } from '@/lib/history-view'
 import { findKey, nfc, sameKey } from '@/lib/nfc'
@@ -146,6 +149,33 @@ function removeEntry(before: Note, after: Note, current: Note, key: string): Not
   return finish(current, r.ok && !before.hasFrontmatter ? { ok: true, text: dropEmptyFrontmatter(r.text) } : r)
 }
 
+const DATE_TEXT = /\d{4}-\d{1,2}-\d{1,2}(?:[Tt \t]+\d[^\s,\]}"']*)?/g
+
+// O valor da entrada para comparar: os textos em NFC, como a operação compara. As datas entram como
+// estão escritas, porque o valor lido não diz se havia hora; um inteiro grande demais, que o número
+// arredonda, não é igual a nada.
+function comparable(value: unknown, block: string): unknown {
+  const dates: string[] = []
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') return nfc(v)
+    if (typeof v === 'number') return Number.isInteger(v) && !Number.isSafeInteger(v) ? Symbol() : v
+    if (v instanceof Date) dates.push(...(dates.length === 0 ? (block.match(DATE_TEXT) ?? ['']) : []))
+    if (Array.isArray(v)) return v.map(walk)
+    if (isPlainMap(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]))
+    return v
+  }
+  return [walk(value), dates]
+}
+
+// A entrada de agora é a de `other` escrita de outro jeito? O painel de propriedades do Obsidian
+// regrava o frontmatter inteiro quando uma propriedade muda, e isso não é edição das outras. Só com o
+// mesmo valor do mesmo tipo, e sem nada que o valor não mostre: comentário, âncora, alias, etiqueta.
+function rewritten(current: Note, key: string, now: string, other: Note, otherKey: string, block: string): boolean {
+  if (nfc(key) !== nfc(otherKey)) return false
+  if (!sameYamlValue(comparable(current.data[key], now), comparable(other.data[otherKey], block))) return false
+  return [readKeyMarks(current.text, key), readKeyMarks(other.text, otherKey)].every((m) => m !== null && !m.comment && !m.tag)
+}
+
 // Criar, duplicar, trocar o formato, excluir e as opções: a entrada de `key` volta ao texto de
 // antes se ainda é a que a operação deixou. null = foi editada depois.
 function restoreEntry(before: Note, after: Note, current: Note, key: string): NoteUndo | null {
@@ -172,7 +202,10 @@ function restoreEntry(before: Note, after: Note, current: Note, key: string): No
   const now = readKeyBlock(current.text, is[0])
   if (now === null) return null
   if (old !== null && sameText(now, old)) return SAME
-  if (done === null || !sameText(now, done)) return null
+  if (done === null || !sameText(now, done)) {
+    if (old !== null && rewritten(current, is[0], now, before, was[0], old)) return SAME
+    if (done === null || !rewritten(current, is[0], now, after, left[0], done)) return null
+  }
   if (old === null) return removeEntry(before, after, current, is[0])
   return finish(current, putKeyBlock(current.text, was[0], withCurrentEol(old, before, current), null))
 }
@@ -206,18 +239,6 @@ function optionText(raw: unknown): string | null {
 
 const itemsOf = (raw: unknown): unknown[] => (Array.isArray(raw) ? raw : raw === null || raw === undefined ? [] : [raw])
 
-// Numa nota gravada duas vezes com uma edição no meio, essa edição pode ter sido na própria opção (é
-// o que faz a operação gravar de novo). O que a operação deixou é o valor de antes com a opção
-// trocada, ou sem ela? Se não, o texto de antes apagaria a edição.
-function onlyOptionChanged(before: Note, after: Note, plan: UndoPlan): boolean {
-  const [was, left] = [before, after].map((note) => itemsOf(note.data[variants(note, plan.key)[0]]).map(optionText))
-  const to = plan.kind === 'rename-option' ? plan.to! : null
-  const rest = (list: (string | null)[]) => list.filter((t) => t !== plan.option && t !== to)
-  return sameYamlValue(rest(was), rest(left)) && (to === null || left.includes(to)) && !left.includes(plan.option!)
-}
-
-const HAS_COMMENT = /(^|[ \t])#/m
-
 // A chave foi editada depois: o nome antigo volta onde o valor de agora tem o novo, e o resto do
 // valor fica. O que perderia um comentário ou não se reescreve é recusado.
 function restoreOption(before: Note, current: Note, plan: UndoPlan): NoteUndo {
@@ -233,20 +254,24 @@ function restoreOption(before: Note, current: Note, plan: UndoPlan): NoteUndo {
   const raw = current.data[key]
   const texts = itemsOf(raw).map(optionText)
   if (!texts.includes(to)) return texts.includes(plan.option!) ? SAME : EDITED
-  // Na grafia que a nota tinha (forma Unicode, espaços).
-  const written = old.find((item) => optionText(item) === plan.option)
-  const name = typeof written === 'string' ? written : plan.option!
+  // O item que a nota tinha: um texto na mesma grafia (forma Unicode, espaços); um número, booleano ou
+  // data com o texto YAML de antes, para não virar texto.
+  const at = old.findIndex((item) => optionText(item) === plan.option)
+  if (at < 0) return UNSAFE
+  const name = old[at]
+  const written = typeof name === 'string' ? yamlString(name) : readItemText(before.text, was, at)
+  if (written === null) return UNSAFE
 
   let placed = texts.includes(plan.option!)
   const edits = new Map<number, string | null>()
   texts.forEach((t, i) => {
     if (t !== to) return
-    edits.set(i, placed ? null : name)
+    edits.set(i, placed ? null : written)
     placed = true
   })
   const next = itemsOf(raw).flatMap((item, i) => {
     const edit = edits.get(i)
-    return edit === undefined ? [item] : edit === null ? [] : [edit]
+    return edit === undefined ? [item] : edit === null ? [] : [name]
   })
   const value = Array.isArray(raw) ? next : name
   // Como na operação: o valor que ela grava não passa a citar imagem do vault.
@@ -254,28 +279,28 @@ function restoreOption(before: Note, current: Note, plan: UndoPlan): NoteUndo {
 
   const block = readKeyBlock(current.text, key)
   if (block === null) return UNSAFE
-  if (!Array.isArray(raw)) return finish(current, restoreScalar(current, key, block, name))
-  const r = editListItems(current.text, key, edits, true)
+  if (!Array.isArray(raw)) return finish(current, restoreScalar(current, key, block, name, written))
+  const r = editListItems(current.text, key, edits, { text: written, value: name })
   if (r.ok || r.reason !== 'unsupported') return finish(current, r)
   // Lista em flow ou item em várias linhas: regravada em bloco, como a operação faz.
-  if (HAS_COMMENT.test(lf(block)) || !next.every((item) => typeof item === 'string')) return UNSAFE
+  if (readKeyMarks(current.text, key)?.comment !== false || !next.every((item) => typeof item === 'string')) return UNSAFE
   return finish(current, editFrontmatterValue(current.text, key, { type: 'multitext', value: next as string[] }))
 }
 
 // Troca um valor solto deixando os comentários da entrada.
-function restoreScalar(current: Note, key: string, block: string, name: string): EditResult {
+function restoreScalar(current: Note, key: string, block: string, name: unknown, written: string): EditResult {
   const { prefix } = current.model!.keyLines.find((k) => k.key === key)!
   const end = block.indexOf('\n') + 1
   const eol = block[end - 2] === '\r' ? '\r\n' : '\n'
-  const tail = commentTail(block.slice(prefix.length, end - eol.length))
-  if (tail !== null) {
-    const r = putKeyBlock(current.text, key, `${prefix} ${yamlString(name)}${tail}${eol}${block.slice(end)}`, null)
+  const split = splitScalar(block.slice(prefix.length, end - eol.length))
+  if (split !== null) {
+    const r = putKeyBlock(current.text, key, `${prefix} ${written}${split.tail}${eol}${block.slice(end)}`, null)
     if (r.ok) {
       const reread = readFrontmatterData(r.text)
       if (reread.ok && sameYamlValue(reread.data[key], name)) return r
     }
   }
-  if (HAS_COMMENT.test(lf(block))) return { ok: false, reason: 'unsupported' }
+  if (typeof name !== 'string' || readKeyMarks(current.text, key)?.comment !== false) return { ok: false, reason: 'unsupported' }
   return editFrontmatterValue(current.text, key, { type: 'text', value: name })
 }
 
@@ -285,8 +310,8 @@ function restoreScalar(current: Note, key: string, block: string, name: string):
  * O que a nota passa a ser ao desfazer a operação: `before` e `after` são os bytes de antes e de
  * depois dela, `current` os de agora. A ordem das chaves, que a operação também pode ter mudado, só
  * volta na nota que volta inteira. `mixed`: a operação gravou a nota duas vezes com a edição de
- * outra pessoa no meio, que `before` não tem; aí a nota nunca volta inteira, só por chave, e
- * ao trocar o formato ou excluir a chave também não volta.
+ * outra pessoa no meio, que `before` não tem; aí a nota nunca volta inteira, e o texto de
+ * antes só volta onde não trocaria calado essa edição.
  */
 export function undoNote(before: Buffer, after: Buffer, current: Buffer, plan: UndoPlan, mixed = false): NoteUndo {
   if (current.equals(before)) return SAME
@@ -306,16 +331,13 @@ export function undoNote(before: Buffer, after: Buffer, current: Buffer, plan: U
     case 'create':
       return restoreEntry(was, left, is, plan.key) ?? EDITED
     case 'retype':
-    case 'delete': {
-      // A operação só grava a nota de novo quando a própria chave mudou no meio (voltou, ou ganhou
-      // outro valor): o texto de antes trocaria calado o que foi digitado ali.
-      const r = restoreEntry(was, left, is, plan.key) ?? EDITED
-      return mixed && r.kind === 'keys' ? EDITED : r
-    }
+    case 'delete':
     case 'rename-option':
     case 'delete-option': {
+      // Nestas, a operação só grava a nota de novo quando a própria chave mudou no meio (voltou, ganhou
+      // outro valor ou a opção de novo): o texto de antes trocaria calado o que foi digitado ali.
       const r = restoreEntry(was, left, is, plan.key)
-      if (r !== null && !(mixed && r.kind === 'keys' && !onlyOptionChanged(was, left, plan))) return r
+      if (r !== null && !(mixed && r.kind === 'keys')) return r
       return plan.kind === 'rename-option' ? restoreOption(was, is, plan) : EDITED
     }
   }

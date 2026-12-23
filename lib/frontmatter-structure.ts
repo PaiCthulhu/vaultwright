@@ -19,6 +19,7 @@ import {
   sameYamlValue,
   scanKeyBlock,
   yamlString,
+  type BlockMarks,
   type EditNext,
   type EditRefusal,
   type EditResult,
@@ -372,6 +373,18 @@ export function readKeyBlock(text: string, key: string): string | null {
   return lines.slice(keyLines[at].index, end).join('')
 }
 
+/** Se a entrada de `key` tem comentário ou etiqueta; null nos casos do `readKeyBlock`. */
+export function readKeyMarks(text: string, key: string): BlockMarks | null {
+  const read = readFrontmatterModel(text)
+  if (!read.ok) return null
+  const name = findKey(read.model.keyLines.map((k) => k.key), key)
+  if (name === undefined) return null
+  const at = read.model.keyLines.findIndex((k) => k.key === name)
+  const end = entryEnd(read.model, at)
+  const marks: BlockMarks = { comment: false, tag: false }
+  return end !== null && scanKeyBlock(read.model, at, end, marks) === 'ok' ? marks : null
+}
+
 /**
  * O que há entre a entrada anterior (ou a abertura) e a de `key` (achada pelo `findKey`): brancas
  * e comentários de coluna 0, '' sem nada. null nos casos do `readKeyBlock`, menos âncora e alias.
@@ -410,8 +423,8 @@ function readEntry(block: string, key: string): { ok: true; values: unknown[] } 
  * Põe `block`, o texto exato de uma entrada (`readKeyBlock`), no lugar da entrada de `key`, em
  * qualquer grafia que a nota a tenha, ou, sem ela, depois da entrada de `after` (null = antes da
  * primeira chave; uma chave que a nota não tem = no fim). `lead` são as brancas e os comentários de
- * coluna 0 que havia em cima da entrada (`readKeyLead`): ela entra depois deles, e se havia
- * comentário e ele não está mais ali, recusa. Sem frontmatter, cria o bloco antes do corpo. Recusa
+ * coluna 0 que havia em cima da entrada (`readKeyLead`): ela entra depois deles; se havia
+ * comentário e agora há outro ali, recusa. Sem frontmatter, cria o bloco antes do corpo. Recusa
  * `duplicate-key` quando a nota tem mais de uma grafia da chave, e as recusas da edição.
  */
 export function putKeyBlock(text: string, key: string, block: string, after: string | null, lead?: string): EditResult {
@@ -457,7 +470,7 @@ export function putKeyBlock(text: string, key: string, block: string, after: str
       const above = lead.replace(/\r\n/g, '\n').match(LINES) ?? []
       const there = lines.slice(gapStart, gapEnd).map((line) => line.replace(/\r\n$/, '\n'))
       if (above.every((line, i) => line === there[i])) from += above.length
-      else if (!above.every(isBlank)) return refuse('unsupported')
+      else if (!above.every(isBlank) && !there.every(isBlank)) return refuse('unsupported')
     }
     to = from
     order.splice(at + 1, 0, key)
@@ -476,17 +489,17 @@ export function putKeyBlock(text: string, key: string, block: string, after: str
 const KEY_LINE_REST = /^(?:[ \t]+(?:#.*)?)?$/
 const ITEM_LINE = /^[ \t]*-(?:[ \t].*)?$/
 
-// O que vem depois do `:` ou do `-` quando é um escalar numa linha só, entre aspas ou simples; o grupo
-// é o fim da linha, com o comentário se houver. Etiqueta, âncora, bloco e flow não casam.
-const SCALAR_REST = /^[ \t]+(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#&*!|>%@`[{].*?)([ \t]+#.*|[ \t]*)$/
+// O que vem depois do `:` ou do `-` quando é um escalar numa linha só, entre aspas ou simples; o primeiro
+// grupo é o escalar, e o segundo, o fim da linha, com o comentário se houver. Etiqueta, âncora, bloco e flow não casam.
+const SCALAR_REST = /^[ \t]+("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#&*!|>%@`[{].*?)([ \t]+#.*|[ \t]*)$/
 
 /**
- * O comentário de fim de linha depois de um escalar, com os espaços antes dele ('' sem comentário).
- * `rest` é o que vem depois do `:` ou do `-`, sem a quebra. null = a linha tem outra forma.
+ * Um escalar como está escrito e o comentário de fim de linha depois dele, com os espaços antes (''
+ * sem comentário). `rest` é o que vem depois do `:` ou do `-`, sem a quebra. null = outra forma.
  */
-export function commentTail(rest: string): string | null {
+export function splitScalar(rest: string): { scalar: string; tail: string } | null {
   const m = SCALAR_REST.exec(rest)
-  return m === null ? null : m[1].trimEnd()
+  return m === null ? null : { scalar: m[1], tail: m[2].trimEnd() }
 }
 
 // Uma linha de item lida sozinha: a lista de um item só, ou null quando não é isso.
@@ -500,20 +513,43 @@ function readItemLine(line: string): unknown[] | null {
 }
 
 /**
+ * O item `index` da lista de `key` (exata), ou o valor solto dela, como está escrito no arquivo,
+ * sem o comentário. null quando ele não está numa linha só, sozinho (lista em flow, por exemplo).
+ */
+export function readItemText(text: string, key: string, index: number): string | null {
+  const read = readFrontmatterModel(text)
+  const block = readKeyBlock(text, key)
+  if (!read.ok || block === null) return null
+  const value = read.model.data[key]
+  const { prefix } = read.model.keyLines.find((k) => k.key === key)!
+  const lines = block.replace(/\r\n/g, '\n').split('\n')
+  let rest: string | undefined
+  if (Array.isArray(value)) {
+    const items = lines.slice(1).filter((line) => ITEM_LINE.test(line))
+    if (items.length === value.length) rest = items[index].replace(/^[ \t]*-/, '')
+  } else rest = lines[0].slice(prefix.length)
+  const split = rest === undefined ? null : splitScalar(rest)
+  if (split === null) return null
+  const alone = readItemLine(`- ${split.scalar}`)
+  return alone !== null && sameYamlValue(alone[0], Array.isArray(value) ? value[index] : value) ? split.scalar : null
+}
+
+/**
  * Troca ou tira itens da lista de `key` (exata), linha por linha: `edits` leva a posição do item
  * na lista ao texto novo (gravado como `yamlString`) ou a null, que o tira. Os outros itens ficam
  * como estão escritos (aspas, números, datas, comentários); a linha do item trocado é escrita de
  * novo, e o comentário de fim de linha dela sai junto. Só sabe reescrever a lista em bloco
  * com um item por linha (`  - x`): outra forma (lista em flow, item em várias linhas, linha que
  * não é item nem comentário) é `unsupported`, e o valor que não é lista também. A lista que fica
- * vazia vira `key: []`, como na edição de valor. Com `keepComments` (só ao desfazer), o comentário de
- * fim de linha do item trocado fica, e é `unsupported` o que perderia um comentário.
+ * vazia vira `key: []`, como na edição de valor. Com `written` (só ao desfazer), o item trocado
+ * é escrito com esse texto YAML, que vale `value`, em vez do de `edits`; o comentário de fim de linha
+ * dele fica, e é `unsupported` o que perderia um comentário.
  */
 export function editListItems(
   text: string,
   key: string,
   edits: ReadonlyMap<number, string | null>,
-  keepComments = false,
+  written?: { text: string; value: unknown },
 ): EditResult {
   const read = readFrontmatterData(text)
   if (!read.ok) return refuse(read.reason)
@@ -523,7 +559,7 @@ export function editListItems(
   const next: unknown[] = []
   list.forEach((item, i) => {
     if (!edits.has(i)) next.push(item)
-    else if (edits.get(i) !== null) next.push(edits.get(i))
+    else if (edits.get(i) !== null) next.push(written ? written.value : edits.get(i))
   })
   if (next.length === 0) return editFrontmatterValue(text, key, { type: 'multitext', value: [] })
 
@@ -550,10 +586,10 @@ export function editListItems(
     else {
       const to = edits.get(item)
       const indent = /^[ \t]*/.exec(body)![0]
-      const tail = keepComments ? commentTail(body.slice(indent.length + 1)) : ''
-      if (tail === null) return refuse('unsupported')
+      const tail = written ? splitScalar(body.slice(indent.length + 1))?.tail : ''
+      if (tail === undefined) return refuse('unsupported')
       if (to !== null && to !== undefined) {
-        out.push(`${indent}- ${yamlString(to)}${tail}${eolOf(lines[i]) || model.eol}`)
+        out.push(`${indent}- ${written ? written.text : yamlString(to)}${tail}${eolOf(lines[i]) || model.eol}`)
       } else if (tail !== '') return refuse('unsupported')
     }
     item++
