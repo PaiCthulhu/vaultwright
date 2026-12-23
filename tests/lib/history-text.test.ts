@@ -36,7 +36,7 @@ describe('origem', () => {
     [{ source: 'app' }, 'pelo app'],
     [{ source: 'external' }, 'fora do app'],
     [{ source: 'operation', username: 'ana' }, 'operação em massa · ana'],
-    [{ source: 'undo', username: 'ana' }, 'operação desfeita · ana'],
+    [{ source: 'undo', username: 'ana' }, 'operação em massa desfeita · ana'],
     [{ source: 'restore', username: 'ana' }, 'restauração · ana'],
     [{ source: 'baseline' }, 'início do histórico'],
     [{ source: 'outra' as VersionItem['source'] }, 'outra origem'],

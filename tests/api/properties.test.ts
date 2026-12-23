@@ -1157,8 +1157,8 @@ describe('erros', () => {
   })
 
   it.each([
-    ['âncora no alvo', 'status: &s ok', 'A propriedade usa âncora ou alias do YAML e não pode ser reescrita'],
-    ['alias no alvo', 'base: &b ok\nstatus: *b', 'A propriedade usa âncora ou alias do YAML e não pode ser reescrita'],
+    ['âncora no alvo', 'status: &s ok', 'A propriedade usa uma âncora do YAML, ou uma referência a uma, e não pode ser reescrita'],
+    ['alias no alvo', 'base: &b ok\nstatus: *b', 'A propriedade usa uma âncora do YAML, ou uma referência a uma, e não pode ser reescrita'],
   ])('frontmatter que não se reescreve (%s): 422, sem gravar', async (_, line, error) => {
     const text = NOTE_TEXT.replace('status: ok', line)
     write(`${NOTE}.md`, text)
@@ -1170,12 +1170,12 @@ describe('erros', () => {
   })
 
   it.each([
-    ['sem frontmatter', 'status: ok\n', 'A nota não tem frontmatter'],
-    ['YAML quebrado', '---\nstatus: [\n---\n', 'O frontmatter da nota não pôde ser lido'],
-    ['chave repetida', '---\nstatus: ok\nstatus: ok\n---\n', 'O frontmatter da nota tem chave repetida'],
-    ['outro motor', '---js\n{ status: "ok" }\n---\n', 'O frontmatter da nota não pôde ser lido'],
-    ['lista em vez de mapa', '---\n- status\n---\n', 'O frontmatter da nota não é um mapa de propriedades'],
-    ['aliases demais', `---\nstatus: ok\na: &a x\nl:\n${'  - *a\n'.repeat(21)}---\n`, 'O frontmatter da nota é pesado demais para o app editar: texto ou aliases demais'],
+    ['sem frontmatter', 'status: ok\n', 'A nota não tem propriedades'],
+    ['YAML quebrado', '---\nstatus: [\n---\n', 'As propriedades da nota não puderam ser lidas'],
+    ['chave repetida', '---\nstatus: ok\nstatus: ok\n---\n', 'A nota tem uma propriedade repetida'],
+    ['outro motor', '---js\n{ status: "ok" }\n---\n', 'As propriedades da nota não puderam ser lidas'],
+    ['lista em vez de mapa', '---\n- status\n---\n', 'O bloco de propriedades da nota não é uma lista de nomes e valores'],
+    ['aliases demais', `---\nstatus: ok\na: &a x\nl:\n${'  - *a\n'.repeat(21)}---\n`, 'As propriedades da nota são pesadas demais para o app editar: texto ou referências do YAML demais'],
   ])('frontmatter ilegível no disco (%s): 422, sem gravar', async (_, text, error) => {
     write(`${NOTE}.md`, text)
     const res = await edit('status', 'novo', 'ok')
@@ -1504,7 +1504,7 @@ describe('chave gerida pela base que a nota não tem (missing)', () => {
 
   it.each([
     ['manageProperties desligado', A, 'prazo', '2024-02-03', 'A propriedade não existe na nota', false],
-    ['manageProperties desligado, sem frontmatter', B, 'status', 'todo', 'A nota não tem frontmatter', false],
+    ['manageProperties desligado, sem frontmatter', B, 'status', 'todo', 'A nota não tem propriedades', false],
     ['chave que a base não gere', A, 'outra', 'x', 'A propriedade não existe na nota', true],
     ['chave escondida', A, 'cover', 'x', 'Esta propriedade não se edita', true],
     ['chave somente leitura', A, 'ID', 'x', 'A propriedade é somente leitura', true],

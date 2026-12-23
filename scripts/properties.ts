@@ -104,7 +104,7 @@ function printStatus(out: Out, s: OpStatus): void {
 
 const KEPT: Record<KeptNote['reason'], string> = {
   'key-edited': 'a propriedade foi editada depois',
-  unreadable: 'o frontmatter não se lê',
+  unreadable: 'as propriedades não se leem',
   unsafe: 'não dá para voltar com segurança',
   hidden: 'o app não vê mais a nota',
 }

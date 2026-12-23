@@ -30,7 +30,7 @@ describe.each(['nested', 'self-list', 'self-map'])('frontmatter que se expande d
   it.each(['edit', 'edit-other'])('API de propriedade (%s): 422 com o motivo, sem gravar', route => {
     const r = call(kind, route)
     expect(r).toMatchObject({
-      status: 422, same: true, json: { error: 'O frontmatter da nota é pesado demais para o app editar: texto ou aliases demais' },
+      status: 422, same: true, json: { error: 'As propriedades da nota são pesadas demais para o app editar: texto ou referências do YAML demais' },
     })
     expect(r.ms).toBeLessThan(3_000)
   }, 90_000)

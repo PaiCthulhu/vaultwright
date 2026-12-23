@@ -90,14 +90,14 @@ export const propertyHooks: { beforeCommit: CommitHook; afterCommit: CommitHook 
 
 // A mensagem de cada recusa do `lib/frontmatter-edit.ts`.
 const REFUSAL_MESSAGES: Record<EditRefusal, string> = {
-  'no-frontmatter': 'A nota não tem frontmatter',
-  'too-heavy': 'O frontmatter da nota é pesado demais para o app editar: texto ou aliases demais',
-  unreadable: 'O frontmatter da nota não pôde ser lido',
-  'duplicate-key': 'O frontmatter da nota tem chave repetida',
-  'not-a-map': 'O frontmatter da nota não é um mapa de propriedades',
+  'no-frontmatter': 'A nota não tem propriedades',
+  'too-heavy': 'As propriedades da nota são pesadas demais para o app editar: texto ou referências do YAML demais',
+  unreadable: 'As propriedades da nota não puderam ser lidas',
+  'duplicate-key': 'A nota tem uma propriedade repetida',
+  'not-a-map': 'O bloco de propriedades da nota não é uma lista de nomes e valores',
   'missing-key': 'A propriedade não existe na nota',
-  anchor: 'A propriedade usa âncora ou alias do YAML e não pode ser reescrita',
-  unsupported: 'O frontmatter desta nota tem uma forma que não dá para reescrever com segurança',
+  anchor: 'A propriedade usa uma âncora do YAML, ou uma referência a uma, e não pode ser reescrita',
+  unsupported: 'As propriedades desta nota estão escritas de uma forma que não dá para reescrever com segurança',
   'verify-failed': 'A gravação foi cancelada: o resultado não conferiu',
 }
 
