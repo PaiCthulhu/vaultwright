@@ -480,6 +480,19 @@ describe('arquivo', () => {
     }
   })
 
+  it('.gitignore só para leitura, que nem o banco ignora: o banco não abre', () => {
+    const file = path.join(dir(), '.gitignore')
+    fs.mkdirSync(dir())
+    fs.writeFileSync(file, 'outra coisa\n')
+    fs.chmodSync(file, 0o444)
+    try {
+      unavailable(() => write(h => h.live()))
+      expect(fs.existsSync(historyFile(vault))).toBe(false)
+    } finally {
+      fs.chmodSync(file, 0o666)
+    }
+  })
+
   it('.gitignore que não se cria: o banco não abre', () => {
     const create = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {
       throw Object.assign(new Error('EPERM'), { code: 'EPERM' })

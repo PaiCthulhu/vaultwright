@@ -240,7 +240,7 @@ function existingFile(vaultPath: string): string | null {
 
 // O caminho do banco para gravar, com a pasta pronta. O `.gitignore` é conferido em toda
 // abertura e vem antes do banco, para o git do vault nunca chegar a vê-lo; se ele não puder
-// ser criado, o banco não abre.
+// ignorar o banco, ele não abre.
 function writableFile(vaultPath: string): string {
   const realRoot = fs.realpathSync.native(vaultPath)
   const dir = path.join(vaultPath, DIR)
@@ -258,8 +258,9 @@ function writableFile(vaultPath: string): string {
   return real
 }
 
-// O que já existe e não se deixa mudar (só para leitura, por exemplo) é do dono do vault: a linha que
-// falta vira um aviso, um por processo, e o histórico segue.
+// A linha de antes, que ignora o banco mas não as cópias dele. Num arquivo que a tem e não se deixa mudar
+// (só para leitura, por exemplo), a nova que falta vira um aviso, um por processo, e o histórico segue.
+const OLD_IGNORE_LINE = 'history.db*'
 const unwritable = new Set<string>()
 
 function ignoreHistory(file: string): void {
@@ -269,12 +270,14 @@ function ignoreHistory(file: string): void {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
   }
+  const text = fs.readFileSync(file, 'utf8')
+  const has = (wanted: string) => text.replace(/^\uFEFF/, '').split(/\r?\n/).some(line => line.trimEnd() === wanted)
+  if (has(IGNORE_LINE)) return
   try {
-    const text = fs.readFileSync(file, 'utf8')
-    if (text.replace(/^\uFEFF/, '').split(/\r?\n/).some(line => line.trimEnd() === IGNORE_LINE)) return
     const eol = text.includes('\r\n') ? '\r\n' : '\n'
     fs.appendFileSync(file, `${text === '' || text.endsWith('\n') ? '' : eol}${IGNORE_LINE}${eol}`)
   } catch (e) {
+    if (!has(OLD_IGNORE_LINE)) throw e
     if (unwritable.has(file)) return
     unwritable.add(file)
     console.warn(`[history] a linha ${IGNORE_LINE} não entrou no .gitignore de .vaultwright: ${(e as NodeJS.ErrnoException).code ?? 'erro inesperado'}`)
