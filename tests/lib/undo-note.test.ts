@@ -530,6 +530,8 @@ describe('excluir: o comentário de cima da chave está em outro lugar', () => {
     ['comentário levado para cima da vizinha', MIDDLE, '---\n# de b\nc: 3\na: 1\n---\n'],
     ['CRLF e espaço no fim do comentário', MIDDLE, '---\r\na: 1\r\nnova: 9\r\n# de b \r\nc: 3\r\n---\r\n'],
     ['era a primeira chave, e o comentário desceu', FIRST, '---\nc: 3\n# de b\nnova: 9\n---\n'],
+    ['comentário recuado em cima da primeira chave', '---\n  # de b\nb: 2\nc: 3\n---\n', '---\n  # de b\nnova: 9\nc: 3\n---\n'],
+    ['comentário recuado, com a chave nova por cima', '---\n  # de b\nb: 2\nc: 3\n---\n', '---\nnova: 9\n  # de b\nc: 3\n---\n'],
     ['só um dos dois comentários ficou', '---\na: 1\n# um\n# dois\nb: 2\nc: 3\n---\n', '---\na: 1\nc: 3\n# dois\n---\n'],
   ])('%s: fica', (_name, before, now) => {
     expect(undo(before, run(before, plan), now, plan)).toEqual(UNSAFE)

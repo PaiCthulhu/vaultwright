@@ -474,7 +474,7 @@ export function putKeyBlock(text: string, key: string, block: string, after: str
       else if (!above.every(isBlank)) {
         // O comentário dela saiu da nota (uma regravação tira todos) ou só está noutro lugar, em cima
         // de outra chave? Só no primeiro caso a entrada volta sem ele.
-        const comments = new Set(lines.slice(1, close).filter((line) => line[0] === '#').map((line) => line.trimEnd()))
+        const comments = new Set(lines.slice(1, close).filter((line) => /^[ \t]*#/.test(line)).map((line) => line.trimEnd()))
         if (!there.every(isBlank) || above.some((line) => comments.has(line.trimEnd()))) return refuse('unsupported')
       }
     }
