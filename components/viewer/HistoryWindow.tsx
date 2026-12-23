@@ -268,7 +268,10 @@ function VersionLine({ version, oldest, isCurrent }: { version: VersionItem; old
 
 // ─── Uma metade ───────────────────────────────────────────────────────────────
 
-function Half({ side, label, note, contentKey, single = false, result, differs, errorKey }: {
+// Uma versão sem conteúdo, ou com ele danificado: pedir de novo dá o mesmo.
+const FINAL_ERRORS = new Set(['history.error.no-content', 'history.error.damaged'])
+
+function Half({ side, label, note, contentKey, single = false, result, differs, errorKey, onRetry }: {
   side: 'version' | 'current'
   label: string
   /** Um recado curto ao lado do rótulo. */
@@ -278,10 +281,10 @@ function Half({ side, label, note, contentKey, single = false, result, differs, 
   /** null = carregando. */
   result: HistoryResult<VersionView> | null
   differs: ReadonlySet<string>
-  /** Um texto no lugar do que a falha diria. */
+  /** Um texto no lugar do que a falha diria, e que não se resolve tentando de novo. */
   errorKey?: string
+  onRetry: () => void
 }) {
-  const { t } = useI18n()
   return (
     <section
       className={`vault-history-half${single ? ' is-single' : ''}`} data-side={side} aria-label={label}
@@ -289,7 +292,12 @@ function Half({ side, label, note, contentKey, single = false, result, differs, 
     >
       <p className="vault-history-label">{note ? `${label} · ${note}` : label}</p>
       {result === null ? <Loading /> : null}
-      {result?.ok === false ? <p className="vault-history-message" role="alert">{t(errorKey ?? result.errorKey)}</p> : null}
+      {result?.ok === false ? (
+        <Failure
+          errorKey={errorKey ?? result.errorKey}
+          onRetry={errorKey !== undefined || FINAL_ERRORS.has(result.errorKey) ? undefined : onRetry}
+        />
+      ) : null}
       <HistoryFrame title={label} contentKey={contentKey} single={single} loading={<Loading />}>
         {result?.ok ? <HistoryNote key={contentKey} rendered={result.data.rendered} differs={differs} /> : null}
       </HistoryFrame>
@@ -306,12 +314,12 @@ function Loading() {
   )
 }
 
-function ListFailure({ errorKey, onRetry }: { errorKey: string; onRetry: () => void }) {
+function Failure({ errorKey, onRetry }: { errorKey: string; onRetry?: () => void }) {
   const { t } = useI18n()
   return (
     <div className="vault-history-message" role="alert">
       <p>{t(errorKey)}</p>
-      <button type="button" className="vault-history-btn" onClick={onRetry}>{t('history.retry')}</button>
+      {onRetry ? <button type="button" className="vault-history-btn" onClick={onRetry}>{t('history.retry')}</button> : null}
     </div>
   )
 }
@@ -481,19 +489,19 @@ function NoteHistory({ slug, opener, path, title, onClose, onRestored, onUndoOpe
             </div>
             <div className="vault-history-halves">
               {selected !== null ? (
-                <Half contentKey={String(selected)} side="version" label={label} result={version.result} differs={differs} />
+                <Half contentKey={String(selected)} side="version" label={label} result={version.result} differs={differs} onRetry={version.reload} />
               ) : null}
               <Half
                 side="current" contentKey="current" label={t('history.current')} single={selected === null}
                 note={list && selected === null && versions.length > 0 ? t('history.onlyCurrent') : undefined}
                 result={current.result} differs={differs}
-                errorKey={gone ? 'history.noCurrent' : undefined}
+                errorKey={gone ? 'history.noCurrent' : undefined} onRetry={current.reload}
               />
             </div>
           </div>
           <div className="vault-history-list">
             {first.result === null ? <Loading /> : null}
-            {first.result?.ok === false ? <ListFailure errorKey={first.result.errorKey} onRetry={first.reload} /> : null}
+            {first.result?.ok === false ? <Failure errorKey={first.result.errorKey} onRetry={first.reload} /> : null}
             {list && versions.length === 0 ? <p className="vault-history-message">{t('history.empty')}</p> : null}
             {list && versions.length > 0 ? (
               <>
@@ -570,7 +578,7 @@ function DeletedNotes({ slug, opener, onClose, onRestored }: WindowProps) {
             <div className="vault-history-halves">
               {note ? (
                 <Half
-                  contentKey={deletedId(note)} side="version" single result={version.result} differs={NO_KEYS}
+                  contentKey={deletedId(note)} side="version" single result={version.result} differs={NO_KEYS} onRetry={version.reload}
                   label={[note.title, folderOf(note.path), `${dayLabel(t, locale, note.at, now)}, ${timeLabel(locale, note.at)}`]
                     .filter(Boolean).join(' · ')}
                 />
@@ -579,7 +587,7 @@ function DeletedNotes({ slug, opener, onClose, onRestored }: WindowProps) {
           </div>
           <div className="vault-history-list">
             {list.result === null ? <Loading /> : null}
-            {list.result?.ok === false ? <ListFailure errorKey={list.result.errorKey} onRetry={list.reload} /> : null}
+            {list.result?.ok === false ? <Failure errorKey={list.result.errorKey} onRetry={list.reload} /> : null}
             {notes?.length === 0 ? <p className="vault-history-message">{t('history.deletedEmpty')}</p> : null}
             {notes && notes.length > 0 ? (
               <DayList

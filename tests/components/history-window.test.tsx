@@ -29,7 +29,7 @@ const row = (key: string, value: string, over: Partial<Row> = {}): Row => ({ key
 const view = (id: number | null, body: string, props: Row[] = [], over: Partial<VersionView> = {}): VersionView => ({
   version: id === null ? null : item(id),
   rendered: {
-    title: 'Minha Nota', css: '', removed: [], raw: null, properties: props,
+    title: 'Minha Nota', css: '', raw: null, properties: props,
     html: '<article class="vault-content"><h1 class="vault-page-title">Minha Nota</h1>' +
       `${props.length ? '<div class="vault-properties-slot"></div>' : ''}${body}</article>`,
   },
@@ -177,7 +177,7 @@ describe('abrir', () => {
   it('lista vazia: diz quando o histórico começa', async () => {
     list = { current: 'unsaved', versions: [], next: null }
     await open()
-    expect($('.vault-history-list')!.textContent).toContain('começa na próxima gravação ou leitura do vault')
+    expect($('.vault-history-list')!.textContent).toContain('começa na próxima gravação, ou quando o app reler o vault')
   })
 
   it('a lista falhou: o motivo e tentar de novo', async () => {
@@ -409,6 +409,43 @@ describe('as metades', () => {
     expect(differing('current')).toEqual([])
   })
 
+  it('versão grande demais para o render: o texto dela, com o motivo próprio', async () => {
+    const heavy = view(2, '')
+    heavy.rendered = { ...heavy.rendered, html: '', raw: '| a |\n| <b> |\n', tooBig: true }
+    views[2] = [200, heavy]
+    await open()
+    expect(seen('version')).toContain('Esta versão é grande demais para aparecer formatada. Este é o texto dela.')
+    expect(seen('version')).not.toContain('Não dá para mostrar')
+    expect(inside('version').querySelector('pre')!.textContent).toBe('| a |\n| <b> |\n')
+    expect(button('Restaurar esta versão').getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it.each([['version', '2'], ['current', 'current']] as const)(
+    'a metade %s falhou: o motivo e tentar de novo, sem mexer na outra', async (side, id) => {
+      const good = views[id]
+      views[id] = [503, { code: 'unavailable' }]
+      await open()
+      const other = side === 'version' ? 'current' : 'version'
+      expect(half(side).querySelector('[role="alert"]')!.textContent).toContain('não está disponível agora')
+      expect(half(other).querySelector('[role="alert"]')).toBeNull()
+      views[id] = good
+      sent = []
+      const retry = Array.from(half(side).querySelectorAll('button')).find(b => b.textContent === 'Tentar de novo')!
+      retry.focus()
+      await click(retry)
+      expect(sent.map(kind)).toEqual([`/version:${id}`])
+      expect(half(side).querySelector('[role="alert"]')).toBeNull()
+      expect(seen(side)).toContain(side === 'version' ? 'dois' : 'hoje')
+      expect($('.vault-history-window')!.contains(document.activeElement)).toBe(true)
+    })
+
+  it.each(['no-content', 'damaged'])('uma versão que não tem o que mostrar (%s) não se tenta de novo', async code => {
+    views[2] = [422, { code }]
+    await open()
+    expect(half('version').querySelector('[role="alert"]')).not.toBeNull()
+    expect(half('version').querySelector('button')).toBeNull()
+  })
+
   it('a nota não está mais no disco: a metade atual diz', async () => {
     list = { ...LIST, current: 'deleted' }
     views[3] = [200, view(3, '<p>três</p>')]
@@ -490,7 +527,7 @@ describe('restaurar', () => {
   })
 
   it.each([
-    [409, { code: 'changed' }, 'não parou de mudar'], [409, { code: 'pending' }, 'operação de propriedades parada'],
+    [409, { code: 'changed' }, 'não parou de mudar'], [409, { code: 'pending' }, 'operação em massa parada'],
     [422, { code: 'damaged' }, 'está danificado'], [503, { code: 'unavailable' }, 'não está disponível agora'],
     [403, {}, 'não tem permissão'], [500, {}, 'Não deu certo'],
   ])('erro %i %o: dito na janela, que continua aberta', async (status, body, text) => {
@@ -682,6 +719,16 @@ describe('notas apagadas', () => {
     await open('deleted')
     await click(button('Recuperar a nota'))
     expect($('.vault-history-strip[role="alert"]')!.textContent).toContain('Já há um arquivo')
+  })
+
+  it('a versão falhou: tentar de novo a traz', async () => {
+    deleted = [{ path: 'A/B', title: 'B', at: NOW, versionId: 2 }]
+    const good = views[2]
+    views[2] = [503, { code: 'unavailable' }]
+    await open('deleted')
+    views[2] = good
+    await click(button('Tentar de novo'))
+    expect(seen('version')).toContain('dois')
   })
 
   it('danificada: dito na metade, sem recuperar', async () => {

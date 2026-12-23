@@ -110,6 +110,40 @@ describe('desfazer uma operação', () => {
 })
 
 describe('a nota voltou', () => {
+  // A região existe antes do texto: é a troca dele que o leitor de tela anuncia.
+  const said = () => Array.from(document.querySelectorAll('[role="status"]')).filter(el => !el.closest('[inert]')).map(el => el.textContent).join('')
+
+  it('no mesmo caminho, o fim é anunciado, e some ao abrir de novo', () => {
+    const { container } = render(viewer())
+    const region = container.querySelector('[data-announce]')!
+    expect(region.getAttribute('role')).toBe('status')
+    fireEvent.click(byText('Histórico')!)
+    expect(region.closest('[inert]')).toBeNull()
+    act(() => shown!.onRestored('A/Nota 1'))
+    expect(container.querySelector('[data-announce]')).toBe(region)
+    expect(region.textContent).toBe('Versão restaurada.')
+    fireEvent.click(byText('Histórico')!)
+    expect(said()).toBe('')
+  })
+
+  it('noutro caminho, quem anuncia é a página nova, uma vez', () => {
+    vi.useFakeTimers()
+    try {
+      const { rerender } = render(viewer())
+      fireEvent.click(byText('Notas apagadas')!)
+      act(() => shown!.onRestored('Outra'))
+      rerender(viewer('Outra'))
+      expect(said()).toBe('')
+      act(() => { vi.runAllTimers() })
+      expect(said()).toBe('Nota recuperada.')
+      rerender(viewer('Terceira'))
+      act(() => { vi.runAllTimers() })
+      expect(said()).toBe('')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('no mesmo caminho: fecha e pede a página de novo', () => {
     const { container } = render(viewer())
     fireEvent.click(byText('Histórico')!)

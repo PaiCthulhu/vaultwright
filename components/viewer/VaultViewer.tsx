@@ -12,6 +12,7 @@ import { GraphPanel } from './GraphPanel'
 import { GlobalGraph } from './GlobalGraph'
 import { HistoryButton, focusNextHistoryButton } from './HistoryButton'
 import { HistoryWindow } from './HistoryWindow'
+import { announceOnNextPage, useAnnouncement } from './useAnnouncement'
 import { canOpenUndo, openUndoPreview } from './undo-request'
 import { DrawerOverlay } from './DrawerOverlay'
 import { PanelResizer, PanelRail } from './PanelResizer'
@@ -78,6 +79,11 @@ export function VaultViewer({
   const [globalGraph, setGlobalGraph] = useState(false)
   // A janela do histórico: a nota aberta ou as apagadas do vault, e o botão que a abriu.
   const [history, setHistory] = useState<{ view: 'note' | 'deleted'; opener: HTMLElement } | null>(null)
+  const [announcement, announce] = useAnnouncement()
+  function openHistory(view: 'note' | 'deleted', opener: HTMLElement) {
+    announce(null) // o mesmo texto duas vezes seguidas não se anuncia
+    setHistory({ view, opener })
+  }
   const {
     layout,
     hydrated,
@@ -106,7 +112,12 @@ export function VaultViewer({
   // pendente, que a atualiza quando o build acaba.
   function onRestored(path: string) {
     setHistory(null)
-    if (path === page.path) return router.refresh()
+    const done = history?.view === 'deleted' ? 'history.recovered' : 'history.restored'
+    if (path === page.path) {
+      announce(done)
+      return router.refresh()
+    }
+    announceOnNextPage(done)
     focusNextHistoryButton()
     router.push(`/vault/${vault.slug}/${path.split('/').map(encodeURIComponent).join('/')}`)
   }
@@ -125,7 +136,7 @@ export function VaultViewer({
         vaultName={vault.name}
         vaultSlug={vault.slug}
         pageName={page.title}
-        actions={noteHistory && <HistoryButton onOpen={opener => setHistory({ view: 'note', opener })} />}
+        actions={noteHistory && <HistoryButton onOpen={opener => openHistory('note', opener)} />}
       />
 
       <div className="vault-panels flex flex-1 min-h-0 flex-row overflow-hidden">
@@ -147,7 +158,7 @@ export function VaultViewer({
               pages={pagesIndex}
               tree={tree}
               onOpenGlobalGraph={() => setGlobalGraph(true)}
-              onOpenDeleted={canEditProperties ? opener => setHistory({ view: 'deleted', opener }) : undefined}
+              onOpenDeleted={canEditProperties ? opener => openHistory('deleted', opener) : undefined}
             />
           </div>
           <PanelRail side="left" onExpand={toggleSidebarCollapsed} label={t('panel.expandSidebar')} />
@@ -300,6 +311,7 @@ export function VaultViewer({
       {/* Mobile overlay */}
       {(sidebarOpen || graphOpen) && <DrawerOverlay onClick={closeAll} />}
     </div>
+    <div className="vault-prop-sr" role="status" data-announce="">{announcement && t(announcement)}</div>
     {history && (
       <HistoryWindow
         key={`${vault.slug}:${page.path}:${history.view}`}
