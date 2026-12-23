@@ -1,6 +1,7 @@
 // Peças comuns de escrita no vault: troca atômica de arquivo com repetição sob trava do
 // Windows, a fila de escritas por vault e o `LinkResolver` do build. Saíram do
 // `comment-store` para servirem também a outras escritas no vault.
+import type { BigIntStats } from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
 import { randomBytes } from 'crypto'
@@ -184,10 +185,14 @@ export function withVaultLock<T>(slug: string, fn: () => Promise<T>): Promise<T>
 // reserva o nome com `wx` e renomeia o temporário por cima: o nome final fica vazio por um
 // instante, e arquivo vazio em `_comments/` o builder ignora (um `.vaultwright` vazio o build
 // lê como malformado e ignora com aviso, e a API relê antes de recusar).
-export async function writeNewFile(file: string, content: string | Buffer): Promise<boolean> {
+// `onTemp` recebe o stat do temporário: o arquivo final é o mesmo (`dev` e `ino`), pelos dois meios.
+export async function writeNewFile(
+  file: string, content: string | Buffer, onTemp?: (st: BigIntStats) => void,
+): Promise<boolean> {
   const temp = tempPath(file)
   await fsp.writeFile(temp, content, { encoding: 'utf8', flag: 'wx' })
   try {
+    if (onTemp) onTemp(await fsp.stat(temp, { bigint: true }))
     try {
       await fsp.link(temp, file)
       return true

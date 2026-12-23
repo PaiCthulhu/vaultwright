@@ -3,7 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import fs from 'fs'
+import fsp from 'fs/promises'
 import path from 'path'
+import { deflateSync } from 'zlib'
 import { NextRequest } from 'next/server'
 import type { RebuildResult } from '@/lib/rebuild'
 import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from '../lib/property-ops-fixture'
@@ -64,14 +66,27 @@ vi.mock('@/lib/history-view', async importActual => {
   return { ...actual, versionChanges, versionTitle }
 })
 
+// A escrita de verdade, com um gancho no último instante antes dela.
+const disk = vi.hoisted(() => ({ beforeNew: () => {} }))
+vi.mock('@/lib/vault-write', async importActual => {
+  const actual = await importActual<typeof import('@/lib/vault-write')>()
+  const writeNewFile: typeof actual.writeNewFile = (...a) => {
+    disk.beforeNew()
+    return actual.writeNewFile(...a)
+  }
+  return { ...actual, writeNewFile }
+})
+
 import { GET as listGet } from '@/app/api/vault/[slug]/history/route'
 import { GET as versionGet } from '@/app/api/vault/[slug]/history/version/route'
 import { GET as deletedGet } from '@/app/api/vault/[slug]/history/deleted/route'
 import { POST as restorePost } from '@/app/api/vault/[slug]/history/restore/route'
 import { buildVault } from '@/builder/pipeline'
-import { CHANGE_TEXT_MAX, PAGE_SIZE, forgetSummaries } from '@/lib/history-api'
+import {
+  CHANGES_MAX, CHANGE_TEXT_MAX, PAGE_SIZE, SUMMARIES_MAX_CHARS, forgetSummaries, historyErrorResponse, summariesSize, summaryLimit,
+} from '@/lib/history-api'
 import { RESTORE_ATTEMPTS, restoreHooks } from '@/lib/history-restore'
-import { closeHistory, historyFile, readHistory, withHistory, type VersionMeta } from '@/lib/history-store'
+import { closeHistory, hashOf, historyFile, readHistory, withHistory, type VersionMeta } from '@/lib/history-store'
 import { sweepVault } from '@/lib/history-sweep'
 import { opHooks, operationDone, startOperation } from '@/lib/property-ops'
 import { withVaultLock } from '@/lib/vault-write'
@@ -136,6 +151,18 @@ function corrupt() {
   closeHistory()
   fs.writeFileSync(historyFile(v.dir), 'não é um banco '.repeat(500))
 }
+/** Estraga no banco o conteúdo guardado de um texto; `data` null = some. */
+function damage(content: string, data: Buffer | null = Buffer.from([1, 2, 3])) {
+  closeHistory()
+  const db = new Database(historyFile(v.dir))
+  db.pragma('foreign_keys = OFF')
+  const hash = hashOf(b(content))
+  const done = data === null
+    ? db.prepare('DELETE FROM blobs WHERE hash = ?').run(hash)
+    : db.prepare('UPDATE blobs SET data = ? WHERE hash = ?').run(data, hash)
+  db.close()
+  expect(done.changes).toBe(1)
+}
 
 beforeEach(() => {
   forgetOpsState()
@@ -159,6 +186,8 @@ beforeEach(() => {
 afterEach(async () => {
   opHooks.beforeNote = () => {}
   restoreHooks.beforeCommit = () => {}
+  disk.beforeNew = () => {}
+  summaryLimit.maxChars = SUMMARIES_MAX_CHARS
   await operationDone('v').catch(() => {})
   vi.restoreAllMocks()
   forgetOpsState()
@@ -366,6 +395,129 @@ describe('listar', () => {
       expect(args[0]).toMatch(/^\[history\] /)
       expect(args[0]).not.toContain(path.basename(root))
     }
+  })
+})
+
+describe('conteúdo danificado no banco', () => {
+  it.each([
+    ['que não se descomprime', Buffer.from([1, 2, 3])],
+    ['que sumiu', null],
+    ['trocado por outro', deflateSync(b('outro texto\n'))],
+  ])('%s: só aquela versão sai danificada, e nada disso se guarda', async (_, data) => {
+    const ids = [V1, V2, V3].map(t => record(t))
+    damage(V2, data)
+    const res = await list()
+    expect(res.status).toBe(200)
+    expect(res.json.next).toBeNull()
+    expect(res.json.versions).toMatchObject([
+      { id: ids[2], changes: [{ kind: 'body' }] }, // a anterior não se lê: só se sabe que mudou
+      { id: ids[1], changes: [], damaged: true },
+      { id: ids[0], changes: [{ kind: 'created' }] },
+    ])
+    expect(res.json.versions[0]).not.toHaveProperty('damaged')
+    expect(summariesSize().entries).toBe(1)
+    for (const r of [await show(ids[1]), await restore(ids[1])]) {
+      expect(r.status).toBe(422)
+      expect(r.json).toEqual({ error: expect.any(String), code: 'damaged' })
+    }
+    expect(bytes()).toEqual(b(V1))
+    expect(runRebuild).not.toHaveBeenCalled()
+    // A seguinte se vê e se restaura, sem nada marcado.
+    const next = await show(ids[2])
+    expect(next.status).toBe(200)
+    expect(next.json.rendered.properties[0]).not.toHaveProperty('changed')
+    expect((await restore(ids[2])).status).toBe(200)
+  })
+
+  it('nas apagadas, o título cai para o nome do arquivo', async () => {
+    v.vault.titleProperty = 'name'
+    const text = note('name: O Título\n')
+    record(text, undefined, 'Old/Other')
+    record(note('name: Inteira\n'), undefined, 'Old/Whole')
+    markDeleted('Old/Other')
+    markDeleted('Old/Whole')
+    damage(text)
+    const res = await deleted()
+    expect(res.status).toBe(200)
+    expect(res.json.notes.map((n: { title: string }) => n.title)).toEqual(['Inteira', 'Other'])
+    expect(summariesSize().entries).toBe(1)
+  })
+})
+
+describe('limites do resumo', () => {
+  it('no máximo 50 mudanças por versão: ficam a renomeação, o corpo e as primeiras propriedades', async () => {
+    const fm = (x: string) => Array.from({ length: 60 }, (_, i) => `k${i}: ${x}${i}\n`).join('')
+    record(note(fm('a'), 'Um.\n'), undefined, 'Notes/Old')
+    withHistory(v.dir, h => h.rename('Notes/Old', NOTE))
+    // A renomeação e a edição numa versão só: a de antes tem outro caminho e outro texto.
+    closeHistory()
+    const db = new Database(historyFile(v.dir))
+    db.exec('DELETE FROM versions WHERE id = (SELECT MAX(id) FROM versions)')
+    db.close()
+    record(note(fm('b'), 'Dois.\n'))
+    const [item, first] = (await list()).json.versions
+    expect(CHANGES_MAX).toBe(50)
+    expect(item.changes).toHaveLength(50)
+    expect(item.changes.slice(0, 3)).toEqual([
+      { kind: 'renamed', from: 'Notes/Old' }, { kind: 'body' }, { kind: 'property', key: 'k0', before: 'a0', after: 'b0' },
+    ])
+    expect(item.changes[49].key).toBe('k47')
+    expect(item.moreChanges).toBe(12)
+    expect(first).not.toHaveProperty('moreChanges')
+  })
+
+  it('a memória tem limite: sai a mais velha, e o total desce', async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => record(`t${i}\n`))
+    await list()
+    const full = summariesSize()
+    expect(full.entries).toBe(30)
+    summaryLimit.maxChars = Math.floor(full.chars / 2)
+    const extra = record('extra\n')
+    await show(extra)
+    const after = summariesSize()
+    expect(after.chars).toBeLessThanOrEqual(summaryLimit.maxChars)
+    expect(after.entries).toBeLessThan(30)
+    view.changes = 0
+    await show(ids[0]) // a lista vai da mais nova à mais velha: esta entrou por último
+    expect(view.changes).toBe(0)
+    await show(ids[29]) // e esta, primeiro
+    expect(view.changes).toBe(1)
+  })
+
+  it('um resumo maior que um décimo do limite não se guarda', async () => {
+    record(V1)
+    await list()
+    const { entries, chars } = summariesSize()
+    expect(entries).toBe(1)
+    forgetSummaries()
+    summaryLimit.maxChars = chars * 10 - 1
+    expect((await list()).json.versions[0].changes).toEqual([{ kind: 'created' }])
+    expect(summariesSize()).toEqual({ entries: 0, chars: 0 })
+    summaryLimit.maxChars = chars * 10
+    await list()
+    expect(summariesSize()).toEqual({ entries: 1, chars })
+  })
+})
+
+describe('erro inesperado', () => {
+  it('500, e o log não leva a mensagem nem o caminho', async () => {
+    const secret = path.join(v.dir, 'x')
+    for (const err of [new Error(secret), Object.assign(new Error(secret), { code: 'EIO' }), secret]) {
+      const res = historyErrorResponse(err, 'v')
+      expect(res.status).toBe(500)
+      expect(await res.json()).toEqual({ error: 'Erro no histórico' })
+    }
+    record(V1)
+    v.write(FILE, V2)
+    runRebuild.mockRejectedValue(new Error(secret))
+    await restore(1)
+    await vi.waitFor(() => expect(console.error).toHaveBeenCalledTimes(4))
+    const logged = vi.mocked(console.error).mock.calls
+    for (const args of logged) for (const a of args) {
+      expect(a).toBeTypeOf('string')
+      expect(a).not.toContain(path.basename(root))
+    }
+    expect(logged[1].join(' ')).toContain('EIO')
   })
 })
 
@@ -700,6 +852,60 @@ describe('recuperar uma nota apagada', () => {
     expect((await restore(id, DEEP)).status).toBe(404)
     expect(fs.existsSync(path.join(root, 'nada'))).toBe(false)
     nothingWritten()
+  })
+
+  describe('a pasta vira uma junção para fora no meio da gravação: 404, e nada fica lá', () => {
+    let outside: string
+    const swap = () => {
+      fs.rmSync(path.join(v.dir, 'Old/Sub'), { recursive: true })
+      fs.symlinkSync(outside, path.join(v.dir, 'Old/Sub'), 'junction')
+    }
+    beforeEach(() => {
+      outside = path.join(root, 'fora')
+      fs.mkdirSync(outside)
+    })
+    async function expectRefused(left: string[] = []) {
+      const res = await restore(id, DEEP)
+      expect([res.status, res.json.code]).toEqual([404, 'note'])
+      expect(fs.lstatSync(path.join(v.dir, 'Old/Sub')).isSymbolicLink()).toBe(true)
+      expect(fs.readdirSync(outside)).toEqual(left)
+      nothingWritten()
+    }
+
+    it('logo depois do mkdir', async () => {
+      const mkdir = fsp.mkdir.bind(fsp)
+      vi.spyOn(fsp, 'mkdir').mockImplementationOnce(async (...a) => {
+        const made = await mkdir(...a)
+        swap()
+        return made
+      })
+      await expectRefused()
+    })
+
+    it('no beforeCommit', async () => {
+      const create = vi.fn()
+      disk.beforeNew = create
+      restoreHooks.beforeCommit = swap
+      await expectRefused()
+      expect(create).not.toHaveBeenCalled()
+    })
+
+    it('depois da última conferência: o arquivo criado lá fora sai', async () => {
+      fs.writeFileSync(path.join(outside, 'alheio.md'), V2)
+      disk.beforeNew = swap
+      await expectRefused(['alheio.md'])
+    })
+
+    it('já com o arquivo gravado: um que já estava lá fora, com os mesmos bytes, não se apaga', async () => {
+      const theirs = path.join(outside, 'Gone.md')
+      fs.writeFileSync(theirs, V2)
+      const link = fsp.link.bind(fsp)
+      vi.spyOn(fsp, 'link').mockImplementationOnce(async (...a) => {
+        await link(...a)
+        swap()
+      })
+      await expectRefused(['Gone.md'])
+    })
   })
 
   it('banco preso: 503, sem criar nem a pasta', async () => {

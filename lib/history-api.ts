@@ -9,7 +9,7 @@ import { yamlString } from '@/lib/frontmatter-edit'
 import { NotHistoryNote, isGone } from '@/lib/history-capture'
 import { HistoryError, isShownPath, noteNotFound, openNote, versionOf } from '@/lib/history-note'
 import {
-  HistoryUnavailable, hashOf, readHistory, type HistoryDb, type HistoryVersion, type VersionSource,
+  DamagedContent, HistoryUnavailable, hashOf, readHistory, type HistoryDb, type HistoryVersion, type VersionSource,
 } from '@/lib/history-store'
 import { renderVersion, versionChanges, versionTitle, type RenderedVersion, type VersionChange } from '@/lib/history-view'
 import { runRebuild } from '@/lib/rebuild'
@@ -19,6 +19,8 @@ import { codeOf } from '@/lib/vault-write'
 export const PAGE_SIZE = 50
 /** O texto de um valor, no resumo de uma versão, é cortado neste tamanho (e ganha `…`). */
 export const CHANGE_TEXT_MAX = 300
+/** Quantas mudanças uma versão traz; as outras só se contam (`moreChanges`). */
+export const CHANGES_MAX = 50
 
 // ─── Respostas ────────────────────────────────────────────────────────────────
 
@@ -30,8 +32,12 @@ export interface VersionItem {
   /** null = sem nome de exibição, sem usuário, ou de um usuário que não existe mais. */
   displayName: string | null
   operationId: string | null
-  /** Em relação à versão anterior; [] = nada que se veja. */
+  /** Em relação à versão anterior; [] = nada que se veja. Primeiro o que não é propriedade. */
   changes: VersionChange[]
+  /** Quantas mudanças ficaram de fora de `changes`. */
+  moreChanges?: number
+  /** O conteúdo guardado não se lê: `changes` é [], e a versão não se vê nem se restaura. */
+  damaged?: true
 }
 
 export interface HistoryList {
@@ -70,7 +76,9 @@ export const isVersionId = (v: unknown): v is number => Number.isSafeInteger(v) 
 // Comparar duas versões, ou achar o título de uma, pode levar décimos de segundo com um frontmatter
 // feito para isso. O resultado só depende do que está na chave (hashes e caminhos, não números de
 // versão): ela não confunde vaults nem um banco que foi trocado. Os mais velhos saem primeiro.
-const SUMMARIES_MAX_CHARS = 4_000_000
+export const SUMMARIES_MAX_CHARS = 4_000_000
+/** O limite em uso: os testes o baixam. */
+export const summaryLimit = { maxChars: SUMMARIES_MAX_CHARS }
 const summaries = new Map<string, string>()
 let summariesChars = 0
 
@@ -79,6 +87,9 @@ export function forgetSummaries(): void {
   summaries.clear()
   summariesChars = 0
 }
+
+/** Quanto está guardado (testes). */
+export const summariesSize = () => ({ entries: summaries.size, chars: summariesChars })
 
 function dropSummary(key: string): void {
   const text = summaries.get(key)
@@ -94,10 +105,14 @@ async function summarized<T>(key: string, compute: () => T): Promise<T> {
     text = JSON.stringify(compute())
   }
   dropSummary(key)
-  summaries.set(key, text)
-  summariesChars += key.length + text.length
+  const size = key.length + text.length
+  // Um resumo enorme tiraria os outros todos.
+  if (size <= summaryLimit.maxChars / 10) {
+    summaries.set(key, text)
+    summariesChars += size
+  }
   for (const oldest of summaries.keys()) {
-    if (summariesChars <= SUMMARIES_MAX_CHARS) break
+    if (summariesChars <= summaryLimit.maxChars) break
     dropSummary(oldest)
   }
   return JSON.parse(text) as T
@@ -121,14 +136,38 @@ function cut(text: string | null): string | null {
   return `${text.slice(0, CHANGE_TEXT_MAX).replace(/[\uD800-\uDBFF]$/, '')}…`
 }
 
-function changesOf(vault: VaultConfig, v: HistoryVersion, prev: HistoryVersion | null): Promise<VersionChange[]> {
+type Summary = Pick<VersionItem, 'changes' | 'moreChanges' | 'damaged'>
+
+// `prev.bytes` undefined = a anterior tem conteúdo, mas ele não se lê: só se sabe que mudou, como em
+// `versionChanges` com uma nota ilegível.
+function summaryOf(
+  prev: { path: string; bytes: Buffer | null | undefined } | null, cur: { path: string; bytes: Buffer | null },
+): Summary {
+  const all = versionChanges(prev && { path: prev.path, bytes: prev.bytes === undefined ? NOT_UTF8 : prev.bytes }, cur)
+  const isProperty = (c: VersionChange) => c.kind === 'property'
+  const changes = [...all.filter(c => !isProperty(c)), ...all.filter(isProperty)]
+    .slice(0, CHANGES_MAX)
+    .map(c => (c.kind === 'property' ? { ...c, before: cut(c.before), after: cut(c.after) } : c))
+  return { changes, ...(all.length > changes.length && { moreChanges: all.length - changes.length }) }
+}
+
+const NOT_UTF8 = Buffer.from([0xff])
+
+// O que muda com um conteúdo danificado não se guarda: o banco pode ser trocado por um inteiro.
+async function changesOf(vault: VaultConfig, v: HistoryVersion, prev: HistoryVersion | null): Promise<Summary> {
+  const cur = () => ({ path: v.path, bytes: contentOf(vault, v.hash) })
   const key = JSON.stringify(['changes', prev && [prev.path, prev.hash], v.path, v.hash])
-  return summarized(key, () =>
-    versionChanges(
-      prev && { path: prev.path, bytes: contentOf(vault, prev.hash) },
-      { path: v.path, bytes: contentOf(vault, v.hash) },
-    ).map(c => (c.kind === 'property' ? { ...c, before: cut(c.before), after: cut(c.after) } : c)),
-  )
+  try {
+    return await summarized(key, () => summaryOf(prev && { path: prev.path, bytes: contentOf(vault, prev.hash) }, cur()))
+  } catch (e) {
+    if (!(e instanceof DamagedContent)) throw e
+  }
+  try {
+    return summaryOf(prev && { path: prev.path, bytes: undefined }, cur())
+  } catch (e) {
+    if (!(e instanceof DamagedContent)) throw e
+    return { changes: [], damaged: true }
+  }
 }
 
 async function itemsOf(vault: VaultConfig, versions: HistoryVersion[]): Promise<VersionItem[]> {
@@ -137,8 +176,8 @@ async function itemsOf(vault: VaultConfig, versions: HistoryVersion[]): Promise<
   for (const v of versions) {
     const { id, at, source, username, operationId } = v
     const displayName = username !== null && Object.hasOwn(names, username) ? names[username] : null
-    const changes = await changesOf(vault, v, inHistory(vault, h => h.previous(v)))
-    items.push({ id, at, source, username, displayName, operationId, changes })
+    const summary = await changesOf(vault, v, inHistory(vault, h => h.previous(v)))
+    items.push({ id, at, source, username, displayName, operationId, ...summary })
   }
   return items
 }
@@ -160,9 +199,15 @@ export async function showVersion(vault: VaultConfig, path: string, id: number):
   const prev = inHistory(vault, h => h.previous(v))
   const bytes = inHistory(vault, h => h.content(v.hash))
   const [version] = await itemsOf(vault, [v])
+  let before: Buffer | null = null
+  try {
+    before = contentOf(vault, prev?.hash ?? null)
+  } catch (e) {
+    if (!(e instanceof DamagedContent)) throw e // a anterior não se lê: nada sai marcado
+  }
   return {
     version,
-    rendered: await renderVersion(vault, note.path, bytes, contentOf(vault, prev?.hash ?? null)),
+    rendered: await renderVersion(vault, note.path, bytes, before),
     isCurrent: note.disk !== null && hashOf(note.disk.bytes) === v.hash,
   }
 }
@@ -179,24 +224,34 @@ export async function listDeleted(vault: VaultConfig): Promise<DeletedNote[]> {
   return notes
 }
 
-// O conteúdo só decide o título com `titleProperty`.
+// O conteúdo só decide o título com `titleProperty`; se ele não se lê, vale o nome do arquivo.
 async function titleOf(vault: VaultConfig, path: string, versionId: number): Promise<string> {
   const property = vault.titleProperty?.trim() ? vault.titleProperty : null
-  if (property === null) return path.slice(path.lastIndexOf('/') + 1)
+  const fileName = path.slice(path.lastIndexOf('/') + 1)
+  if (property === null) return fileName
   const hash = inHistory(vault, h => h.version(versionId)?.hash ?? null)
   if (hash === null) throw new HistoryUnavailable(undefined) // o banco foi trocado no meio
-  return summarized(JSON.stringify(['title', property, path, hash]), () =>
-    versionTitle(vault, path, inHistory(vault, h => h.content(hash))),
-  )
+  try {
+    return await summarized(JSON.stringify(['title', property, path, hash]), () =>
+      versionTitle(vault, path, inHistory(vault, h => h.content(hash))),
+    )
+  } catch (e) {
+    if (e instanceof DamagedContent) return fileName
+    throw e
+  }
 }
 
 // ─── Em volta das rotas ───────────────────────────────────────────────────────
+
+// A mensagem de um erro do sistema, e a pilha, trazem caminho da máquina: vão só o código ou o tipo.
+const reasonOf = (e: unknown): string =>
+  codeOf(e) || (e instanceof Error ? `erro inesperado (${e.name})` : 'erro inesperado')
 
 /** Depois de uma restauração que gravou: o log e o build com a nota na frente, sem esperar. */
 export function afterRestore(who: { slug: string; username: string }, notePath: string, version: number): void {
   console.log(`[history] ${yamlString(who.username)} ${yamlString(who.slug)} ${yamlString(notePath)} restore ${version}`)
   void runRebuild(who.slug, { first: [notePath] }).catch(err =>
-    console.error(`[history] erro ao pedir o build de ${JSON.stringify(who.slug)}:`, err),
+    console.error(`[history] erro ao pedir o build de ${JSON.stringify(who.slug)}: ${reasonOf(err)}`),
   )
 }
 
@@ -204,12 +259,14 @@ export function afterRestore(who: { slug: string; username: string }, notePath: 
 export function historyErrorResponse(err: unknown, slug: string): NextResponse {
   const refused = err instanceof NotHistoryNote ? noteNotFound() : err
   if (refused instanceof HistoryError) return json({ error: refused.message, code: refused.code }, refused.status)
+  if (err instanceof DamagedContent) {
+    return json({ error: 'O conteúdo guardado desta versão está danificado', code: 'damaged' }, 422)
+  }
   if (err instanceof HistoryUnavailable) {
     // Só a mensagem: a causa pode trazer caminho da máquina.
     console.warn(`[history] ${JSON.stringify(slug)}: ${err.message}`)
     return json({ error: 'O histórico deste vault não está disponível agora', code: 'unavailable' }, 503)
   }
-  // Um erro do sistema também traz caminho: dele, só o código.
-  console.error(`[history] erro na rota do histórico de ${JSON.stringify(slug)}:`, codeOf(err) || err)
+  console.error(`[history] erro na rota do histórico de ${JSON.stringify(slug)}: ${reasonOf(err)}`)
   return json({ error: 'Erro no histórico' }, 500)
 }

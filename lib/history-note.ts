@@ -17,6 +17,7 @@ export type HistoryErrorCode =
   | 'note' // a nota não existe, ou não se mostra
   | 'version' // a versão não é desta nota
   | 'no-content' // a versão é a marca de apagada
+  | 'damaged' // o conteúdo guardado desta versão não se lê
   | 'exists' // recuperar uma apagada: já há algo no lugar dela
   | 'changed' // a nota não parou de mudar
   | 'running' | 'pending' // operação de estrutura noutro processo, ou parada

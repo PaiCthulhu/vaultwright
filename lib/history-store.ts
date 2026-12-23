@@ -81,6 +81,7 @@ export interface HistoryDb {
   version(id: number): HistoryVersion | null
   /** A versão anterior da mesma nota. */
   previous(v: HistoryVersion): HistoryVersion | null
+  /** Lança `DamagedContent` se o conteúdo não estiver inteiro. */
   content(hash: string): Buffer
   /** As notas apagadas, a mais recente primeiro. `versionId` = a última com conteúdo. */
   deleted(): { path: string; at: number; versionId: number }[]
@@ -96,6 +97,14 @@ export class HistoryUnavailable extends Error {
     const detail = typeof code === 'string' ? code : cause instanceof Refused ? cause.message : 'erro inesperado'
     super(`histórico indisponível: ${detail}`, { cause })
     this.name = 'HistoryUnavailable'
+  }
+}
+
+/** Só este conteúdo não se lê (sumiu, ou não é o que o hash diz): o resto do histórico segue valendo. */
+export class DamagedContent extends HistoryUnavailable {
+  constructor() {
+    super(new Refused('conteúdo danificado'))
+    this.name = 'DamagedContent'
   }
 }
 
@@ -626,9 +635,23 @@ function createApi(db: Database.Database): HistoryDb {
 
     content: hash =>
       guarded(() => {
-        const row = blob.get(hash)
-        if (!row) throw new Refused('conteúdo ausente do banco')
-        return inflateSync(row.data)
+        let row: { data: Buffer } | undefined
+        try {
+          row = blob.get(hash)
+        } catch (e) {
+          // Uma página estragada só com este conteúdo; se for o banco todo, as outras leituras falham.
+          if (String((e as { code?: unknown }).code).startsWith('SQLITE_CORRUPT')) throw new DamagedContent()
+          throw e
+        }
+        if (!row) throw new DamagedContent()
+        let bytes: Buffer
+        try {
+          bytes = inflateSync(row.data)
+        } catch {
+          throw new DamagedContent()
+        }
+        if (hashOf(bytes) !== hash) throw new DamagedContent()
+        return bytes
       }),
 
     deleted: () => guarded(() => deletedNotes.all()),

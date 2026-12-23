@@ -3,7 +3,7 @@
 //   - A nota que está no disco só é trocada se não mudou desde a leitura (`replaceFileIfUnchanged`).
 //   - A que não está volta para o caminho dela, com a pasta, e nunca por cima de outro arquivo nem
 //     por dentro de um link.
-import fs from 'fs'
+import fs, { type BigIntStats } from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
 import type { VaultConfig } from '@/types'
@@ -11,7 +11,7 @@ import { capturedStrict } from '@/lib/history-capture'
 import { HistoryError, noteNotFound, openNote, versionOf } from '@/lib/history-note'
 import { HistoryUnavailable, readHistory, type VersionMeta } from '@/lib/history-store'
 import { REFUSAL_MESSAGES, pendingRefusal } from '@/lib/property-ops'
-import { codeOf, replaceFileIfUnchanged, withVaultLock, writeNewFile } from '@/lib/vault-write'
+import { codeOf, overLocks, replaceFileIfUnchanged, withVaultLock, writeNewFile } from '@/lib/vault-write'
 
 /** A primeira tentativa mais 3 refeitas, quando a nota muda entre a leitura e a troca. */
 export const RESTORE_ATTEMPTS = 4
@@ -58,6 +58,28 @@ function vaultFolder(vaultPath: string, rel: string): Folder {
   return { abs, rel: canon }
 }
 
+// O arquivo recém-criado está mesmo onde devia? Uma pasta trocada por um link entre a conferência e a
+// gravação o leva para outro lugar: aí ele sai de lá, e só ele (o mesmo `dev` e `ino`), porque no
+// mesmo nome pode haver um que não é nosso.
+async function landed(file: string, made: BigIntStats | undefined): Promise<boolean> {
+  let real: string
+  try {
+    real = fs.realpathSync.native(file)
+  } catch {
+    return false
+  }
+  if (real.toLowerCase() === file.toLowerCase()) return true
+  try {
+    const st = fs.statSync(real, { bigint: true })
+    if (made && made.ino !== BigInt(0) && st.ino === made.ino && st.dev === made.dev) {
+      await overLocks(() => fsp.unlink(real))
+    }
+  } catch (e) {
+    console.warn(`[history] um arquivo criado fora do lugar não saiu: ${codeOf(e) || 'erro inesperado'}`)
+  }
+  return false
+}
+
 // Cria a nota que não está no disco. Devolve o caminho dela, na caixa das pastas que já existem.
 async function recreate(vaultPath: string, note: string, content: Buffer, meta: VersionMeta): Promise<string> {
   const slash = note.lastIndexOf('/')
@@ -67,11 +89,14 @@ async function recreate(vaultPath: string, note: string, content: Buffer, meta: 
   let folder: Folder | undefined
   const created = await capturedStrict(vaultPath, note, null, content, meta, async () => {
     await fsp.mkdir(vaultFolder(vaultPath, dir).abs, { recursive: true })
-    // De novo, com a pasta pronta: é este o lugar em que se grava.
+    await restoreHooks.beforeCommit(path.join(vaultFolder(vaultPath, dir).abs, `${name}.md`))
+    // De novo, com a pasta pronta e logo antes de gravar: é este o lugar.
     folder = vaultFolder(vaultPath, dir)
     const file = path.join(folder.abs, `${name}.md`)
-    await restoreHooks.beforeCommit(file)
-    return writeNewFile(file, content)
+    let made: BigIntStats | undefined
+    if (!(await writeNewFile(file, content, st => { made = st }))) return false
+    if (!(await landed(file, made))) throw noteNotFound()
+    return true
   })
   if (!created || !folder) throw occupied()
   return folder.rel === '' ? name : `${folder.rel}/${name}`
