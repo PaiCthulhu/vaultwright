@@ -7,8 +7,9 @@
 //   - Nada aqui lança nem muda o resultado da operação: a falha do histórico é um aviso, com a pausa
 //     de `tryHistory`.
 import path from 'path'
-import { followSpelling, isHistoryNote, tryHistory } from '@/lib/history-capture'
+import { followSpelling, isGone, isHistoryNote, tryHistory } from '@/lib/history-capture'
 import { hashOf, type OperationFile } from '@/lib/history-store'
+import { sameKey } from '@/lib/nfc'
 import type { PendingOperation } from '@/lib/property-pending'
 import { readBytes } from '@/lib/vault-write'
 
@@ -26,8 +27,10 @@ export interface OperationHistory {
   /** A nota entregue ao `captured` foi gravada. `note` é o caminho do disco, sem `.md`. */
   wrote(note: string): void
   /**
-   * Numa rodada retomada, a nota que já está no estado final: pode ter sido gravada antes de uma
-   * queda. Vê-la fecha a intenção que ficou aberta, com o par certo.
+   * Numa rodada retomada, a nota que já está no estado final. Se a operação a anunciou e não se sabe
+   * se gravou (a queda veio logo depois), vê-la fecha a intenção com o par certo. Sem intenção
+   * aberta não há o que fazer: ou o par já entrou, ou a operação não a gravou, ou gravou sem o
+   * histórico, e a marca de perda foi para a pendência antes.
    */
   seen(note: string, bytes: Buffer): Promise<void>
   /** Logo antes e logo depois dos passos da configuração. */
@@ -85,6 +88,9 @@ export function operationHistory(
       let known = false
       const ok = tryHistory(vaultPath, h => {
         known = h.operation(id) !== null
+        // O registro só nasce no fim, já com a perda: criado aqui, uma queda antes de a marca chegar à
+        // pendência o faria parecer inteiro na rodada seguinte.
+        if (resumed && !known) return
         h.beginOperation({ id, base, op, plan, username, startedAt })
       })
       // Retomada sem registro: o que as outras rodadas gravaram não foi todo anotado.
@@ -99,11 +105,16 @@ export function operationHistory(
       if (!resumed) return
       let sure = false
       tryHistory(vaultPath, h => {
-        // Um comentário não entra no grupo: ela virou um depois, e não há o que conferir.
+        // A intenção pode estar com a grafia antiga do nome.
+        const announced = h.openIntents(id).some(p => p === note || (sameKey(p, note) && isGone(vaultPath, p)))
+        if (!announced) {
+          sure = true
+          return
+        }
+        // Um comentário não se guarda: ela virou um depois, e não há o que conferir.
         if (!isHistoryNote(note, bytes)) return
         followSpelling(h, vaultPath, note)
-        const version = h.record(note, bytes, { source: 'external' })
-        sure = version === null || version.operationId === id
+        sure = h.record(note, bytes, { source: 'external' })?.operationId === id
       })
       if (!sure) await lose()
     },
@@ -120,10 +131,13 @@ export function operationHistory(
         if (side === 'before') expected.set(file, stateOf(bytes))
         else if (expected.get(file) !== stateOf(bytes)) disturbed = true
       }
+      // Sem o depois no banco: se cair antes de a marca chegar à pendência, a rodada seguinte vê o
+      // arquivo diferente e a põe.
+      if (disturbed) return lose()
       const ok = tryHistory(vaultPath, h => {
         for (const [file, rel, bytes] of read) h.putOperationFile(id, file, side, rel, bytes)
       })
-      if (!ok || disturbed) await lose()
+      if (!ok) await lose()
     },
 
     replaced: file => (before, after) => {

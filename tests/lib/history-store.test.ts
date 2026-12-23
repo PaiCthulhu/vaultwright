@@ -128,6 +128,22 @@ describe('conteúdo que se corrompeu', () => {
   })
 })
 
+it('openIntents: só as abertas daquela operação, com o caminho de hoje', () => {
+  const op = (operationId: string) => ({ source: 'operation', operationId }) as const
+  const ids = write(h => [
+    h.openIntent('A', b('a'), b('a1'), op('x')),
+    h.openIntent('B', b('b'), b('b1'), op('x')),
+    h.openIntent('C', b('c'), b('c1'), op('y')),
+    h.openIntent('D', b('d'), b('d1'), APP),
+  ])
+  write(h => {
+    h.confirmIntent(ids[1])
+    h.rename('A', 'A2')
+  })
+  expect(write(h => h.openIntents('x'))).toEqual(['A2'])
+  expect(write(h => h.openIntents('z'))).toEqual([])
+})
+
 describe('record e content', () => {
   it('bytes iguais aos da última versão: null e nenhuma versão nova', () => {
     const first = write(h => h.record(NOTE, b('a'), { source: 'baseline' }, 1000))

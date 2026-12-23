@@ -93,6 +93,8 @@ export interface HistoryDb {
   confirmIntent(id: number): void
   /** A escrita não aconteceu. */
   cancelIntent(id: number): void
+  /** As notas que a operação anunciou que ia gravar, sem se saber se gravou. */
+  openIntents(operationId: string): string[]
   /**
    * Descarta as intenções abertas antes de `olderThan` (ms epoch). A de uma operação que pode ter
    * sido gravada deixa a operação sem ser `complete` para sempre; a que não foi gravada ainda pode
@@ -697,6 +699,9 @@ function createApi(db: Database.Database): HistoryDb {
                     WHERE n.path = @path AND v.id > @beforeVersion AND v.hash IS NOT @beforeHash)
         OR EXISTS (SELECT 1 FROM versions WHERE hash = @hash AND id > @beforeVersion)`,
   )
+  const intentPaths = lazy<[string], { path: string }>(
+    `SELECT DISTINCT path FROM intents WHERE operation_id = ? AND source = 'operation'`,
+  )
   const staleIntents = lazy<[number], IntentRow>(`${INTENT} WHERE opened_at < ? AND NOT expired`)
   const markExpired = lazy<[number]>('UPDATE intents SET expired = 1 WHERE id = ?')
   const reviveExpired = lazy<[string]>('UPDATE intents SET expired = 0 WHERE operation_id = ? AND expired')
@@ -971,6 +976,9 @@ function createApi(db: Database.Database): HistoryDb {
         if (intent) discard(intent)
         else takeClosed().get(id)
       }),
+
+    openIntents: operationId =>
+      guarded(() => (hasOperations() ? intentPaths().all(operationId).map(i => i.path) : [])),
 
     dropStaleIntents: olderThan =>
       writes(() => {

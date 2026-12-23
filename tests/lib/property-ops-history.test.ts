@@ -13,14 +13,18 @@ vi.mock('@/lib/rebuild', async importActual => ({
 }))
 
 // O banco de verdade, que falha com `code` quando `fails` diz: `calls` conta as tentativas. `stuck`: todo
-// cancelamento cai numa página corrompida.
-const db = vi.hoisted(() => ({ calls: 0, stuck: false, code: 'SQLITE_BUSY', fails: (): boolean => false }))
+// cancelamento cai numa página corrompida. `committed` roda depois de cada transação.
+const db = vi.hoisted(() => ({ calls: 0, stuck: false, committed: () => {}, code: 'SQLITE_BUSY', fails: (): boolean => false }))
 vi.mock('@/lib/history-store', async importActual => {
   const actual = await importActual<typeof import('@/lib/history-store')>()
   const withHistory: typeof actual.withHistory = (vaultPath, fn) => {
     db.calls++
     if (db.fails()) throw new actual.HistoryUnavailable({ code: db.code })
-    if (!db.stuck) return actual.withHistory(vaultPath, fn)
+    if (!db.stuck) {
+      const result = actual.withHistory(vaultPath, fn)
+      db.committed()
+      return result
+    }
     const cancelIntent = () => {
       throw new actual.HistoryUnavailable({ code: 'SQLITE_CORRUPT' })
     }
@@ -70,6 +74,7 @@ afterEach(() => {
   db.code = 'SQLITE_BUSY'
   db.fails = () => false
   db.stuck = false
+  db.committed = () => {}
   opHooks.beforeNote = () => {}
   opHooks.afterNote = () => {}
   opHooks.beforeCommit = () => {}
@@ -267,10 +272,28 @@ describe('mais de uma rodada', () => {
     expect(pairs()!['Games/N2']).toEqual([before['Games/N2.md'], tree(v.dir)['Games/N2.md']])
   })
 
-  it('nota que ficou pronta por fora, sem se saber por quem: nunca completa', async () => {
-    await crash('Games/N2', 'beforeNote')
+  it('nota que a operação não chegou a tocar e já está pronta: completa', async () => {
+    v.write('Games/N3.md', note('genre: rpg\n'))
+    await crash('Games/N1')
     v.write('Games/N2.md', note('nota: 2\ngenre: rpg\n'))
     await resume()
+    expect(only()).toMatchObject({ state: 'done', complete: true })
+    expect(Object.keys(pairs()!)).toEqual(['Games/N1'])
+  })
+
+  it('nota que falhou e foi arrumada à mão antes de Continuar: completa', async () => {
+    blockN2()
+    await start()
+    v.write('Games/N2.md', note('nota: 2\n'))
+    expect((await resume()).state).toBe('done')
+    expect(only()).toMatchObject({ state: 'done', complete: true })
+  })
+
+  it.each([false, true])('nota gravada antes da queda e editada depois (grafia nova: %s): nunca completa', async renamed => {
+    await crash('Games/N2', 'afterNote', true)
+    v.write('Games/N2.md', `${v.read('Games/N2.md')}Mais texto.\n`)
+    if (renamed) fs.renameSync(path.join(v.dir, 'Games/N2.md'), path.join(v.dir, 'Games/n2.md'))
+    expect((await resume()).state).toBe('done')
     await later()
     expect(only()).toMatchObject({ state: 'done', complete: false })
   })
@@ -393,6 +416,67 @@ describe('arquivos de configuração', () => {
     }
     expect((await start({ kind: 'delete-option', key: 'genre', option: 'rpg' })).state).toBe('done')
     expect(only()).toMatchObject({ state: 'done', complete: false })
+  })
+})
+
+// Uma cópia do disco logo depois de cada transação do histórico é uma queda ali: `check` roda com cada
+// uma já retomada por outro processo.
+describe('queda logo depois de cada transação', () => {
+  async function eachCrash(run: () => Promise<unknown>, check: (state: string) => void): Promise<void> {
+    const copies: string[] = []
+    db.committed = () => {
+      const copy = makeRoot()
+      copies.push(copy)
+      fs.cpSync(root, copy, { recursive: true })
+    }
+    await run()
+    db.committed = () => {}
+    expect(copies.length).toBeGreaterThan(2)
+    const [mainRoot, main] = [root, v]
+    try {
+      for (const copy of copies) {
+        if (!fs.existsSync(path.join(copy, 'data', 'v', 'pending-operation.json'))) continue
+        closeHistory()
+        forgetOpsState()
+        forgetCapture()
+        root = copy
+        v = makeVault(copy, 'v')
+        vi.mocked(process.cwd).mockReturnValue(copy)
+        agePending(copy, 'v')
+        const { state } = await resume()
+        await later()
+        check(state)
+      }
+    } finally {
+      ;[root, v] = [mainRoot, main]
+      copies.forEach(removeRoot)
+    }
+  }
+
+  it('outro programa mudou o types.json durante os passos: nenhuma sai completa com a mudança', async () => {
+    let edited = false
+    obsidianTypesHooks.beforeCommit = file => {
+      if (edited) return
+      edited = true
+      fs.writeFileSync(file, JSON.stringify({ types: { rating: 'number', outra: 'date' } }))
+    }
+    await eachCrash(start, state => {
+      expect(state).toBe('done')
+      // Antes da mudança, a retomada é uma operação comum.
+      const changed = Object.hasOwn(JSON.parse(v.read(TYPES)).types, 'outra')
+      expect(only()).toMatchObject({ state: 'done', complete: !changed })
+    })
+  })
+
+  it('banco apagado entre as rodadas: nenhuma sai completa', async () => {
+    v.write('Games/N1.md', note('genre: fps\n'))
+    v.write('Games/N2.md', note('rating: 2\nRating: 2\n'))
+    v.write('Games/N3.md', note('genre: rpg\n'))
+    await start()
+    closeHistory()
+    fs.rmSync(historyFile(v.dir))
+    v.write('Games/N2.md', note('rating: 2\n'))
+    await eachCrash(resume, () => expect(only()).toMatchObject({ state: 'done', complete: false }))
   })
 })
 
