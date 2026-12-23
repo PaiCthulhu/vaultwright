@@ -514,6 +514,7 @@ class BaseUndo {
     if (sameValue(b, a) || sameValue(c, b)) return
     if (sameValue(c, a)) return undoField('options', before, left, now, this.out)
     if (c?.kind !== 'array' || a?.kind !== 'array') return this.edited()
+    if (b === undefined) this.edited() // a opção volta, mas a lista que a operação criou fica
     if (this.plan.kind === 'rename-option') return this.renameOption(b, a.items, c.items)
     if (this.plan.kind === 'delete-option') return this.returnOption(b, c.items)
     if (b?.kind !== 'array') return this.edited()
