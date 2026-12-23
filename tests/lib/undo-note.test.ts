@@ -520,6 +520,35 @@ describe('excluir: o comentário de cima da chave saiu', () => {
   })
 })
 
+describe('excluir: o comentário de cima da chave está em outro lugar', () => {
+  const plan: OpPlan = { kind: 'delete', key: 'b' }
+  const MIDDLE = '---\na: 1\n# de b\nb: 2\nc: 3\n---\n'
+  const FIRST = '---\n# de b\nb: 2\nc: 3\n---\n'
+
+  it.each([
+    ['chave nova entre a vizinha e o comentário', MIDDLE, '---\na: 1\nnova: 9\n# de b\nc: 3\n---\n'],
+    ['comentário levado para cima da vizinha', MIDDLE, '---\n# de b\nc: 3\na: 1\n---\n'],
+    ['CRLF e espaço no fim do comentário', MIDDLE, '---\r\na: 1\r\nnova: 9\r\n# de b \r\nc: 3\r\n---\r\n'],
+    ['era a primeira chave, e o comentário desceu', FIRST, '---\nc: 3\n# de b\nnova: 9\n---\n'],
+    ['só um dos dois comentários ficou', '---\na: 1\n# um\n# dois\nb: 2\nc: 3\n---\n', '---\na: 1\nc: 3\n# dois\n---\n'],
+  ])('%s: fica', (_name, before, now) => {
+    expect(undo(before, run(before, plan), now, plan)).toEqual(UNSAFE)
+  })
+
+  it('era a primeira chave, com uma chave nova em cima do comentário: volta logo abaixo dele', () => {
+    expect(textOf(undo(FIRST, run(FIRST, plan), '---\nnova: 9\n# de b\nc: 3\n---\n', plan))).toBe(
+      '---\nnova: 9\n# de b\nb: 2\nc: 3\n---\n',
+    )
+  })
+
+  it('a regravação tirou todos os comentários: volta, também quando era a primeira', () => {
+    for (const before of [MIDDLE + 'x\n', FIRST + 'x\n']) {
+      const now = redump(run(before, plan), { c: 4 })
+      expect(textOf(undo(before, run(before, plan), now, plan))).toBe(before.replace('# de b\n', '').replace('c: 3', 'c: 4'))
+    }
+  })
+})
+
 describe('chaves difíceis', () => {
   it.each([
     ['__proto__', '__proto__'],

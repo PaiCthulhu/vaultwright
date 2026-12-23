@@ -424,8 +424,9 @@ function readEntry(block: string, key: string): { ok: true; values: unknown[] } 
  * qualquer grafia que a nota a tenha, ou, sem ela, depois da entrada de `after` (null = antes da
  * primeira chave; uma chave que a nota não tem = no fim). `lead` são as brancas e os comentários de
  * coluna 0 que havia em cima da entrada (`readKeyLead`): ela entra depois deles; se havia
- * comentário e agora há outro ali, recusa. Sem frontmatter, cria o bloco antes do corpo. Recusa
- * `duplicate-key` quando a nota tem mais de uma grafia da chave, e as recusas da edição.
+ * comentário e agora há outro ali, ou se ele está noutro lugar do frontmatter,
+ * recusa. Sem frontmatter, cria o bloco antes do corpo. Recusa `duplicate-key` quando a nota tem
+ * mais de uma grafia da chave, e as recusas da edição.
  */
 export function putKeyBlock(text: string, key: string, block: string, after: string | null, lead?: string): EditResult {
   const entry = readEntry(block, key)
@@ -470,7 +471,12 @@ export function putKeyBlock(text: string, key: string, block: string, after: str
       const above = lead.replace(/\r\n/g, '\n').match(LINES) ?? []
       const there = lines.slice(gapStart, gapEnd).map((line) => line.replace(/\r\n$/, '\n'))
       if (above.every((line, i) => line === there[i])) from += above.length
-      else if (!above.every(isBlank) && !there.every(isBlank)) return refuse('unsupported')
+      else if (!above.every(isBlank)) {
+        // O comentário dela saiu da nota (uma regravação tira todos) ou só está noutro lugar, em cima
+        // de outra chave? Só no primeiro caso a entrada volta sem ele.
+        const comments = new Set(lines.slice(1, close).filter((line) => line[0] === '#').map((line) => line.trimEnd()))
+        if (!there.every(isBlank) || above.some((line) => comments.has(line.trimEnd()))) return refuse('unsupported')
+      }
     }
     to = from
     order.splice(at + 1, 0, key)
