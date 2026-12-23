@@ -18,6 +18,7 @@ import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
 import type { PropertyValue } from '@/builder/types'
+import type { OperationFile } from '@/lib/history-store'
 import { codeOf, overLocks, replaceFile, writeNewFile } from '@/lib/vault-write'
 
 export const STAMP_EVERY_MS = 5_000
@@ -36,6 +37,39 @@ export interface PendingFailure {
   reason: string
   /** Só o código de erro do sistema (`EIO`), mostrado como está; ausente quando não há. */
   detail?: string
+}
+
+/** Por que o desfazer deixou uma nota como está: `hidden` = o app não a vê mais (`.viewerignore`, link). */
+export type KeptReason = 'key-edited' | 'unreadable' | 'unsafe' | 'hidden'
+
+export interface KeptNote {
+  path: string
+  reason: KeptReason
+}
+
+/** O que o desfazer fez de um arquivo de configuração. */
+export interface UndoneFile {
+  file: OperationFile
+  /** Voltou inteiro, voltaram só os campos da operação, ficou como está, ou não havia o que voltar. */
+  result: 'back' | 'fields' | 'kept' | 'same'
+  /** Algum campo ficou, porque foi editado depois. */
+  partial?: true
+  /** Por que ficou. `notes`: a propriedade criada continua em alguma nota. `missing`: o arquivo não está mais lá. */
+  reason?: 'edited' | 'unreadable' | 'unsafe' | 'notes' | 'missing'
+}
+
+/** O andamento de um desfazer (`lib/property-undo.ts`). */
+export interface PendingUndo {
+  /** As notas de `PendingOperation.notes` com o número delas no histórico, que segue a renomeada. */
+  notes: { id: number; path: string }[]
+  kept: KeptNote[]
+  /** As que foram apagadas depois da operação. */
+  deleted: string[]
+  /**
+   * `left`: o hash do que o desfazer gravou (null = apagou o arquivo). `final`: nada mais a fazer
+   * nele; sem isso, o resultado dependia de uma nota que falhou, e Continuar o refaz.
+   */
+  files: (UndoneFile & { left?: string | null; final?: true })[]
 }
 
 export interface PendingOperation {
@@ -71,6 +105,13 @@ export interface PendingOperation {
    * pendência gravada antes do campo.
    */
   history?: { written: string[]; lost?: true }
+  /**
+   * A pendência é de um desfazer: o id da operação desfeita, e o andamento. O `plan` é
+   * `UNDO_PLAN`, que nenhuma versão do motor lê como operação: uma que não conhece estes campos
+   * recusa Continuar, e o Abandonar dela solta a pendência sem tocar em nota nem em configuração.
+   */
+  undoOf?: string
+  undo?: PendingUndo
   /** O início ainda confere as notas: nada foi gravado no vault, e o plano está vazio. */
   preparing?: true
   /** Instância de processo dona da operação. */
@@ -79,6 +120,9 @@ export interface PendingOperation {
   stamp: number
   startedAt: number
 }
+
+/** O `plan` da pendência de um desfazer; o da operação desfeita se lê no histórico. */
+export const UNDO_PLAN = { kind: 'undo' } as const
 
 export type PendingRead = { kind: 'none' } | { kind: 'ok'; pending: PendingOperation } | { kind: 'malformed' }
 
@@ -95,6 +139,24 @@ const claimFile = (slug: string): string => path.join(slugDir(slug), 'pending-op
 const isStringList = (x: unknown): x is string[] => Array.isArray(x) && x.every(s => typeof s === 'string')
 const isRecord = (x: unknown): x is Record<string, unknown> =>
   typeof x === 'object' && x !== null && !Array.isArray(x)
+
+const isKeptReason = (x: unknown): boolean => x === 'key-edited' || x === 'unreadable' || x === 'unsafe' || x === 'hidden'
+const FILE_REASONS: readonly unknown[] = [undefined, 'edited', 'unreadable', 'unsafe', 'notes', 'missing']
+const flag = (x: unknown): boolean => x === undefined || x === true
+
+function isUndo(x: unknown): boolean {
+  return (
+    isRecord(x) &&
+    Array.isArray(x.notes) && x.notes.every(n => isRecord(n) && Number.isSafeInteger(n.id) && typeof n.path === 'string') &&
+    Array.isArray(x.kept) && x.kept.every(k => isRecord(k) && typeof k.path === 'string' && isKeptReason(k.reason)) &&
+    isStringList(x.deleted) &&
+    Array.isArray(x.files) &&
+    x.files.every(f =>
+      isRecord(f) && ['base', 'types', 'config'].includes(f.file as string) &&
+      ['back', 'fields', 'kept', 'same'].includes(f.result as string) && FILE_REASONS.includes(f.reason) &&
+      (f.left === undefined || f.left === null || typeof f.left === 'string') && flag(f.partial) && flag(f.final))
+  )
+}
 
 function parsePending(text: string): PendingOperation | null {
   let x: unknown
@@ -122,6 +184,7 @@ function parsePending(text: string): PendingOperation | null {
     (x.history === undefined ||
       (isRecord(x.history) && isStringList(x.history.written) && (x.history.lost === undefined || x.history.lost === true))) &&
     (x.preparing === undefined || x.preparing === true) &&
+    (x.undoOf === undefined ? x.undo === undefined : typeof x.undoOf === 'string' && isUndo(x.undo)) &&
     typeof x.owner === 'string' &&
     typeof x.stamp === 'number' &&
     Number.isFinite(x.stamp) &&

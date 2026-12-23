@@ -52,7 +52,9 @@ vi.mock('@/lib/rebuild', async importActual => ({
 import { GET as getState, POST as start } from '@/app/api/vault/[slug]/property-ops/route'
 import { POST as preview } from '@/app/api/vault/[slug]/property-ops/preview/route'
 import { POST as resume } from '@/app/api/vault/[slug]/property-ops/resume/route'
-import { opHooks, operationDone } from '@/lib/property-ops'
+import { HistoryUnavailable } from '@/lib/history-store'
+import { OperationRefused, opHooks, operationDone } from '@/lib/property-ops'
+import { opsErrorResponse } from '@/lib/property-ops-api'
 import { main as script } from '@/scripts/properties'
 import { resetWriteLimit } from '@/lib/write-limit'
 
@@ -483,6 +485,21 @@ describe('retomada', () => {
     const r = await call(start, 'POST', { base: BASE, op: { kind: 'delete', key: 'status' }, confirmedLost: 4 })
     expect(r.status).toBe(409)
     expect(r.json.code).toBe('pending')
+  })
+})
+
+describe('erros do desfazer', () => {
+  it('operação que não se desfaz agora: 409; sem o histórico: 503, sem a causa no log', async () => {
+    for (const code of ['not-undoable', 'not-latest'] as const) {
+      const res = opsErrorResponse(new OperationRefused(code), 'v')
+      expect([res.status, (await res.json()).code]).toEqual([409, code])
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const res = opsErrorResponse(new HistoryUnavailable(new Error('caminho secreto')), 'v')
+    expect([res.status, (await res.json()).code]).toEqual([503, 'unavailable'])
+    expect(warn.mock.calls.flat().join()).toMatch(/^\[history\]/)
+    expect(warn.mock.calls.flat().join()).not.toContain('secreto')
+    warn.mockRestore()
   })
 })
 

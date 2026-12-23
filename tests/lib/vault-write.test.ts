@@ -3,7 +3,7 @@ import fs from 'fs'
 import fsp from 'fs/promises'
 import os from 'os'
 import path from 'path'
-import { overLocks, replaceFile, replaceFileIfUnchanged, withVaultLock, waitingWrites, markWrote, wroteFirst } from '@/lib/vault-write'
+import { overLocks, removeFileIfUnchanged, replaceFile, replaceFileIfUnchanged, withVaultLock, waitingWrites, markWrote, wroteFirst } from '@/lib/vault-write'
 
 const dirs: string[] = []
 function tmp(): string {
@@ -169,6 +169,30 @@ describe('replaceFileIfUnchanged', () => {
       expect(ok).toBe(true)
       expect(seen).toEqual([0])
     })
+  })
+})
+
+describe('removeFileIfUnchanged', () => {
+  it('só apaga o arquivo que ainda tem os bytes lidos', async () => {
+    const file = path.join(tmp(), 'n.json')
+    fs.writeFileSync(file, 'mudou')
+    expect(await removeFileIfUnchanged(file, Buffer.from('lido'))).toBe(false)
+    expect(fs.readFileSync(file, 'utf8')).toBe('mudou')
+    expect(await removeFileIfUnchanged(file, Buffer.from('mudou'))).toBe(true)
+    expect(fs.existsSync(file)).toBe(false)
+    expect(await removeFileIfUnchanged(file, Buffer.from('mudou'))).toBe(false)
+  })
+
+  it('preso pelo Windows: tenta de novo, relendo antes', async () => {
+    const file = path.join(tmp(), 'n.json')
+    fs.writeFileSync(file, 'a')
+    const spy = vi.spyOn(fsp, 'unlink').mockImplementationOnce(async () => {
+      fs.writeFileSync(file, 'editado')
+      throw Object.assign(new Error('preso'), { code: 'EBUSY' })
+    })
+    expect(await removeFileIfUnchanged(file, Buffer.from('a'))).toBe(false)
+    spy.mockRestore()
+    expect(fs.readFileSync(file, 'utf8')).toBe('editado')
   })
 })
 

@@ -4,6 +4,7 @@ import path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   STALE_AFTER_MS,
+  UNDO_PLAN,
   claimPending,
   createPending,
   isStale,
@@ -94,6 +95,31 @@ describe('pendência', () => {
       fs.writeFileSync(pendingFile('v'), text)
       expect(await readPending('v')).toEqual({ kind: 'malformed' })
       expect(readPendingSync('v')).toEqual({ kind: 'malformed' })
+    }
+  })
+
+  it('o andamento de um desfazer: `undoOf` e `undo` vêm juntos, e são conferidos', async () => {
+    const undo = {
+      notes: [{ id: 1, path: 'A' }],
+      kept: [{ path: 'A', reason: 'key-edited' as const }],
+      deleted: ['B'],
+      files: [{ file: 'types' as const, result: 'fields' as const, partial: true as const, left: null, final: true as const }],
+    }
+    const good = sample({ plan: { ...UNDO_PLAN }, undoOf: 'op-1', undo })
+    await createPending('v', good)
+    expect(await readPending('v')).toEqual({ kind: 'ok', pending: good })
+    for (const bad of [
+      { undo: undefined },
+      { undoOf: undefined },
+      { undoOf: 1 },
+      { undo: { ...undo, notes: [{ id: 'x', path: 'A' }] } },
+      { undo: { ...undo, kept: [{ path: 'A', reason: 'outro' }] } },
+      { undo: { ...undo, deleted: [1] } },
+      { undo: { ...undo, files: [{ file: 'outro', result: 'back' }] } },
+      { undo: { ...undo, files: [{ file: 'base', result: 'back', left: 1 }] } },
+    ]) {
+      fs.writeFileSync(pendingFile('v'), JSON.stringify({ ...good, ...bad }))
+      expect(await readPending('v'), JSON.stringify(bad)).toEqual({ kind: 'malformed' })
     }
   })
 

@@ -150,6 +150,14 @@ export function tryHistory(vaultPath: string, fn: (h: HistoryDb) => void): boole
   }
 }
 
+/**
+ * Como `tryHistory`, para quem não segue sem o histórico: tenta mesmo na pausa, lança
+ * `HistoryUnavailable`, e se der certo a pausa acaba.
+ */
+export function strictHistory<T>(vaultPath: string, fn: (h: HistoryDb) => T): T {
+  return settled(vaultPath, stateOf(vaultPath), fn)
+}
+
 /** Fecha no banco o que `captured(..., 'later')` deixou aberto. Nunca lança; na pausa, espera. */
 export function flushCaptures(vaultPath: string): void {
   const state = stateOf(vaultPath)
@@ -235,7 +243,8 @@ async function writeNoted(
  * `close: 'later'` deixa a versão por confirmar até a captura seguinte do vault, na mesma
  * transação: numa operação em massa são metade dos commits. Quem usa chama `flushCaptures` no fim.
  *
- * `onMissed` roda antes de uma escrita que vai passar sem o histórico (pausa, falha, comentário).
+ * `onMissed` roda antes de uma escrita que vai passar sem o histórico (pausa, falha, comentário), com
+ * o erro quando foi uma falha de agora. Se ele lança, nada se escreve.
  */
 export async function captured(
   vaultPath: string,
@@ -245,19 +254,21 @@ export async function captured(
   meta: VersionMeta,
   write: () => Promise<boolean>,
   close: 'now' | 'later' = 'now',
-  onMissed?: () => Promise<void>,
+  onMissed?: (e?: unknown) => Promise<void>,
 ): Promise<boolean> {
   const state = stateOf(vaultPath)
   let intent: number | null = null
+  let missed: unknown
   if (!isPaused(state)) {
     try {
       if (isCaptured(path, before, after)) intent = open(vaultPath, state, path, before, after, meta)
     } catch (e) {
       failed(state, e)
+      missed = e
     }
   }
   if (intent === null) {
-    await onMissed?.()
+    await onMissed?.(missed)
     return write()
   }
   try {

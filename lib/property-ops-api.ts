@@ -5,8 +5,9 @@ import { NextResponse } from 'next/server'
 import { editorSession, json, type VaultSession } from '@/lib/vault-session'
 import { pathField } from '@/lib/comment-api'
 import {
-  OperationLostChanged, OperationRefused, REFUSAL_MESSAGES, isCreatableFormat, type CreatableFormat, type PropertyOp,
+  OperationLostChanged, OperationRefused, REFUSAL_MESSAGES, isCreatableFormat, type CreatableFormat, type PropertyOp, type RefusalCode,
 } from '@/lib/property-ops'
+import { HistoryUnavailable } from '@/lib/history-store'
 import { PropertyError } from '@/lib/property-messages'
 import { isValidOptionName } from '@/builder/vaultwright'
 import { nfc } from '@/lib/nfc'
@@ -85,19 +86,26 @@ export function readOpBody(
   return { base, op }
 }
 
-/** O erro do motor como resposta: recusa 422 (`running`/`pending`/`other-operation` 409), perda 409, o resto 500. */
+const CONFLICTS: ReadonlySet<RefusalCode> = new Set<RefusalCode>(['running', 'pending', 'other-operation', 'not-undoable', 'not-latest'])
+
+/** O erro do motor como resposta: recusa 422 (as de `CONFLICTS`, 409), perda 409, sem o histórico 503, o resto 500. */
 export function opsErrorResponse(err: unknown, slug: string): NextResponse {
   if (err instanceof OperationLostChanged) {
     return json({ error: err.message, code: 'lost', preview: err.preview }, 409)
   }
   if (err instanceof OperationRefused) {
-    const status = err.code === 'running' || err.code === 'pending' || err.code === 'other-operation' ? 409 : err.code === 'disabled' ? 403 : 422
+    const status = CONFLICTS.has(err.code) ? 409 : err.code === 'disabled' ? 403 : 422
     return json({
       error: err.message,
       code: err.code,
       ...(err.detail !== undefined ? { detail: err.detail } : {}),
       ...(err.preview !== undefined ? { preview: err.preview } : {}),
     }, status)
+  }
+  if (err instanceof HistoryUnavailable) {
+    // Só a mensagem: a causa pode trazer caminho da máquina.
+    console.warn(`[history] ${JSON.stringify(slug)}: ${err.message}`)
+    return json({ error: 'O histórico deste vault não está disponível agora', code: 'unavailable' }, 503)
   }
   if (err instanceof PropertyError) return json({ error: err.message, ...err.extra }, err.status)
   console.error(`[properties] erro na operação de estrutura em ${JSON.stringify(slug)}:`, err)

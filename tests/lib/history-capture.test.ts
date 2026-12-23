@@ -29,7 +29,7 @@ vi.mock('@/lib/history-store', async importActual => {
 })
 
 import { buildVault } from '@/builder/pipeline'
-import { NotHistoryNote, PAUSE_MS, captured, capturedStrict, flushCaptures, isHistoryNote } from '@/lib/history-capture'
+import { NotHistoryNote, PAUSE_MS, captured, capturedStrict, flushCaptures, isHistoryNote, strictHistory } from '@/lib/history-capture'
 import { HistoryUnavailable, closeHistory, historyFile, withHistory, type VersionMeta } from '@/lib/history-store'
 import { continueOperation, opHooks, operationDone, startOperation } from '@/lib/property-ops'
 import { editProperty, propertyHooks } from '@/lib/property-store'
@@ -362,6 +362,28 @@ describe('pausa depois de uma falha', () => {
     expect(history()).toEqual([external('a'), app('b')])
     await captured(v.dir, NOTE, b('b'), b('c'), APP, async () => true)
     expect(history()).toHaveLength(3)
+  })
+
+  it('strictHistory também: tenta na pausa, lança, e se deu certo ela acaba', async () => {
+    db.failing = true
+    await attempt()
+    db.calls = 0
+    expect(() => strictHistory(v.dir, h => h.last(NOTE))).toThrow(HistoryUnavailable)
+    expect(db.calls).toBe(1)
+    db.failing = false
+    expect(strictHistory(v.dir, h => h.last(NOTE))).toBeNull()
+    await attempt()
+    expect(history()).toEqual([external('a'), app('b')])
+  })
+
+  it('onMissed recebe o erro da falha de agora; se lança, nada se escreve', async () => {
+    db.failing = true
+    const write = vi.fn(async () => true)
+    const missed = vi.fn(async (e?: unknown) => {
+      throw e
+    })
+    await expect(captured(v.dir, NOTE, b('a'), b('b'), APP, write, 'later', missed)).rejects.toBeInstanceOf(HistoryUnavailable)
+    expect(write).not.toHaveBeenCalled()
   })
 })
 

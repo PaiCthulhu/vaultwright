@@ -104,12 +104,14 @@ function groupBy<T>(items: Iterable<T>, keyOf: (item: T) => string): Map<string,
   return groups
 }
 
+type NamedNote = Pick<LiveNote, 'path' | 'hash'>
+
 // A quem cada nota que apareceu dá continuidade: a que sumiu com o mesmo nome em outra grafia
 // ou, sem ela, a que sumiu com o mesmo conteúdo. Só vale o par único dos dois lados.
-function pairRenames(missing: LiveNote[], appeared: ReadNote[]): Map<ReadNote, LiveNote> {
-  const pairs = new Map<ReadNote, LiveNote>()
-  const taken = new Set<LiveNote>()
-  const match = (keyOf: (n: { path: string; hash: string }) => string) => {
+export function pairRenames<Old extends NamedNote, New extends NamedNote>(missing: Old[], appeared: New[]): Map<New, Old> {
+  const pairs = new Map<New, Old>()
+  const taken = new Set<Old>()
+  const match = (keyOf: (n: NamedNote) => string) => {
     const from = groupBy(missing.filter(n => !taken.has(n)), keyOf)
     const to = groupBy(appeared.filter(n => !pairs.has(n)), keyOf)
     for (const [key, news] of to) {
@@ -129,7 +131,7 @@ function* chunks<T>(items: T[]): Generator<T[]> {
 }
 
 // As notas que a varredura vê: as do scanner, sem a pasta de comentários.
-const listNotes = (root: string): ScannedFile[] =>
+export const listNotes = (root: string): ScannedFile[] =>
   scanVault(root, loadVaultIgnore(root)).filter(f => !isInCommentsFolder(f.relativePath))
 
 /**

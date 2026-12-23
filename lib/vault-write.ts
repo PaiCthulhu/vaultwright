@@ -116,6 +116,20 @@ export async function replaceFileIfUnchanged(
   }
 }
 
+// Apaga `file` se ele ainda tem os bytes de `original`, com as regras do `replaceFileIfUnchanged`.
+export async function removeFileIfUnchanged(file: string, original: Buffer): Promise<boolean> {
+  for (let attempt = 0; ; attempt++) {
+    if (!(await stillOriginal(file, original))) return false
+    try {
+      await fsp.unlink(file)
+      return true
+    } catch (e) {
+      if (!LOCKED.has(codeOf(e)) || attempt >= RETRY_DELAYS_MS.length) throw e
+    }
+    await sleep(RETRY_DELAYS_MS[attempt])
+  }
+}
+
 // ─── Erro depois de o disco mudar ─────────────────────────────────────────────
 
 // Erro que aconteceu depois de o disco já ter mudado: leva a nota a pôr na frente do build

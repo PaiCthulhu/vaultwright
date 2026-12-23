@@ -28,6 +28,7 @@ export const CREATABLE_FORMATS: readonly CreatableFormat[] = [
 const REFUSALS = new Set([
   'name', 'reserved', 'exists', 'filter', 'protected', 'readonly', 'title-property', 'nested', 'other-base',
   'other-type', 'unsupported-base', 'orphan', 'pending', 'running', 'disabled', 'option',
+  'not-undoable', 'not-latest',
 ])
 // Os códigos de `FailureCode` que a faixa traduz (`propertyOps.failure.<código>`); um dicionário
 // completo é provado por teste contra `FAILURE_MESSAGES`.
@@ -39,7 +40,7 @@ const FAILURES: ReadonlySet<string> = new Set<FailureCode>([
   'note-not-utf8', 'note-unreadable', 'note-changed', 'pending-not-saved', 'write-error', 'recheck-failed',
   'unsupported-base', 'base-not-found', 'plan-unreadable', 'unchecked', 'untreated', 'base-missing',
   'base-not-utf8', 'base-unsafe', 'base-changed', 'config-unreadable', 'types-changed', 'config-changed',
-  'option-exists', 'color-invalid',
+  'option-exists', 'color-invalid', 'history-unavailable', 'history-damaged',
 ])
 const SKIPPED = new Set(['conflict', 'hidden', 'unreadable'])
 const WARNINGS = new Set(['formula', 'view-filter', 'base-file'])

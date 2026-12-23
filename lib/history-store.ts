@@ -920,10 +920,20 @@ function createApi(db: Database.Database): HistoryDb {
     if ((bytes && hashOf(bytes)) !== (row.hasAfter ? row.after : row.before)) markLost().run(id)
   }
 
+  // Um texto que não é um objeto JSON vira `{}`: uma linha estragada não pode esconder as outras.
+  const recordOf = (text: string): Record<string, unknown> => {
+    try {
+      const x: unknown = JSON.parse(text)
+      return typeof x === 'object' && x !== null && !Array.isArray(x) ? (x as Record<string, unknown>) : {}
+    } catch {
+      return {}
+    }
+  }
+
   const operationOf = (row: OperationRow): StoredOperation => ({
     ...row,
-    op: JSON.parse(row.op) as Record<string, unknown>,
-    plan: JSON.parse(row.plan) as Record<string, unknown>,
+    op: recordOf(row.op),
+    plan: recordOf(row.plan),
     complete: row.complete === 1,
   })
 

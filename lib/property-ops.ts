@@ -24,6 +24,9 @@
 //     pendência e um `runRebuild` só; com falhas, a configuração é gravada mesmo assim e a
 //     pendência fica com as que faltam;
 //   - com `manageProperties` desligado nada grava (`disabled`); a prévia só lê e funciona.
+// Desfazer uma operação inteira é a rodada de `lib/property-undo.ts`, que usa daqui a reserva, a
+// pendência e o fim da rodada; Continuar e Abandonar reconhecem a pendência dela (`undoOf`). Os dois
+// módulos se importam: nenhum usa o outro ao carregar, só dentro de funções.
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
@@ -83,14 +86,17 @@ import {
   readPendingSync,
   removePending,
   writePending,
+  type KeptNote,
   type PendingFailure,
   type PendingOperation,
   type PendingRead,
+  type UndoneFile,
 } from '@/lib/property-pending'
 import { MAX_EDIT_ATTEMPTS, readPropertyConfig } from '@/lib/property-store'
 import { captured, flushCaptures } from '@/lib/history-capture'
 import { CONFIG_FILE, TYPES_FILE, newRecord, operationHistory, type OnReplace, type OperationHistory } from '@/lib/operation-history'
 import { scannedVaultFile } from '@/lib/pending-page'
+import { abandonUndo, loadUndo, previewContinueUndo, runUndo, type Undoing } from '@/lib/property-undo'
 import { runRebuild, type RebuildResult } from '@/lib/rebuild'
 import { CONFIG_CHANGED, OPTION_EXISTS, decodeUtf8, optionList, readVaultwright, updateVaultwright } from '@/lib/vaultwright-store'
 import { codeOf, isLocked, overLocks, replaceFileIfUnchanged, withVaultLock } from '@/lib/vault-write'
@@ -127,6 +133,9 @@ export type RefusalCode =
   | 'disabled'
   | 'option'
   | 'other-operation'
+  // Só ao desfazer: a operação não pode ser desfeita, ou há uma mais nova por desfazer na base.
+  | 'not-undoable'
+  | 'not-latest'
 
 export interface OpPreview {
   /** Notas do grupo que a operação considera (sem as que ficam de fora). */
@@ -151,6 +160,8 @@ export interface OpPreview {
    * do Abandonar lista.
    */
   left?: number
+  /** Só na prévia do que falta de um desfazer: as notas que vão ficar como estão. */
+  kept?: number
 }
 
 export interface OpStatus {
@@ -165,6 +176,20 @@ export interface OpStatus {
   written: number
   total: number
   failures: OpFailure[]
+  /**
+   * Os campos daqui para baixo só vêm quando a rodada é um desfazer. `undoOf` é o id da operação
+   * desfeita; `op` é o que ela tinha feito, e `id`, a identidade da pendência do desfazer.
+   */
+  undoOf?: string
+  /** Notas que já estão como antes da operação. */
+  back?: number
+  /** Notas que ficam como estão: não é falha. Os motivos vão em `keptNotes`. */
+  kept?: number
+  keptNotes?: KeptNote[]
+  /** Notas apagadas depois da operação, que não se recriam. */
+  deleted?: number
+  /** Os arquivos de configuração já tratados. */
+  files?: UndoneFile[]
 }
 
 export const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
@@ -185,6 +210,8 @@ export const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
   disabled: 'A gestão de propriedades está desligada neste vault',
   option: 'A opção não existe nesta propriedade',
   'other-operation': 'A operação pendente neste vault não é a que foi pedida',
+  'not-undoable': 'Esta operação não pode ser desfeita',
+  'not-latest': 'Há uma operação mais nova nesta base; desfaça-a antes',
 }
 
 /**
@@ -209,7 +236,7 @@ const BASE_NOT_FOUND = 'Base não encontrada'
 const BASE_NOT_UTF8 = 'O .base não é UTF-8 válido'
 const BASE_UNSAFE =
   'O .base não pôde ser reescrito com segurança; o filtro ficaria diferente ou a forma não é reconhecida'
-const BASE_CHANGED = 'O .base mudou enquanto era gravado'
+export const BASE_CHANGED = 'O .base mudou enquanto era gravado'
 const UNREADABLE_PLAN = 'O plano da operação não pôde ser lido: nenhuma nota foi conferida nem convertida, e a configuração não foi gravada'
 
 /**
@@ -248,6 +275,9 @@ export type FailureCode =
   | 'config-changed'
   | 'option-exists'
   | 'color-invalid'
+  // O desfazer sem o banco do histórico, ou com um conteúdo guardado que não se lê
+  | 'history-unavailable'
+  | 'history-damaged'
 
 /** O texto pt-BR de cada código: o que o script imprime e a chave do mapa reverso de `failureOf`. */
 export const FAILURE_MESSAGES: Record<FailureCode, string> = {
@@ -286,6 +316,8 @@ export const FAILURE_MESSAGES: Record<FailureCode, string> = {
   'config-changed': CONFIG_CHANGED,
   'option-exists': OPTION_EXISTS,
   'color-invalid': CUSTOM_COLOR_INVALID,
+  'history-unavailable': 'O histórico do vault não pôde ser lido ou gravado',
+  'history-damaged': 'O conteúdo guardado no histórico está danificado',
 }
 
 /** Uma falha do status: `reason` é um `FailureCode` ou, numa pendência antiga, o texto. */
@@ -316,10 +348,10 @@ function systemCode(e: unknown): string | undefined {
 }
 
 /** O motivo de uma falha antes de ter caminho: o código (ou o texto) e o `detail`, quando há. */
-type Failed = { reason: string; detail?: string }
+export type Failed = { reason: string; detail?: string }
 
 /** O motivo de um erro: `PropertyError` de texto conhecido vira código, desconhecido fica como texto. */
-function failureOf(e: unknown): Failed {
+export function failureOf(e: unknown): Failed {
   if (e instanceof PropertyError) return { reason: CODE_OF_TEXT.get(e.message) ?? e.message }
   const code = systemCode(e)
   return code ? { reason: 'write-error', detail: code } : { reason: 'write-error' }
@@ -459,7 +491,7 @@ interface Unread {
 
 // Uma `.md` lida do disco. `frontmatter` é `{}` sem bloco ou com um que não se lê; aí `block` é o
 // texto bruto do bloco, quando há um (`blockCites`).
-interface VaultNote {
+export interface VaultNote {
   path: string
   title: string
   bytes: Buffer
@@ -473,7 +505,7 @@ const READ_BATCH = 32
 const SLICE_MS = 15
 
 // Devolve o controle ao event loop quando o trecho síncrono passa de `SLICE_MS`.
-function slicer(): () => Promise<void> {
+export function slicer(): () => Promise<void> {
   let start = performance.now()
   return async () => {
     if (performance.now() - start < SLICE_MS) return
@@ -484,10 +516,18 @@ function slicer(): () => Promise<void> {
 
 const BLOCK_RE = /^\uFEFF?---[^\n]*\n([\s\S]*?)(?:\n---|$)/
 
+/** O frontmatter de uma nota como `vaultNotes` o dá. */
+export function noteFields(bytes: Buffer, title: string): Pick<VaultNote, 'frontmatter' | 'block'> {
+  const raw = bytes.toString('utf8').replace(/\r\n/g, '\n')
+  const { frontmatter } = extractFrontmatter(raw, title)
+  const block = Object.keys(frontmatter).length === 0 ? BLOCK_RE.exec(raw)?.[1] : undefined
+  return { frontmatter, ...(block !== undefined ? { block } : {}) }
+}
+
 // Toda `.md` do vault (escondidas e `_comments/` inclusive; com `ig`, menos as escondidas), na ordem
 // da varredura, cada uma lida uma vez, em lotes assíncronos. Só a que sumiu (`ENOENT`) fica de fora; a
 // que não se lê por outro erro vem com `unread`.
-async function* vaultNotes(vaultPath: string, ig?: VaultIgnore): AsyncGenerator<VaultNote> {
+export async function* vaultNotes(vaultPath: string, ig?: VaultIgnore): AsyncGenerator<VaultNote> {
   const files = scanVault(vaultPath, ig)
   const pause = slicer()
   for (let i = 0; i < files.length; i += READ_BATCH) {
@@ -504,10 +544,7 @@ async function* vaultNotes(vaultPath: string, ig?: VaultIgnore): AsyncGenerator<
         continue
       }
       const f = batch[j]
-      const raw = bytes.toString('utf8').replace(/\r\n/g, '\n')
-      const { frontmatter } = extractFrontmatter(raw, f.title)
-      const block = Object.keys(frontmatter).length === 0 ? BLOCK_RE.exec(raw)?.[1] : undefined
-      yield { path: f.relativePath, title: f.title, bytes, frontmatter, ...(block !== undefined ? { block } : {}) }
+      yield { path: f.relativePath, title: f.title, bytes, ...noteFields(bytes, f.title) }
       await pause()
     }
   }
@@ -586,7 +623,7 @@ interface Analysis {
   anyUnread: boolean
 }
 
-async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
+export async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
   const config = await readPropertyConfig(vault.path)
   const ig = loadVaultIgnore(vault.path)
   const bases = readBases(vault.path, ig)
@@ -717,7 +754,7 @@ type Decision = { ok: true; plan: OpPlan } | { ok: false; code: RefusalCode; det
 
 const refuse = (code: RefusalCode, detail?: string): Decision => ({ ok: false, code, detail })
 
-function groupKeys(a: Analysis, key: string): { path: string; key: string; raw: unknown }[] {
+export function groupKeys(a: Analysis, key: string): { path: string; key: string; raw: unknown }[] {
   const out: { path: string; key: string; raw: unknown }[] = []
   for (const p of a.notes) {
     const fm = a.listed.get(p)
@@ -1235,18 +1272,29 @@ function planOptionEdit(text: string, data: Record<string, unknown>, from: strin
   return fromEdit(editFrontmatterValue(text, key, { type: 'multitext', value: next }), to === null)
 }
 
-// Devolve a nota lida ou, quando não dá, o código da falha (`failed`). `path` é o caminho do disco,
-// sem `.md`: a caixa pode ter mudado desde que o grupo foi congelado.
+export interface NoteBytes {
+  abs: string
+  /** O caminho do disco, sem `.md`: a caixa pode ter mudado desde que o grupo foi congelado. */
+  path: string
+  bytes: Buffer
+}
+
+/** Os bytes da nota; null = ela não está no disco, ou o scanner não a visitaria. */
+export async function readNoteBytes(vaultPath: string, p: string, ig: VaultIgnore): Promise<NoteBytes | null> {
+  const file = scannedVaultFile(vaultPath, `${p}.md`, ig)
+  return file && { abs: file.abs, path: file.rel.slice(0, -3), bytes: await overLocks(() => fsp.readFile(file.abs)) }
+}
+
+// Devolve a nota lida ou, quando não dá, o código da falha (`failed`).
 async function readNote(
   vaultPath: string,
   p: string,
   ig: VaultIgnore,
-): Promise<{ abs: string; path: string; bytes: Buffer; text: string } | { failed: FailureCode }> {
-  const file = scannedVaultFile(vaultPath, `${p}.md`, ig)
-  if (!file) return { failed: 'note-missing' }
-  const bytes = await overLocks(() => fsp.readFile(file.abs))
+): Promise<(NoteBytes & { text: string }) | { failed: FailureCode }> {
+  const note = await readNoteBytes(vaultPath, p, ig)
+  if (!note) return { failed: 'note-missing' }
   try {
-    return { abs: file.abs, path: file.rel.slice(0, -3), bytes, text: decodeUtf8(bytes) }
+    return { ...note, text: decodeUtf8(note.bytes) }
   } catch {
     return { failed: 'note-not-utf8' }
   }
@@ -1384,7 +1432,7 @@ export async function operationBlocksConfig(
 
 // A pendência ou a operação em memória que impede começar outra. `self`: a reserva de quem
 // pergunta, que não conta.
-async function busyRefusal(slug: string, self?: Slot): Promise<{ code: RefusalCode } | null> {
+export async function busyRefusal(slug: string, self?: Slot): Promise<{ code: RefusalCode } | null> {
   const slot = state().slots.get(slug)
   if (slot?.running && slot !== self) return { code: 'running' }
   const code = await pendingRefusal(slug)
@@ -1435,7 +1483,7 @@ export async function previewOperation(vault: VaultConfig, base: string, op: Pro
 
 // ─── Estado ───────────────────────────────────────────────────────────────────
 
-interface Slot {
+export interface Slot {
   running: boolean
   status: OpStatus
   done: Promise<OpStatus> | null
@@ -1460,7 +1508,7 @@ interface OpsState {
 const STATE_KEY = Symbol.for('vault-viewer.property-ops')
 type GlobalWithOps = typeof globalThis & { [STATE_KEY]?: OpsState }
 
-function state(): OpsState {
+export function state(): OpsState {
   const g = globalThis as GlobalWithOps
   const s = (g[STATE_KEY] ??= { id: randomUUID(), slots: new Map(), noteWrites: new Map() })
   // Um estado criado por uma versão anterior do módulo (recarga no dev) não tem o campo.
@@ -1479,7 +1527,7 @@ export function opNotesWrittenAt(vaultPath: string): number | null {
 
 const IDLE: OpStatus = { state: 'idle', done: 0, written: 0, total: 0, failures: [] }
 
-function statusOf(p: PendingOperation, st: OpStatus['state']): OpStatus {
+export function statusOf(p: PendingOperation, st: OpStatus['state']): OpStatus {
   return {
     state: st,
     ...(p.id !== undefined ? { id: p.id } : {}),
@@ -1489,10 +1537,28 @@ function statusOf(p: PendingOperation, st: OpStatus['state']): OpStatus {
     written: p.written.length,
     total: p.notes.length,
     failures: p.failures.map(f => ({ ...f })),
+    ...undoStatus(p),
   }
 }
 
-const copyStatus = (s: OpStatus): OpStatus => ({ ...s, failures: s.failures.map(f => ({ ...f })) })
+function undoStatus({ undoOf, undo, notes, remaining }: PendingOperation): Partial<OpStatus> {
+  if (undoOf === undefined || !undo) return {}
+  return {
+    undoOf,
+    back: notes.length - remaining.length - undo.kept.length - undo.deleted.length,
+    kept: undo.kept.length,
+    keptNotes: undo.kept.map(k => ({ ...k })),
+    deleted: undo.deleted.length,
+    files: undo.files.map(({ file, result, partial, reason }) => ({ file, result, ...(partial && { partial }), ...(reason && { reason }) })),
+  }
+}
+
+const copyStatus = (s: OpStatus): OpStatus => ({
+  ...s,
+  failures: s.failures.map(f => ({ ...f })),
+  ...(s.keptNotes && { keptNotes: s.keptNotes.map(k => ({ ...k })) }),
+  ...(s.files && { files: s.files.map(f => ({ ...f })) }),
+})
 
 /** O estado da operação do vault: em andamento, parada (pendência sem dono vivo), ou a última. */
 export function getOperation(slug: string): OpStatus {
@@ -1548,7 +1614,7 @@ function reserve(slug: string, expected?: string | null): Slot {
 
 // Roda `body` na fila do vault com o vault reservado. Devolve o status assim que `body` chama
 // `started` (a operação segue em segundo plano), ou o erro, se vier antes.
-function launch(
+export function launch(
   vault: VaultConfig,
   body: (slot: Slot, started: (s: OpStatus) => void) => Promise<OpStatus>,
   expected?: string | null,
@@ -1612,7 +1678,7 @@ interface RunContext {
 // A pendência ainda é deste dono? Ausente ou de outro dono, não. Uma que não se lê (JSON pela
 // metade) depois das releituras de `readPending` ainda é: só o dono a regrava. Lança quando o
 // Windows a segura além das tentativas.
-async function stillOwner(slug: string, owner: string): Promise<boolean> {
+export async function stillOwner(slug: string, owner: string): Promise<boolean> {
   const read = await readPending(slug)
   return read.kind === 'malformed' || (read.kind === 'ok' && read.pending.owner === owner)
 }
@@ -1623,7 +1689,7 @@ async function stillOwner(slug: string, owner: string): Promise<boolean> {
 // próxima nota e da configuração. Uma trava que passa das tentativas não é perda: aquela gravação
 // falha com aviso, e a seguinte tenta de novo. Depois que a rodada termina ou lança (`closed`), um
 // `persist` atrasado do timer não grava mais nada. Devolve se gravou.
-function persistQueue(slug: string, pending: PendingOperation) {
+export function persistQueue(slug: string, pending: PendingOperation) {
   let chain: Promise<boolean> = Promise.resolve(true)
   const persist = (): Promise<boolean> => {
     const snapshot = { ...pending, stamp: Date.now() }
@@ -1658,20 +1724,37 @@ function persistQueue(slug: string, pending: PendingOperation) {
   return persist
 }
 
-const OWNERSHIP_LOST = 'Outro processo assumiu a operação parada; esta rodada parou'
+export const OWNERSHIP_LOST = 'Outro processo assumiu a operação parada; esta rodada parou'
 
 // A nota usa a chave? Uma de frontmatter ilegível (YAML quebrado, chave repetida, outro motor) que
 // a cita numa linha de coluna 0 do bloco cru também conta: o Obsidian pode lê-la.
-function noteUsesKey(n: Pick<VaultNote, 'frontmatter' | 'block'>, key: string): boolean {
+export function noteUsesKey(n: Pick<VaultNote, 'frontmatter' | 'block'>, key: string): boolean {
   return variantsOf(Object.keys(n.frontmatter), key).length > 0 || (n.block !== undefined && blockCites(n.block, key))
 }
 
 // Alguma `.md` do vault (escondidas e `_comments/` inclusive, que o Obsidian também vê) usa a chave? A
-// que não se lê conta como uso.
-async function keyUsedInVault(vaultPath: string, key: string): Promise<boolean> {
-  for await (const n of vaultNotes(vaultPath)) if (n.unread !== undefined || noteUsesKey(n, key)) return true
+// que não se lê conta como uso. `skip`: notas que não contam.
+async function keyUsedInVault(vaultPath: string, key: string, skip?: ReadonlySet<string>): Promise<boolean> {
+  for await (const n of vaultNotes(vaultPath)) {
+    if (!skip?.has(n.path) && (n.unread !== undefined || noteUsesKey(n, key))) return true
+  }
   return false
 }
+
+type KeyContext = Pick<RunContext, 'vault' | 'config' | 'allBases'> & { base: string }
+
+/**
+ * As bases que gerem a chave, sem a `ctx.base`. Sem a configuração lida, ela se lê aqui; se não se
+ * lê, lança: não dá para saber.
+ */
+export async function otherBasesWith(ctx: KeyContext, key: string): Promise<string[]> {
+  const config = ctx.config ?? (await readPropertyConfig(ctx.vault.path))
+  return ctx.allBases.filter(b => b !== ctx.base && baseView(config, b, ctx.allBases).declared(key) !== undefined)
+}
+
+/** Alguma `.md` do vault (menos as de `skip`) usa a chave, ou outra base a gere? */
+export const keyInUse = async (ctx: KeyContext, key: string, skip?: ReadonlySet<string>): Promise<boolean> =>
+  (await keyUsedInVault(ctx.vault.path, key, skip)) || (await otherBasesWith(ctx, key)).length > 0
 
 const RAW_KEY_RE = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s#:'"\-?][^:]*?))[ \t]*:(?:[ \t]|$)/
 
@@ -1761,15 +1844,9 @@ const publicFailures = (failures: readonly ConfigFailure[]): PendingFailure[] =>
 const leavesKey = (plan: OpPlan): boolean =>
   plan.kind === 'delete' || (plan.kind === 'rename' && foldKey(plan.to!) !== foldKey(plan.key))
 
-// A declaração do nome velho no `types.json` sai (renomear, excluir) quando nenhuma `.md` do vault
-// usa mais a chave e nenhuma outra base a gere. Sem a configuração lida (Abandonar) ela se lê de
-// novo aqui; se ainda não se lê, lança: não dá para saber.
+// A declaração do nome velho no `types.json` sai (renomear, excluir) quando ninguém mais usa a chave.
 async function dropsOldType(ctx: ConfigContext): Promise<boolean> {
-  const { plan } = ctx
-  if (!leavesKey(plan)) return false
-  if (await keyUsedInVault(ctx.vault.path, plan.key)) return false
-  const config = ctx.config ?? (await readPropertyConfig(ctx.vault.path))
-  return !ctx.allBases.some(b => b !== ctx.base && baseView(config, b, ctx.allBases).declared(plan.key) !== undefined)
+  return leavesKey(ctx.plan) && !(await keyInUse(ctx, ctx.plan.key))
 }
 
 // O passo do `types.json`: `change` (o que a operação declara) e a saída da declaração velha. A que
@@ -1938,7 +2015,7 @@ function describe(plan: OpPlan): string {
 
 // Fim de uma rodada (início, Continuar, Abandonar): uma linha de log e um build só.
 // `by`: quem pediu esta rodada (Continuar e Abandonar, pela tela ou pelo `--user` do script); sem ele, quem começou a operação.
-function finishRun(
+export function finishRun(
   vault: VaultConfig, slot: Slot, pending: PendingOperation, plan: OpPlan | null, what: string, failures: number, by?: string,
 ): void {
   console.log(
@@ -2112,6 +2189,62 @@ async function prepareStart(vault: VaultConfig, base: string, op: PropertyOp, co
   return { base: a.base, notes, unread: a.unread, plan: decision.plan, config: a.config, ig: a.ig, allBases: a.bases.all }
 }
 
+/** A pendência de uma rodada que começa agora: nada decidido ainda (`preparing`). */
+export function newPending(
+  fields: Pick<PendingOperation, 'base' | 'op' | 'plan' | 'username' | 'undoOf' | 'undo'>,
+): PendingOperation & { id: string } {
+  const now = Date.now()
+  return {
+    version: 1,
+    id: randomUUID(),
+    ...fields,
+    notes: [],
+    remaining: [],
+    failures: [],
+    written: [],
+    configDone: false,
+    preparing: true,
+    owner: state().id,
+    stamp: now,
+    startedAt: now,
+  }
+}
+
+/**
+ * Cria a pendência e roda `prepare` com ela já no disco: daí em diante nenhuma outra operação muda o
+ * vault, e o carimbo se renova enquanto as notas são conferidas. `fill` põe na pendência o que foi
+ * decidido, e ela deixa de ser `preparing`. Um erro no meio a apaga.
+ */
+export async function prepared<T>(
+  vault: VaultConfig, slot: Slot, pending: PendingOperation & { id: string }, prepare: () => Promise<T>, fill: (ready: T) => void,
+): Promise<T> {
+  if (!(await createPending(vault.slug, pending))) {
+    throw new OperationRefused((await busyRefusal(vault.slug, slot))?.code === 'running' ? 'running' : 'pending')
+  }
+  slot.target = pending.id
+  const persist = persistQueue(vault.slug, pending)
+  try {
+    const ready = await prepare()
+    await persist.close()
+    if (persist.lost || !(await stillOwner(vault.slug, pending.owner))) throw new PropertyError(409, OWNERSHIP_LOST)
+    fill(ready)
+    delete pending.preparing
+    pending.stamp = Date.now()
+    await writePending(vault.slug, pending)
+    return ready
+  } catch (e) {
+    // Nada foi gravado no vault: a própria pendência sai (a de outro dono fica). Presa além das
+    // tentativas, ela fica parada, sem plano, e o motivo é o original.
+    await persist.close()
+    try {
+      if (!persist.lost && (await stillOwner(vault.slug, pending.owner))) await removePending(vault.slug)
+    } catch (left) {
+      console.warn(`[properties] pendência não apagada: ${yamlString(vault.slug)} (${codeOf(left) || 'erro'})`)
+    }
+    throw e
+  }
+}
+
 /**
  * Começa a operação. Devolve o status logo que a recusa está decidida e a pendência existe; as notas
  * seguem em segundo plano (`operationDone` espera o fim). `confirmedLost` é a perda que a pessoa
@@ -2128,56 +2261,15 @@ export function startOperation(
     const busy = await busyRefusal(vault.slug, slot)
     if (busy) throw new OperationRefused(busy.code)
     await opHooks.beforePending(basePath)
-    const now = Date.now()
-    const pending: PendingOperation = {
-      version: 1,
-      id: randomUUID(),
-      base: basePath,
-      op: { ...op } as unknown as Record<string, unknown>,
-      plan: {},
-      username: opts.username,
-      notes: [],
-      remaining: [],
-      failures: [],
-      written: [],
-      configDone: false,
-      preparing: true,
-      owner: state().id,
-      stamp: now,
-      startedAt: now,
-    }
-    if (!(await createPending(vault.slug, pending))) {
-      throw new OperationRefused((await busyRefusal(vault.slug, slot))?.code === 'running' ? 'running' : 'pending')
-    }
-    slot.target = pending.id
-    // A pendência nasce antes da análise: daqui em diante nenhuma outra operação muda o vault, e o
-    // carimbo se renova enquanto as notas são conferidas.
-    const persist = persistQueue(vault.slug, pending)
-    let ready: Awaited<ReturnType<typeof prepareStart>>
-    try {
-      ready = await prepareStart(vault, base, op, opts.confirmedLost)
-      await persist.close()
-      if (persist.lost || !(await stillOwner(vault.slug, pending.owner))) throw new PropertyError(409, OWNERSHIP_LOST)
-      pending.base = ready.base
-      pending.plan = { ...ready.plan } as unknown as Record<string, unknown>
-      pending.notes = [...ready.notes]
-      pending.remaining = [...ready.notes]
-      setUnread(pending, [...ready.unread.keys()])
+    const pending = newPending({ base: basePath, op: { ...op } as unknown as Record<string, unknown>, plan: {}, username: opts.username })
+    const ready = await prepared(vault, slot, pending, () => prepareStart(vault, base, op, opts.confirmedLost), r => {
+      pending.base = r.base
+      pending.plan = { ...r.plan } as unknown as Record<string, unknown>
+      pending.notes = [...r.notes]
+      pending.remaining = [...r.notes]
+      setUnread(pending, [...r.unread.keys()])
       pending.history = newRecord()
-      delete pending.preparing
-      pending.stamp = Date.now()
-      await writePending(vault.slug, pending)
-    } catch (e) {
-      // Nada foi gravado no vault: a própria pendência sai (a de outro dono fica). Presa além das
-      // tentativas, ela fica parada, sem plano, e o motivo é o original.
-      await persist.close()
-      try {
-        if (!persist.lost && (await stillOwner(vault.slug, pending.owner))) await removePending(vault.slug)
-      } catch (left) {
-        console.warn(`[properties] pendência não apagada: ${yamlString(vault.slug)} (${codeOf(left) || 'erro'})`)
-      }
-      throw e
-    }
+    })
     const { config, ig, allBases, plan, unread } = ready
     const ctx: RunContext = { vault, config, ig, allBases, plan, pending, slot, unread }
     started(statusOf(pending, 'running'))
@@ -2190,7 +2282,8 @@ export function startOperation(
 const PLAN_KINDS = new Set(['create', 'rename', 'duplicate', 'retype', 'delete', 'rename-option', 'delete-option'])
 const PROPERTY_TYPE_SET = new Set<string>(['text', 'number', 'checkbox', 'date', 'datetime', 'multitext', 'tags', 'aliases'])
 
-function parsePlan(x: Record<string, unknown>): OpPlan {
+/** O plano guardado, conferido campo a campo; o que não se lê lança 422. */
+export function parsePlan(x: Record<string, unknown>): OpPlan {
   const str = (v: unknown) => typeof v === 'string'
   const bad = () => new PropertyError(422, 'A operação pendente não pôde ser lida; abandone-a')
   if (!PLAN_KINDS.has(x.kind as string) || !str(x.key)) throw bad()
@@ -2296,10 +2389,11 @@ async function takeOver(
 export async function previewContinue(vault: VaultConfig): Promise<OpPreview | null> {
   const read = await readPending(vault.slug)
   if (read.kind !== 'ok') return null
-  const preview = await remainingPreview(vault, read.pending)
+  const undo = read.pending.undoOf !== undefined && !read.pending.preparing
+  const preview = undo ? await previewContinueUndo(vault, read.pending) : await remainingPreview(vault, read.pending)
   const busy = await busyRefusal(vault.slug)
   if (busy?.code === 'running') return { ...preview, refusal: { code: 'running' } }
-  return (await renameTargetTaken(vault, read.pending)) ? { ...preview, refusal: { code: 'exists' } } : preview
+  return !undo && (await renameTargetTaken(vault, read.pending)) ? { ...preview, refusal: { code: 'exists' } } : preview
 }
 
 // Renomear uma opção com a configuração ainda por gravar, quando o nome novo virou opção da base
@@ -2375,7 +2469,8 @@ async function remainingPreview(vault: VaultConfig, p: PendingOperation): Promis
 /**
  * Retoma a pendência parada: refaz só as notas que faltam e grava a configuração, se ainda não
  * estava gravada. `confirmedLost` é a perda que a pessoa confirmou na prévia do Continuar:
- * reconferida maior, recusa com a prévia nova (`OperationLostChanged`) e a pendência fica como estava.
+ * reconferida maior, recusa com a prévia nova (`OperationLostChanged`) e a pendência fica como estava
+ * (um desfazer não perde valor, e não a confere).
  * `id` é a identidade da operação que a pessoa viu: `undefined` não confere (o script), `null` é a
  * pendência sem identidade, texto é a pendência com esse `id`; diferente, `other-operation`, sem
  * mudar nada.
@@ -2383,8 +2478,13 @@ async function remainingPreview(vault: VaultConfig, p: PendingOperation): Promis
 export function continueOperation(vault: VaultConfig, opts: { username?: string; confirmedLost: number; id?: string | null }): Promise<OpStatus> {
   return launch(vault, async (slot, started) => {
     let context: Awaited<ReturnType<typeof runContext>> | undefined
+    let undoing: Undoing | undefined
     const pending = (await takeOver(vault.slug, 'throw', async p => {
       if (p.preparing) return
+      if (p.undoOf !== undefined) {
+        undoing = loadUndo(vault, p.undoOf)
+        return
+      }
       // A pendência fica como estava, para o Abandonar.
       if (await renameTargetTaken(vault, p)) throw new OperationRefused('exists', undefined, undefined, { kind: 'rename-option' })
       const preview = await remainingPreview(vault, p)
@@ -2394,6 +2494,11 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
       context = await runContext(vault, p.base, parsePlan(p.plan))
     }, opts.id))!
     slot.target = pending.id ?? null
+    if (undoing) {
+      pending.failures = []
+      started(statusOf(pending, 'running'))
+      return runUndo({ vault, slot, pending, undoing, by: opts.username, resumed: true })
+    }
     if (pending.preparing || !context) {
       // Interrompida ainda no início: não há plano para retomar nem nada gravado no vault.
       await removePending(vault.slug)
@@ -2411,7 +2516,8 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
  * `types.json` que agora possa sair, como Continuar), apaga a pendência e lista em `failures` as notas
  * que ficaram sem a operação e a configuração que não deu para gravar. Só uma falha passageira da
  * configuração (`isTransient`) mantém a pendência, para tentar de novo: Abandonar não pode prender o
- * vault. `id` confere a identidade como em `continueOperation`.
+ * vault. `id` confere a identidade como em `continueOperation`. Um desfazer só solta a pendência
+ * (`abandonUndo`).
  */
 export function abandonOperation(vault: VaultConfig, opts: { username?: string; id?: string | null } = {}): Promise<OpStatus> {
   return launch(vault, async slot => {
@@ -2426,6 +2532,7 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
       await removePending(vault.slug)
       return statusOf(pending, 'done')
     }
+    if (pending.undoOf !== undefined) return abandonUndo(vault, slot, pending, opts.username)
     let plan: OpPlan
     try {
       plan = parsePlan(pending.plan)

@@ -1059,7 +1059,8 @@ function ownWrites(): Map<string, OwnWrite> {
   return (g[key] ??= new Map())
 }
 
-function recordWrite(vaultPath: string, abs: string, bytes: Buffer): void {
+/** Quem grava o arquivo sem o `updateVaultwright` (o desfazer) conta aqui o que gravou. */
+export function recordWrite(vaultPath: string, abs: string, bytes: Buffer): void {
   try {
     const { mtimeMs } = fs.statSync(abs)
     ownWrites().set(path.resolve(vaultPath), { at: Date.now(), version: sha1(bytes), mtimeMs })
