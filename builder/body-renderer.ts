@@ -84,12 +84,19 @@ export function createBodyRenderer(ctx: BodyRendererContext): (md: string) => Pr
     return slotMarker(id)
   }
 
+  // O aviso no lugar de um bloco com `dataview: 'off'`, com o código dele guardado para o caso de a
+  // cerca estar citada num bloco de código.
+  function offSlot(slots: DvSlots, source: string): string {
+    ;(slots.sources ??= new Map()).set(`${nonce}-${n}`, source)
+    return slot(slots, DATAVIEW_OFF_NOTICE, null)
+  }
+
   // Callouts e colunas podem aninhar entre si. A recursão termina porque callouts removem o
   // prefixo `> ` e colunas removem as cercas.
   async function render(md: string, slots: DvSlots, top: boolean): Promise<string> {
     // 1. DataviewJS
-    md = await replaceAsync(md, DATAVIEWJS_FENCE, async (_, code) => {
-      if (dataviewOff) return slot(slots, DATAVIEW_OFF_NOTICE, null)
+    md = await replaceAsync(md, DATAVIEWJS_FENCE, async (source, code) => {
+      if (dataviewOff) return offSlot(slots, source)
       const { html, css: cssText } = await executeDataviewJS(code, stubs, current, vaultSlug, resolveImage, { vaultRoot })
       if (cssText) css.push(cssText)
       return slot(slots, html, jsOutput)
@@ -98,8 +105,8 @@ export function createBodyRenderer(ctx: BodyRendererContext): (md: string) => Pr
     // 2. DQL. Wikilinks, embeds e o rewrite de link interno nunca valeram aqui (`null`): tabela e
     // lista levam os dados em atributo, e o aviso de consulta não suportada mostra a consulta
     // como texto.
-    md = md.replace(DQL_FENCE, (_, query: string) =>
-      slot(slots, dataviewOff ? DATAVIEW_OFF_NOTICE : executeDQL(query.trim(), stubs, vaultSlug), null))
+    md = md.replace(DQL_FENCE, (source, query: string) =>
+      dataviewOff ? offSlot(slots, source) : slot(slots, executeDQL(query.trim(), stubs, vaultSlug), null))
 
     // 3-6. Cercas (````col / ```col-md) são limites mais fortes que blockquotes:
     // extrair colunas ANTES dos callouts impede que a continuação lazy do

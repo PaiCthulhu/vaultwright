@@ -22,6 +22,9 @@ import { IMAGE_EMBED_RX, parseImageEmbed, type ImageEmbed } from './plugins/capt
 export interface DvSlots {
   nonce: string
   blocks: Map<string, Root>
+  // O código de cada bloco, só com `dataview: 'off'`: uma cerca citada como texto (dentro de um
+  // bloco de código) mostra o código, e não o HTML do aviso.
+  sources?: Map<string, string>
 }
 
 // O que a saída de um bloco DataviewJS precisa da página: wikilinks e embeds de imagem nos nós de
@@ -229,12 +232,15 @@ export function prepareDvBlock(html: string, js: DvJsContext | null): Root {
 }
 
 // Troca, numa string, cada marcador com id no mapa pelo HTML do bloco (ou por nada, com `vanish`).
-function substituteMarkers(value: string, blocks: Map<string, Root>, vanish: boolean): string {
+// Com `sources`, pelo código do bloco.
+function substituteMarkers(
+  value: string, { blocks, sources }: Pick<DvSlots, 'blocks' | 'sources'>, vanish: boolean,
+): string {
   if (!value.includes('data-dv-slot')) return value
   return value.replace(MARKER_TEXT, (marker, id: string) => {
     const block = blocks.get(id)
     if (!block) return marker
-    return vanish ? '' : toHtml(block)
+    return vanish ? '' : sources?.get(id) ?? toHtml(block)
   })
 }
 
@@ -253,7 +259,8 @@ function substituteMarkers(value: string, blocks: Map<string, Root>, vanish: boo
 // - com um ancestral `<noscript>`: o navegador o lê como texto até o primeiro `</noscript>`, até
 //   um que esteja dentro de atributo (o build o lê como elementos, com scripting desligado);
 // - em elemento cujo texto sai cru (`script`, `style`…): o HTML do bloco fecharia a tag.
-function replaceSlots(tree: Root, blocks: Map<string, Root>): void {
+function replaceSlots(tree: Root, slots: DvSlots): void {
+  const { blocks } = slots
   const used = new Set<string>()
   // Cada nó com a informação de ter (ou ser) um `<noscript>` acima dele.
   const stack: [Parent, boolean][] = [[tree, false]]
@@ -262,9 +269,9 @@ function replaceSlots(tree: Root, blocks: Map<string, Root>): void {
     if (node.type === 'element') {
       if (node.content) stack.push([node.content, inNoscript])
       for (const [name, value] of Object.entries(node.properties)) {
-        if (typeof value === 'string') node.properties[name] = substituteMarkers(value, blocks, true)
+        if (typeof value === 'string') node.properties[name] = substituteMarkers(value, slots, true)
         else if (Array.isArray(value)) {
-          node.properties[name] = value.map(v => (typeof v === 'string' ? substituteMarkers(v, blocks, true) : v))
+          node.properties[name] = value.map(v => (typeof v === 'string' ? substituteMarkers(v, slots, true) : v))
         }
       }
     }
@@ -272,8 +279,8 @@ function replaceSlots(tree: Root, blocks: Map<string, Root>): void {
     let changed = false
     const children: RootContent[] = []
     for (const child of node.children) {
-      if (child.type === 'text') child.value = substituteMarkers(child.value, blocks, textVanishes)
-      else if (child.type === 'comment') child.value = substituteMarkers(child.value, blocks, true)
+      if (child.type === 'text') child.value = substituteMarkers(child.value, slots, textVanishes)
+      else if (child.type === 'comment') child.value = substituteMarkers(child.value, slots, true)
       const id = child.type === 'element' && child.tagName === 'div' ? child.properties.dataDvSlot : undefined
       const block = typeof id === 'string' ? blocks.get(id) : undefined
       if (block && typeof id === 'string') {
@@ -342,7 +349,7 @@ export function rehypeDvSlots() {
   return (tree: Root, file: { data: object }): void => {
     const slots = (file.data as { dvSlots?: DvSlots }).dvSlots
     if (!slots) return
-    replaceSlots(tree, slots.blocks)
+    replaceSlots(tree, slots)
     // Sem bloco, nenhum marcador deste build foi gerado.
     if (slots.blocks.size > 0) sweepNonce(tree, slots.nonce)
   }

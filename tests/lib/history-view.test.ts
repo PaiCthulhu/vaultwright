@@ -69,6 +69,39 @@ describe('versionChanges', () => {
     expect(versionChanges(at(buf('x'), 'Ação'.normalize('NFD')), at(buf('x'), 'Ação'.normalize('NFC')))).toEqual([])
   })
 
+  it('data e hora se comparam inteiras, com os segundos no texto só quando são eles que mudam', () => {
+    const one = (before: string, after: string) => changes(fm(`d: ${before}`), fm(`d: ${after}`))
+    const diff = [{ kind: 'property', key: 'd', before: '02/01/2026 10:30:15', after: '02/01/2026 10:30:45' }]
+    const a = '2026-01-02T10:30:15'
+    const b = '2026-01-02T10:30:45'
+    for (const q of ['', '"']) for (const r of ['', '"']) {
+      expect(one(q + a + q, r + b + r)).toEqual(diff)
+      expect(one(q + a + q, r + a + r)).toEqual([])
+    }
+    expect(one(a, `${a}.250`)).toEqual([{ ...diff[0], after: '02/01/2026 10:30:15.250' }])
+    expect(one(`[${a}]`, `[${b}]`)).toEqual([{ ...diff[0] }])
+    expect(one(`{x: ${a}}`, `{x: ${b}}`)).toHaveLength(1)
+    expect(one(a, '2026-01-02T10:31:15')).toEqual([{ kind: 'property', key: 'd', before: '02/01/2026 10:30', after: '02/01/2026 10:31' }])
+    // O app lê a primeira como data e a segunda como data e hora.
+    expect(one('2026-01-02', '"2026-01-02T00:00"')).toEqual([{ kind: 'property', key: 'd', before: '02/01/2026', after: '02/01/2026 00:00' }])
+  })
+
+  it('mudança só de tipo ou de forma sai com textos diferentes', () => {
+    const texts = (before: string, after: string) =>
+      changes(fm(`d: ${before}`), fm(`d: ${after}`)).map(c => (c.kind === 'property' ? [c.before, c.after] : c))
+    expect(texts('5', '"5"')).toEqual([['5', '"5"']])
+    expect(texts('"true"', 'true')).toEqual([['"true"', 'true']])
+    expect(texts('a', '[a]')).toEqual([['"a"', '["a"]']])
+    expect(texts('["a, b"]', '[a, b]')).toEqual([['["a, b"]', '["a", "b"]']])
+    expect(texts('[5]', '["5"]')).toEqual([['[5]', '["5"]']])
+    expect(texts('', '[null]')).toEqual([['', '[null]']])
+  })
+
+  it('espaço e linha em branco nas pontas do corpo contam', () => {
+    expect(changes(fm('a: 1', 'x\n'), fm('a: 1', 'x\n\n'))).toEqual([{ kind: 'body' }])
+    expect(changes(fm('a: 1', 'x'), fm('a: 1', '    x'))).toEqual([{ kind: 'body' }])
+  })
+
   it('chaves que só diferem na caixa são duas chaves', () => {
     expect(changes(fm('Status: A'), fm('status: A'))).toEqual([
       { kind: 'property', key: 'status', before: null, after: 'A' },
@@ -151,20 +184,28 @@ describe('renderVersion', () => {
       version: 2,
       bases: { 'Base.base': {
         order: ['status', 'site'],
-        properties: { status: { format: 'select', options: [{ name: 'A', color: 'red' }] }, site: { format: 'url' } },
+        properties: {
+          status: { format: 'select', options: [{ name: 'A', color: 'red' }], visibility: 'hide' },
+          site: { format: 'url' },
+          nota: {},
+        },
       } },
     }))
-    write('Fichas/F.md', '---\nx: 1\nstatus: A\n---\ncorpo\n')
+    write('Fichas/F.md', '---\nx: 1\nstatus: A\nNota: 7\n---\ncorpo\n')
     await build()
     const built = page('Fichas/F')
     expect(built.base).toBe('Base.base')
     const same = await renderVersion(vault, 'Fichas/F', fs.readFileSync(path.join(vault.path, 'Fichas/F.md')), null)
     expect(same.properties).toEqual(built.properties)
-    expect(same.properties.map(p => p.key)).toEqual(['status', 'site', 'x'])
+    expect(same.properties.map(p => p.key)).toEqual(['status', 'site', 'x', 'Nota'])
 
     const old = await renderVersion(vault, 'Fichas/F', fm('x: 1'), fm('x: 1\nstatus: A'))
-    expect(old.properties.map(p => p.key)).toEqual(['site', 'x'])
-    expect(old.removed).toEqual([{ key: 'status', html: built.properties!.find(p => p.key === 'status')!.html }])
+    expect(old.properties.map(p => p.key)).toEqual(['site', 'x', 'nota'])
+    expect(old.removed).toEqual([{ key: 'status', html: built.properties!.find(p => p.key === 'status')!.html, visibility: 'hide' }])
+
+    // O tipo da linha ausente vem da linha do build, em qualquer grafia da chave.
+    const missing = await renderVersion(vault, 'Fichas/F', fm('x: 1'), null)
+    expect(missing.properties.find(p => p.key === 'nota')).toMatchObject({ missing: true, type: 'number' })
   })
 
   it('marca o que mudou, com o valor de antes', async () => {
@@ -178,6 +219,51 @@ describe('renderVersion', () => {
     expect(Object.hasOwn(v.properties[0], 'changed')).toBe(false)
     expect(Object.hasOwn(v.properties[0], 'beforeHtml')).toBe(false)
     expect(v.removed).toEqual([{ key: 'foi', html: '<a href="/vault/v/Pasta/Alvo">Alvo</a>' }])
+  })
+
+  it('quando a linha mostra o mesmo antes e depois, o valor de antes diz a diferença', async () => {
+    const v = await renderVersion(
+      vault, 'Notas/A', fm('d: 2026-01-02T10:30:45\nn: 5'), fm('d: 2026-01-02T10:30:15\nn: "5"'),
+    )
+    expect(v.properties.map(p => [p.html, p.changed, p.beforeHtml])).toEqual([
+      ['02/01/2026 10:30', true, '02/01/2026 10:30:15'], ['5', true, '&quot;5&quot;'],
+    ])
+  })
+
+  // Cada nível cita o anterior 9 vezes: 9^12 itens num frontmatter de poucas centenas de bytes.
+  const BOMB = ['a0: &a0 [x]', ...Array.from({ length: 12 }, (_, i) => `a${i + 1}: &a${i + 1} [${Array(9).fill(`*a${i}`).join(', ')}]`)].join('\n')
+
+  it.each([
+    ['aliases aninhados', BOMB],
+    ['um texto grande citado muitas vezes', `t: &t "${'x'.repeat(20_000)}"\nl: [${Array(500).fill('*t').join(', ')}]`],
+  ])('expansão do YAML acima do limite é texto cru: %s', async (_, yaml) => {
+    const started = performance.now()
+    const bomb = fm(yaml)
+    const v = await renderVersion(vault, 'Notas/A', bomb, fm('a: 1'))
+    expect(v).toMatchObject({ html: '', properties: [], removed: [], raw: bomb.toString('utf8') })
+    const next = await renderVersion(vault, 'Notas/A', fm('a: 1'), bomb)
+    expect(next.properties.map(p => p.changed)).toEqual([undefined])
+    expect(next.removed).toEqual([])
+    expect(changes(bomb, fm('a: 1'))).toEqual([{ kind: 'body' }])
+    expect(changes(fm('a: 1'), bomb)).toEqual([{ kind: 'body' }])
+    expect(performance.now() - started).toBeLessThan(2000)
+  })
+
+  it('alias comum continua lido', async () => {
+    const v = await renderVersion(vault, 'Notas/A', fm('a: &x [p, q]\nb: *x'), null)
+    expect(v.properties.map(p => p.value)).toEqual([['p', 'q'], ['p', 'q']])
+  })
+
+  it('imagem nunca aponta para fora de /vault-assets/<slug>/', async () => {
+    const img = (n: number) => `"../../api/x${n}.png"`
+    const v = await renderVersion(
+      vault, 'Notas/A',
+      fm(`cover: ${img(1)}\nt: ${img(2)}\nl: [${img(3)}]`, '![[../../api/x4.png]]\n'),
+      fm(`t: ${img(5)}\nl: [${img(6)}]\nr: ${img(7)}`),
+    )
+    const all = [v.html, ...v.properties.flatMap(p => [p.html, p.beforeHtml]), ...v.removed.map(r => r.html)].join('\n')
+    const urls = [...all.matchAll(/(?:src="|url\(')([^"')]*)/g)].map(m => m[1])
+    expect(urls.sort()).toEqual([1, 2, 3, 4, 5, 6, 7].map(n => `/vault-assets/v/api/x${n}.png`))
   })
 
   it('só com propriedade tirada, o lugar do bloco existe; chave escondida não aparece', async () => {

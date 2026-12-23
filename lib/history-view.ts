@@ -7,12 +7,13 @@
 //   - Links, imagens, configuração e base são os de hoje, como no build. Nada é gravado.
 import fs from 'fs'
 import type { VaultConfig } from '@/types'
-import type { PageMeta, PageProperty, PropertyJson } from '@/builder/types'
+import type { PageMeta, PageProperty } from '@/builder/types'
 import { createBodyRenderer } from '@/builder/body-renderer'
 import { newSlotNonce } from '@/builder/dataview-slots'
 import { extractTags, parseYamlFrontmatter } from '@/builder/frontmatter'
 import { ImageHandler } from '@/builder/image-handler'
 import { noteFamilyFields } from '@/builder/note-family'
+import { escapeHtml } from '@/builder/link-resolver'
 import { placeTitle, resolveTitle } from '@/builder/page-html'
 import { renderBanner } from '@/builder/plugins/banners'
 import {
@@ -23,7 +24,7 @@ import {
   type PropertyRenderContext,
 } from '@/builder/plugins/properties'
 import {
-  inferPropertyType,
+  inferValueType,
   isNestedObject,
   loadPropertyConfig,
   normalizePropertyValue,
@@ -48,12 +49,16 @@ export interface RenderedVersion {
   title: string // texto puro
   html: string  // banner + artigo, como `PageMeta.html`, sem o marcador de comentários
   css: string
-  /** `changed` e `beforeHtml` só na linha que mudou; `beforeHtml` null = a chave não existia. */
-  properties: (PageProperty & { changed?: true; beforeHtml?: string | null })[]
-  /** Propriedades que a versão anterior tinha e esta não. */
-  removed: { key: string; html: string }[]
   /**
-   * O texto da nota quando o frontmatter não se lê ou os bytes não são UTF-8 (e aí `html` é '').
+   * `changed` e `beforeHtml` só na linha que mudou; `beforeHtml` null = a chave não existia. Quando a
+   * linha mostraria o mesmo antes e depois (só os segundos ou o tipo mudaram), ele é o valor de antes
+   * por extenso (`10:30:15`, `"5"`).
+   */
+  properties: (PageProperty & { changed?: true; beforeHtml?: string | null })[]
+  /** Propriedades que a versão anterior tinha e esta não; `visibility` como em `PageProperty`. */
+  removed: Pick<PageProperty, 'key' | 'html' | 'visibility'>[]
+  /**
+   * O texto da nota quando o frontmatter não se lê (ou é grande demais) ou os bytes não são UTF-8 (e aí `html` é '').
    * É texto puro, NÃO é HTML: quem mostra tem de escapar (um nó de texto do React já escapa).
    */
   raw: string | null
@@ -63,42 +68,94 @@ export interface RenderedVersion {
 
 interface ReadNote {
   frontmatter: Record<string, unknown>
+  // Sem aparar: o render apara, como o build; a comparação não.
   body: string
-  // O valor normalizado de cada chave, na ordem do arquivo: é o que se compara e se resume.
-  values: Map<string, PropertyJson>
+  // O valor de cada chave como o YAML o deu, na ordem do arquivo.
+  values: Map<string, unknown>
 }
 
-// O valor como a linha de Propriedades o lê, sem a configuração do vault.
-function normalized(key: string, raw: unknown): PropertyJson {
-  return isNestedObject(raw) ? toJsonSafe(raw) : normalizePropertyValue(inferPropertyType(key, raw), raw).value
+// Limites do frontmatter com os aliases do YAML expandidos: valores e caracteres. Aliases aninhados
+// crescem exponencialmente (poucas centenas de bytes dão bilhões de itens), e isto roda no servidor.
+// Uma nota de verdade fica muito abaixo.
+const MAX_VALUES = 20_000
+const MAX_CHARS = 1_000_000
+
+// O valor, expandido, cabe nos limites? Percorre sem copiar nada e para no limite; um alias que
+// aponta para si mesmo também chega a ele. É a porta de tudo o que vem depois: comparar, resumir e
+// montar as linhas só recebem um frontmatter que passou aqui.
+function withinLimits(root: unknown): boolean {
+  let values = 0
+  let chars = 0
+  const stack: unknown[] = [root]
+  while (stack.length > 0) {
+    const v = stack.pop()
+    values++
+    if (typeof v === 'string') chars += v.length
+    else if (ArrayBuffer.isView(v)) values += v.byteLength // `!!binary`: cada byte vira um valor
+    else if (typeof v === 'object' && v !== null) {
+      const keys = Array.isArray(v) ? null : Object.keys(v)
+      // Antes de empilhar: a pilha também não passa do limite.
+      if (values + stack.length + (keys ?? (v as unknown[])).length > MAX_VALUES) return false
+      if (keys) {
+        for (const k of keys) {
+          chars += k.length
+          stack.push((v as Record<string, unknown>)[k])
+        }
+      } else for (const item of v as unknown[]) stack.push(item)
+    }
+    if (values > MAX_VALUES || chars > MAX_CHARS) return false
+  }
+  return true
 }
 
-// A nota como o build a lê (CRLF → LF, só YAML, corpo aparado); null = ilegível: fora de UTF-8,
-// YAML quebrado, outro motor declarado, ou um frontmatter que não é mapa de propriedades.
+// A nota como o build a lê (CRLF → LF, só YAML); null = ilegível: fora de UTF-8, YAML quebrado,
+// outro motor declarado, um frontmatter que não é mapa de propriedades, ou acima dos limites.
 function readNote(bytes: Buffer): ReadNote | null {
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\r\n/g, '\n')
     const { data, content } = parseYamlFrontmatter(text)
     const fm: unknown = data
     if (typeof fm !== 'object' || fm === null || Array.isArray(fm) || fm instanceof Date) return null
-    // Um alias do YAML que aponta para si mesmo estoura a pilha aqui: também conta como ilegível.
-    const values = new Map(Object.entries(fm).map(([k, v]) => [k, normalized(k, v)]))
-    return { frontmatter: fm as Record<string, unknown>, body: content.trim(), values }
+    if (!withinLimits(fm)) return null
+    return { frontmatter: fm as Record<string, unknown>, body: content, values: new Map(Object.entries(fm)) }
   } catch {
     return null
   }
 }
 
-// Texto que identifica o valor: strings em NFC, objetos sem depender da ordem das chaves, e todo
-// vazio (null, '', lista vazia) igual.
-function canonical(v: PropertyJson): string {
-  if (v === null || v === '' || (Array.isArray(v) && v.length === 0)) return 'null'
+// ─── Comparação ───────────────────────────────────────────────────────────────
+
+function isEmpty(v: unknown): boolean {
+  return v === null || v === undefined || (typeof v === 'string' && v.trim() === '') || (Array.isArray(v) && v.length === 0)
+}
+
+// Uma data ou data e hora como o app a lê (escrita com aspas ou sem), mais o que a linha não mostra:
+// `rest` são os segundos e os milésimos, '' quando zero. null = não é data. A meia-noite escrita com
+// aspas é data e hora, e sem aspas é só data: o app as lê assim.
+function dateParts(v: unknown): { text: string; rest: string } | null {
+  if (typeof v !== 'string' && !(v instanceof Date)) return null
+  const type = inferValueType(v)
+  if (type !== 'date' && type !== 'datetime') return null
+  const text = normalizePropertyValue(type, v).value as string
+  if (type === 'date') return { text, rest: '' }
+  const s = v instanceof Date ? v.getUTCSeconds() : Number(/:\d{2}:(\d{2})$/.exec(v.trim())?.[1] ?? 0)
+  const ms = v instanceof Date ? v.getUTCMilliseconds() : 0
+  const rest = `:${String(s).padStart(2, '0')}${ms ? `.${String(ms).padStart(3, '0')}` : ''}`
+  return { text, rest: rest === ':00' ? '' : rest }
+}
+
+// Texto que identifica o valor sem perder nada: o tipo (`5` não é `"5"`), a data até o milésimo;
+// strings em NFC, objetos sem depender da ordem das chaves, e todo vazio igual.
+function canonical(v: unknown): string {
+  if (isEmpty(v)) return 'null'
+  const date = dateParts(v)
+  if (date) return `@${date.text}${date.rest}`
   if (typeof v === 'string') return JSON.stringify(nfc(v))
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`
   if (typeof v === 'object') {
-    return `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(nfc(k))}:${canonical(x)}`).sort().join(',')}}`
+    return `{${Object.entries(v!).map(([k, x]) => `${JSON.stringify(nfc(k))}:${canonical(x)}`).sort().join(',')}}`
   }
-  return JSON.stringify(v)
+  return String(v)
 }
 
 interface KeyDiff {
@@ -126,23 +183,43 @@ function diffKeys(prev: ReadNote, cur: ReadNote): KeyDiff {
   for (const [key, value] of cur.values) {
     const old = pairs.get(key)
     if (old === undefined) changed.set(key, null)
-    else if (canonical(prev.values.get(old)!) !== canonical(value)) changed.set(key, old)
+    else if (canonical(prev.values.get(old)) !== canonical(value)) changed.set(key, old)
   }
   return { changed, removed: [...left] }
 }
 
 // ─── O que mudou ──────────────────────────────────────────────────────────────
 
-const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}:\d{2}))?$/
+// Quanto o texto de um valor diz: `line` é o que a linha de Propriedades mostra; `seconds` põe os
+// segundos nas datas; `exact` põe também aspas no texto e colchetes na lista.
+type Detail = 'line' | 'seconds' | 'exact'
 
 // O valor como texto de uma linha, com a data no formato da linha de Propriedades.
-function valueText(v: PropertyJson): string {
-  if (v === null) return ''
-  if (typeof v === 'string') {
-    return v.replace(ISO_DATE, (_, y: string, m: string, d: string, time?: string) => `${d}/${m}/${y}${time ? ` ${time}` : ''}`)
+function valueText(v: unknown, detail: Detail): string {
+  if (isEmpty(v)) return ''
+  const date = dateParts(v)
+  if (date) {
+    const [day, time] = date.text.split('T')
+    const seconds = detail === 'line' ? '' : date.rest
+    return day.split('-').reverse().join('/') + (time ? ` ${time}${seconds}` : '')
   }
-  if (Array.isArray(v) && v.every(i => typeof i !== 'object')) return v.map(valueText).join(', ')
-  return typeof v === 'object' ? JSON.stringify(v) : String(v)
+  if (typeof v === 'string') return detail === 'exact' ? JSON.stringify(v) : v
+  if (isNestedObject(v)) return JSON.stringify(toJsonSafe(v))
+  if (Array.isArray(v)) {
+    if (detail === 'exact') return `[${v.map(i => valueText(i, detail) || 'null').join(', ')}]`
+    return v.map(i => valueText(i, detail).trim()).filter(t => t !== '').join(', ')
+  }
+  return typeof v === 'object' ? JSON.stringify(toJsonSafe(v)) : String(v)
+}
+
+// Os textos de dois valores diferentes, com o menor detalhe em que eles se distinguem (`5` e `"5"`).
+function changeTexts(before: unknown, after: unknown): { before: string; after: string } {
+  const at = (detail: Detail) => ({ before: valueText(before, detail), after: valueText(after, detail) })
+  for (const detail of ['line', 'seconds'] as const) {
+    const texts = at(detail)
+    if (texts.before !== texts.after) return texts
+  }
+  return at('exact')
 }
 
 /**
@@ -167,13 +244,13 @@ export function versionChanges(
   if (!before || !after) return [...out, { kind: 'body' }]
   const { changed, removed } = diffKeys(before, after)
   for (const [key, old] of changed) {
+    const value = after.values.get(key)
     out.push({
       kind: 'property', key,
-      before: old === null ? null : valueText(before.values.get(old)!),
-      after: valueText(after.values.get(key)!),
+      ...(old === null ? { before: null, after: valueText(value, 'line') } : changeTexts(before.values.get(old), value)),
     })
   }
-  for (const key of removed) out.push({ kind: 'property', key, before: valueText(before.values.get(key)!), after: null })
+  for (const key of removed) out.push({ kind: 'property', key, before: valueText(before.values.get(key), 'line'), after: null })
   if (nfc(before.body) !== nfc(after.body)) out.push({ kind: 'body' })
   return out
 }
@@ -231,20 +308,27 @@ export async function renderVersion(
   const removedKeys = before && diff
     ? diff.removed.filter(k => !isHiddenProperty(k, isFamily(before.frontmatter)))
     : []
-  const htmlBefore = (key: string) => toPageProperty(key, before!.frontmatter[key], ctx).html
+  const rowBefore = (key: string) => toPageProperty(key, before!.frontmatter[key], ctx)
+  const htmlBefore = (key: string, row: PageProperty): string => {
+    const html = rowBefore(key).html
+    return html !== row.html ? html : escapeHtml(changeTexts(before!.values.get(key), note.values.get(row.key)).before)
+  }
 
   const rows = buildPageProperties(frontmatter, ctx, {
     familyNote: isFamily(frontmatter),
-    observedType: key => built?.properties?.find(row => row?.key === key)?.type,
+    observedType: key => {
+      const found = findKey(built?.properties?.map(row => row.key) ?? [], key)
+      return built?.properties?.find(row => row.key === found)?.type
+    },
   })
   const properties = rows
     // A chave gerida que esta versão perdeu já sai em `removed`: não aparece de novo como ausente.
     .filter(row => !row.missing || findKey(removedKeys, row.key) === undefined)
     .map((row): RenderedVersion['properties'][number] => {
       const old = row.missing ? undefined : diff?.changed.get(row.key)
-      return old === undefined ? row : { ...row, changed: true, beforeHtml: old === null ? null : htmlBefore(old) }
+      return old === undefined ? row : { ...row, changed: true, beforeHtml: old === null ? null : htmlBefore(old, row) }
     })
-  const removed = removedKeys.map(key => ({ key, html: htmlBefore(key) }))
+  const removed = removedKeys.map(rowBefore).map(({ key, html, visibility }) => ({ key, html, ...(visibility && { visibility }) }))
 
   const css: string[] = []
   const current: PageMeta = {
@@ -254,7 +338,7 @@ export async function renderVersion(
     stubs: [], current, vaultSlug: vault.slug, linkResolver, resolveImage, css, nonce: newSlotNonce(), dataview: 'off',
   })
   const { banner, titleHtml, bodyHtml } = placeTitle(
-    renderBanner(frontmatter, title, resolveImage, vault.coverProperty), title, await renderBody(body),
+    renderBanner(frontmatter, title, resolveImage, vault.coverProperty), title, await renderBody(body.trim()),
   )
   const marker = properties.length > 0 || removed.length > 0 ? PROPERTIES_MARKER : ''
   return {

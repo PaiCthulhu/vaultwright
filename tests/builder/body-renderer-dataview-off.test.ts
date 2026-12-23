@@ -103,6 +103,19 @@ describe("createBodyRenderer com dataview: 'off'", () => {
     expectNothingRan(html)
   })
 
+  it('cerca citada num bloco de código mostra o código dela, também num callout', async () => {
+    const quoted = ['````md', ...DQL, '', '```dataviewjs', 'dv.span("<b>$&</b>")', '```', '````']
+    for (const md of [quoted, ['> [!info] C', ...quote(quoted)]]) {
+      const html = await render(md.join('\n'), 'off')
+      expect(html).toContain('```dataview\nLIST FROM "Notas"\n```')
+      expect(html).toContain('dv.span("&#x3C;b>$&#x26;&#x3C;/b>")')
+      expect(html).not.toContain('vault-history-dataview')
+      expect(html).not.toContain('n0-')
+      expect(executeDataviewJS).not.toHaveBeenCalled()
+      expect(executeDQL).not.toHaveBeenCalled()
+    }
+  })
+
   it("'run' e sem a opção dão a mesma saída, sem aviso", async () => {
     const md = ['# T', '', ...DQL, '', '> [!info] C', ...quote(DQL), '', '```dataviewjs', 'dv.paragraph("oi")', '```'].join('\n')
     const html = await render(md)
