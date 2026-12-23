@@ -11,7 +11,7 @@ import {
 import { reasonOf } from '@/lib/error-reason'
 import { HistoryUnavailable, readHistory } from '@/lib/history-store'
 import { PropertyError } from '@/lib/property-messages'
-import { listOperations } from '@/lib/property-undo'
+import { UndoSettingsChanged, listOperations } from '@/lib/property-undo'
 import { isValidOptionName } from '@/builder/vaultwright'
 import { nfc } from '@/lib/nfc'
 import type { VaultConfig } from '@/types'
@@ -30,6 +30,9 @@ export async function manageSession(slug: string): Promise<VaultSession | NextRe
 }
 
 const bad = (error: string): NextResponse => json({ error }, 400)
+
+/** `confirmedDrops` falta ou é `true`: quem não viu o aviso não manda o campo. */
+export const dropsField = (v: unknown): v is true | undefined => v === undefined || v === true
 
 /** O corpo tem exatamente estes campos (os opcionais podem faltar), nenhum outro. */
 export function onlyFields(data: Record<string, unknown>, required: string[], optional: string[] = []): boolean {
@@ -98,8 +101,9 @@ export const isOperationId = (v: unknown): v is string => typeof v === 'string' 
 /** O estado como as rotas o entregam. */
 export type OpStatusReply = OpStatus & {
   /**
-   * A operação que terminou pode ser desfeita agora. Falta num desfazer, numa operação que não
-   * terminou, na que o histórico não registrou e quando ele não se lê.
+   * A operação que terminou pode ser desfeita agora. Num desfazer abandonado, fala da operação que ele
+   * desfazia (`undoOf`). Falta num desfazer que chegou ao fim, numa operação que não terminou, na que o
+   * histórico não registrou e quando ele não se lê.
    */
   undoable?: boolean
 }
@@ -109,11 +113,12 @@ export type OpStatusReply = OpStatus & {
  * sem esperar por um banco travado por outro processo, o que pararia o servidor por segundos.
  */
 export function statusReply(vault: VaultConfig, status: OpStatus): OpStatusReply {
-  if (status.state !== 'done' || status.id === undefined || status.undoOf !== undefined) return status
+  const id = status.undoOf === undefined ? status.id : status.abandoned ? status.undoOf : undefined
+  if (status.state !== 'done' || id === undefined) return status
   try {
     // A leitura de dentro usa a mesma conexão, e por isso também não espera.
     const ops = readHistory(vault.path, () => listOperations(vault), { wait: false })
-    const undoable = ops?.find(op => op.id === status.id)?.undoable
+    const undoable = ops?.find(op => op.id === id)?.undoable
     return undoable === undefined ? status : { ...status, undoable }
   } catch (err) {
     console.warn(`[history] ${JSON.stringify(vault.slug)}: ${reasonOf(err)}`)
@@ -126,10 +131,13 @@ const CONFLICTS: ReadonlySet<RefusalCode> = new Set<RefusalCode>(['running', 'pe
 /** A operação que trava outra, como as rotas a entregam: `op` null = o pedido guardado não se lê. */
 export const blockedByReply = (b: BlockingOperation) => ({ ...b, op: parseOp(b.op) })
 
-/** O erro do motor como resposta: recusa 422 (as de `CONFLICTS`, 409), perda 409, sem o histórico 503, o resto 500. */
+/** O erro do motor como resposta: recusa 422 (as de `CONFLICTS`, 409), perda e ajustes a mais 409, sem o histórico 503, o resto 500. */
 export function opsErrorResponse(err: unknown, slug: string): NextResponse {
   if (err instanceof OperationLostChanged) {
     return json({ error: err.message, code: 'lost', preview: err.preview }, 409)
+  }
+  if (err instanceof UndoSettingsChanged) {
+    return json({ error: err.message, code: 'settings-changed', preview: err.preview }, 409)
   }
   if (err instanceof OperationRefused) {
     const status = CONFLICTS.has(err.code) ? 409 : err.code === 'disabled' ? 403 : 422

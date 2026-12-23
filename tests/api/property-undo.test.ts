@@ -115,8 +115,8 @@ function corrupt() {
 }
 
 /** Um desfazer que cai depois da primeira nota. */
-async function stopped(): Promise<{ id: string; undoId: string }> {
-  const id = await run()
+async function stopped(op?: unknown): Promise<{ id: string; undoId: string }> {
+  const id = await run(op)
   opHooks.afterNote = () => {
     throw new Error('queda')
   }
@@ -403,9 +403,58 @@ describe('desfazer parado', () => {
     const r = await post(resume, { action: 'abandon', id: undoId })
     expect(r.status).toBe(200)
     expect(r.json).toMatchObject({ state: 'done', undoOf: id, back: 1, failures: [{ reason: 'untreated' }, { reason: 'untreated' }] })
-    expect(r.json).not.toHaveProperty('undoable')
+    // O campo é da operação desfeita (`undoOf`): dá para pedir a prévia dela de novo.
+    expect(r.json).toMatchObject({ abandoned: true, undoable: true })
+    expect(await status()).toMatchObject({ abandoned: true, undoable: true })
     expect((await versions('Games/N3'))[0].operation).toMatchObject({ id, undoable: true })
     expect((await undoIt(id)).status).toBe(202)
+  })
+})
+
+describe('ajustes feitos depois da prévia', () => {
+  const CONFIG = '.vaultwright/properties.json'
+  const settings = () => {
+    const c = JSON.parse(v.read(CONFIG))
+    c.bases[BASE].properties.mood.options = [{ name: 'minha' }]
+    v.write(CONFIG, JSON.stringify(c))
+  }
+  const create = () => run({ kind: 'create', key: 'mood', format: 'select' })
+
+  it('o início sem `confirmedDrops` é 409 settings-changed com a prévia nova; com ele, desfaz', async () => {
+    const id = await create()
+    settings()
+    const before = tree(v.dir)
+    const r = await undoIt(id)
+    expect([r.status, r.json.code]).toEqual([409, 'settings-changed'])
+    expect(r.json.error).toEqual(expect.any(String))
+    expect(r.json.preview).toEqual((await see(id)).json)
+    expect(r.json.preview.files).toContainEqual(expect.objectContaining({ dropsSettings: true }))
+    expect(tree(v.dir)).toEqual(before)
+    expect((await post(undo, { id, confirmedDrops: true })).status).toBe(202)
+    expect(await operationDone('v')).toMatchObject({ state: 'done' })
+    expect(v.read(CONFIG)).not.toContain('minha')
+  })
+
+  it('Continuar: o mesmo, com a prévia do que falta', async () => {
+    const { undoId } = await stopped({ kind: 'create', key: 'mood', format: 'select' })
+    settings()
+    const seen = (await post(preview, { resume: true })).json
+    expect(seen).toMatchObject({ dropsSettings: true })
+    const body = { action: 'continue', confirmedLost: 0, id: undoId }
+    const r = await post(resume, body)
+    expect([r.status, r.json.code, r.json.preview]).toEqual([409, 'settings-changed', seen])
+    expect((await status()).state).toBe('incomplete')
+    expect((await post(resume, { ...body, confirmedDrops: true })).status).toBe(202)
+    expect(await operationDone('v')).toMatchObject({ state: 'done' })
+  })
+
+  it('`confirmedDrops` só aceita true, e Abandonar não o leva', async () => {
+    const id = await create()
+    for (const x of [false, 1, 'true', null]) {
+      expect((await post(undo, { id, confirmedDrops: x })).status).toBe(400)
+      expect((await post(resume, { action: 'continue', confirmedLost: 0, id, confirmedDrops: x })).status).toBe(400)
+    }
+    expect((await post(resume, { action: 'abandon', id, confirmedDrops: true })).status).toBe(400)
   })
 })
 
@@ -420,7 +469,7 @@ describe('desfazer parado: casos raros', () => {
   it('ainda preparando: a prévia do que falta vem sem `kept`, e Continuar é 409 not-started', async () => {
     const { id, undoId } = await stopped()
     preparing()
-    expect(await status()).toMatchObject({ state: 'incomplete', undoOf: id, total: 0, back: 0 })
+    expect(await status()).toMatchObject({ state: 'incomplete', undoOf: id, total: 0, back: 0, preparing: true })
     expect((await post(preview, { resume: true })).json).toEqual({
       total: 0, changed: 0, lost: 0, failing: 0, left: 0, outside: 0, skipped: [], warnings: [],
     })

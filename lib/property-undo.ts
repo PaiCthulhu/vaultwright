@@ -80,6 +80,16 @@ export interface UndoPreview {
   refusal?: { code: RefusalCode; blockedBy?: BlockingOperation }
 }
 
+/**
+ * O desfazer tiraria agora ajustes feitos depois da operação na propriedade que ela criou, e quem pediu
+ * não os viu na prévia: leva a prévia nova (a do que falta, ao Continuar). Nada foi gravado.
+ */
+export class UndoSettingsChanged extends Error {
+  constructor(readonly preview: UndoPreview | OpPreview) {
+    super('Ajustes feitos depois nesta propriedade também sairiam; confira a prévia nova')
+  }
+}
+
 /** Para os testes: roda logo antes de trocar um arquivo de configuração, para simular outro escritor. */
 export const undoHooks: { beforeFile: (file: OperationFile) => void | Promise<void> } = { beforeFile: () => {} }
 
@@ -570,6 +580,18 @@ async function countNotes(vault: VaultConfig, base: NoteContext, all: readonly O
   return c
 }
 
+const emptyPreview = (op: StoredOperation): UndoPreview => ({
+  id: op.id,
+  base: op.base,
+  op: op.op as unknown as PropertyOp,
+  username: op.username,
+  at: endOf(op),
+  whole: 0, keys: 0, kept: 0, keptNotes: [], deleted: 0, done: 0, failing: 0, files: [],
+})
+
+// Só a propriedade que a operação criou leva embora os ajustes feitos depois nela.
+const canDrop = ({ kind }: OpPlan): boolean => kind === 'create' || kind === 'duplicate'
+
 /**
  * O que o desfazer faria agora, sem gravar nada, nem no histórico. A recusa vem em `refusal`; com
  * `not-undoable` nada se conta. Lança `HistoryUnavailable`, ou 404 se a operação não existe.
@@ -581,17 +603,13 @@ export async function previewUndo(vault: VaultConfig, id: string): Promise<UndoP
     return { op: found, notes: h.operationNotes(id), refused: refusalOf(h, found, pendingId(vault.slug)) }
   }) ?? unknown()
   const refusal = busy ?? refused
-  const preview: UndoPreview = {
-    id: op.id,
-    base: op.base,
-    op: op.op as unknown as PropertyOp,
-    username: op.username,
-    at: endOf(op),
-    whole: 0, keys: 0, kept: 0, keptNotes: [], deleted: 0, done: 0, failing: 0, files: [],
-    ...(refusal && { refusal }),
-  }
+  const preview: UndoPreview = { ...emptyPreview(op), ...(refusal && { refusal }) }
   if (refused?.code === 'not-undoable') return preview
-  const plan = planOf(op)!
+  return count(vault, preview, { op, plan: planOf(op)!, notes })
+}
+
+// Preenche as contas e os arquivos de `preview`.
+async function count(vault: VaultConfig, preview: UndoPreview, { op, plan, notes }: Undoing): Promise<UndoPreview> {
   const { returning, ...counts } = await countNotes(vault, noteContext(vault.path, plan, notes), notes)
   Object.assign(preview, counts, { kept: counts.keptNotes.length })
 
@@ -621,11 +639,47 @@ export async function previewContinueUndo(vault: VaultConfig, pending: PendingOp
   const ids = op.state === 'undone' ? new Set<number>() : remainingIds(pending)
   const c = await countNotes(vault, noteContext(vault.path, plan, notes, pending), notes, ids)
   const changed = c.whole + c.keys
+  const drops = op.state !== 'undone' && canDrop(plan) && (await stillDrops(vault, { op, plan, notes }, pending, c))
   return {
     total: ids.size, changed, lost: 0, failing: c.failing, kept: c.keptNotes.length,
     left: changed + c.failing + c.keptNotes.length, outside: 0, skipped: [], warnings: [],
+    ...(drops && { dropsSettings: true as const }),
   }
 }
+
+// O que falta de um desfazer parado ainda tiraria ajustes feitos depois da operação? As contas são as de
+// `undoFiles`: o arquivo já tratado não conta, nem o que alguém mudou depois da troca anunciada nele.
+async function stillDrops(vault: VaultConfig, { op, plan }: Undoing, { undo }: PendingOperation, c: NoteCounts): Promise<boolean> {
+  const { files, kept, writing } = undo!
+  const allBases = readBases(vault.path, loadVaultIgnore(vault.path)).all
+  const left = leftIn(files)
+  const planFile = configPlanner({
+    vault, op, plan, allBases, noteLeft: kept.length + c.keptNotes.length + c.failing > 0, returning: c.returning, left,
+  })
+  for (const file of FILES) {
+    if (files.some(f => f.file === file && f.final)) continue
+    try {
+      const side = fileSides(vault, op, file)
+      const current = await currentFile(vault, op, allBases, file)
+      const from = current && hashOf(current)
+      const told = writing.files.find(w => w.done.file === file)
+      if (told && from !== told.from) {
+        if (from !== told.to) continue
+        left.set(file, from)
+      }
+      const { undo: next } = await planFile(file, side, current)
+      if (next.kind === 'write' && next.dropsSettings) return true
+    } catch (e) {
+      // O arquivo que não se lê agora falha na rodada, ou fica como está.
+      if (isDown(e)) throw e
+    }
+  }
+  return false
+}
+
+// O que as rodadas anteriores deixaram em cada arquivo.
+const leftIn = (files: PendingUndo['files']): Map<OperationFile, string | null> =>
+  new Map(files.flatMap(f => (f.left === undefined ? [] : [[f.file, f.left] as const])))
 
 function remainingIds({ undo, remaining }: PendingOperation): Set<number> {
   const left = new Set(remaining)
@@ -696,9 +750,11 @@ async function sweptNotes(vault: VaultConfig, load: () => OperationNote[]): Prom
 /**
  * Começa a desfazer a operação `id`. Como `startOperation`, devolve o status com a recusa decidida e a
  * pendência no disco, e o resto segue em segundo plano (`operationDone`). Lança `OperationRefused`,
- * `HistoryUnavailable` ou 404, sempre com o vault como estava.
+ * `HistoryUnavailable` ou 404, sempre com o vault como estava. `confirmedDrops`: a pessoa viu na prévia
+ * que saem também os ajustes feitos depois na propriedade; sem isso, se eles saíssem agora, recusa com
+ * a prévia nova (`UndoSettingsChanged`).
  */
-export function startUndo(vault: VaultConfig, id: string, opts: { username: string }): Promise<OpStatus> {
+export function startUndo(vault: VaultConfig, id: string, opts: { username: string; confirmedDrops?: boolean }): Promise<OpStatus> {
   return launch(vault, async (slot, started) => {
     const busy = await busyRefusal(vault.slug, slot)
     if (busy) throw new OperationRefused(busy.code)
@@ -709,7 +765,12 @@ export function startUndo(vault: VaultConfig, id: string, opts: { username: stri
     const pending = newPending({ base: op.base, op: op.op, plan: { ...UNDO_PLAN }, username: opts.username, undoOf: id, undo })
     const undoing = await prepared(vault, slot, pending, async () => {
       await sweptNotes(vault, () => chosen(vault, id).notes)
-      return chosen(vault, id)
+      const ready = chosen(vault, id)
+      if (opts.confirmedDrops !== true && canDrop(ready.plan)) {
+        const preview = await count(vault, emptyPreview(ready.op), ready)
+        if (preview.files.some(f => f.dropsSettings)) throw new UndoSettingsChanged(preview)
+      }
+      return ready
     }, ready => {
       undo.notes = ready.notes.map(n => ({ id: n.noteId, path: n.path }))
       pending.notes = ready.notes.map(n => n.path)
@@ -919,7 +980,7 @@ async function undoFiles({ vault, pending, undoing: { op, plan } }: UndoRound, s
   const undo = pending.undo!
   const failures: PendingFailure[] = []
   const allBases = readBases(vault.path, loadVaultIgnore(vault.path)).all
-  const left = new Map(undo.files.flatMap(f => (f.left === undefined ? [] : [[f.file, f.left] as const])))
+  const left = leftIn(undo.files)
   const failed = pending.remaining.length > 0
   const planFile = configPlanner({ vault, op, plan, allBases, noteLeft: failed || undo.kept.length > 0, left })
 
@@ -1009,7 +1070,8 @@ function merged(before: UndoneFile | undefined, now: UndoneFile): UndoneFile {
  * Solta a pendência de um desfazer: não grava nota nem configuração, e a operação continua como
  * estava, podendo ser desfeita de novo. `back` diz quantas notas já voltaram, e `failures`, as que
  * ficaram por voltar, com os arquivos que tinham falhado. Não precisa do histórico: sem ele, toda nota
- * que falta conta como por voltar.
+ * que falta conta como por voltar. `abandoned` só falta quando a operação já estava desfeita, e a
+ * pendência era tudo o que restava.
  */
 export async function abandonUndo(vault: VaultConfig, slot: Slot, pending: PendingOperation, by?: string): Promise<OpStatus> {
   const persist = persistQueue(vault.slug, pending)
@@ -1047,7 +1109,7 @@ export async function abandonUndo(vault: VaultConfig, slot: Slot, pending: Pendi
     pending.remaining = left.map(f => f.path)
     await removePending(vault.slug)
     finishRun(vault, slot, pending, undoing?.plan ?? null, 'undo-abandon', pending.failures.length, by)
-    return statusOf(pending, 'done')
+    return { ...statusOf(pending, 'done'), ...(!finished && { abandoned: true as const }) }
   } finally {
     await persist.close()
   }

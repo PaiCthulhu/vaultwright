@@ -45,7 +45,7 @@ import {
   type OpStatus, type PropertyOp,
 } from '@/lib/property-ops'
 import { readPending } from '@/lib/property-pending'
-import { listOperations, previewUndo, startUndo, undoHooks, undoableOperation } from '@/lib/property-undo'
+import { UndoSettingsChanged, listOperations, previewUndo, startUndo, undoHooks, undoableOperation } from '@/lib/property-undo'
 import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from './property-ops-fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -118,12 +118,12 @@ const run = async (op: PropertyOp, base = BASE): Promise<string> => {
   expect(s).toMatchObject({ state: 'done', failures: [] })
   return s.id!
 }
-const undo = async (id: string): Promise<OpStatus> => {
-  await startUndo(v.vault, id, { username: 'bia' })
+const undo = async (id: string, confirmedDrops = false): Promise<OpStatus> => {
+  await startUndo(v.vault, id, { username: 'bia', confirmedDrops })
   return operationDone('v')
 }
-const resume = async (): Promise<OpStatus> => {
-  await continueOperation(v.vault, { confirmedLost: 0, username: 'caio' })
+const resume = async (confirmedDrops = false): Promise<OpStatus> => {
+  await continueOperation(v.vault, { confirmedLost: 0, confirmedDrops, username: 'caio' })
   return operationDone('v')
 }
 const stateOf = (id: string) => readHistory(v.dir, h => h.operation(id)?.state)
@@ -962,8 +962,52 @@ describe('o que não se sabe não conta como voltado', () => {
     addOptions(keyOf(id))
     const p = await previewUndo(v.vault, id)
     expect(p.files.find(f => f.file === 'config')).toMatchObject({ dropsSettings: true })
-    expect(await undo(id)).toMatchObject({ state: 'done', files: p.files })
+    expect(await undo(id, true)).toMatchObject({ state: 'done', files: p.files })
     expect(v.read(CONFIG)).not.toContain('minha')
+  })
+
+  it.each([CREATE, OPS[2]])('$kind: ajuste que a prévia não mostrou recusa o início com a prévia nova, sem gravar nada', async op => {
+    const id = await run(op)
+    addOptions(keyOf(id))
+    const before = tree(v.dir)
+    const e = await startUndo(v.vault, id, { username: 'bia' }).catch((x: unknown) => x)
+    expect(e).toBeInstanceOf(UndoSettingsChanged)
+    const { preview } = e as UndoSettingsChanged
+    expect(preview).toEqual(await previewUndo(v.vault, id))
+    expect(preview).toMatchObject({ id, files: expect.arrayContaining([expect.objectContaining({ file: 'config', dropsSettings: true })]) })
+    expect(preview).not.toHaveProperty('refusal')
+    expect(tree(v.dir)).toEqual(before)
+    expect(await readPending('v')).toEqual({ kind: 'none' })
+    expect(stateOf(id)).toBe('done')
+  })
+
+  it('ajuste feito com o desfazer parado: Continuar recusa e deixa a pendência como estava', async () => {
+    const id = await run(CREATE)
+    await crash(id, 'Games/N1')
+    expect(await previewContinue(v.vault)).not.toHaveProperty('dropsSettings')
+    addOptions(keyOf(id))
+    const p = await previewContinue(v.vault)
+    expect(p).toMatchObject({ dropsSettings: true })
+    const before = tree(v.dir)
+    const pending = await readPending('v')
+    await expect(resume()).rejects.toMatchObject({ preview: p })
+    expect(tree(v.dir)).toEqual(before)
+    expect(await readPending('v')).toEqual(pending)
+    const s = await resume(true)
+    expect(s).toMatchObject({ state: 'done' })
+    expect(s.files).toContainEqual(expect.objectContaining({ file: 'config', dropsSettings: true }))
+    expect(v.read(CONFIG)).not.toContain('minha')
+  })
+
+  it('configuração já tratada numa rodada anterior: Continuar não pergunta de novo', async () => {
+    const id = await run(CREATE)
+    await crashAfterWriting(id, CONFIG)
+    const c = json(CONFIG)
+    c.bases[BASE].properties.nova = { format: 'select', options: [{ name: 'minha' }] }
+    v.write(CONFIG, JSON.stringify(c))
+    expect(await previewContinue(v.vault)).not.toHaveProperty('dropsSettings')
+    expect((await resume()).state).toBe('done')
+    expect(json(CONFIG)).toEqual(c)
   })
 
   it('sem o anúncio da troca no disco, a nota não é gravada', async () => {
@@ -1161,6 +1205,72 @@ describe('Continuar e Abandonar', () => {
     expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 1, done: 2 })
     expect(await undo(id)).toMatchObject({ state: 'done', back: 3 })
     expect(tree(v.dir)).toEqual(before)
+  })
+
+  describe('abandoned no resultado', () => {
+    it('parado só porque o histórico travou no último arquivo: abandonado, sem nota por voltar', async () => {
+      const id = await run(RENAME)
+      undoHooks.beforeFile = f => {
+        if (f === 'config') db.fails = () => true
+      }
+      expect((await undo(id)).state).toBe('incomplete')
+      db.fails = () => false
+      undoHooks.beforeFile = () => {}
+      expect(await abandonOperation(v.vault)).toMatchObject({ state: 'done', abandoned: true, back: 3 })
+      expect(stateOf(id)).toBe('done')
+    })
+
+    it('a nota que faltava voltou à mão: abandonado, mesmo sem falhas e com os três arquivos tratados', async () => {
+      const id = await run(RENAME)
+      opHooks.beforeCommit = p => {
+        if (p === 'Games/N3') throw Object.assign(new Error('x'), { code: 'EBUSY' })
+      }
+      expect((await undo(id)).state).toBe('incomplete')
+      opHooks.beforeCommit = () => {}
+      swap('Games/N3.md', 'nota: 3', 'rating: 3')
+      const s = await abandonOperation(v.vault)
+      expect(s).toMatchObject({ state: 'done', abandoned: true, failures: [] })
+      expect(s.files).toHaveLength(3)
+      expect(stateOf(id)).toBe('done')
+    })
+
+    it('operação já desfeita, só com a pendência por sair: nem Continuar nem Abandonar dizem abandonado', async () => {
+      const file = path.join(root, 'data', 'v', 'pending-operation.json')
+      for (const end of [resume, () => abandonOperation(v.vault)]) {
+        const id = await run(RENAME)
+        let old = ''
+        undoHooks.beforeFile = f => {
+          if (f === 'base') old = fs.readFileSync(file, 'utf8')
+        }
+        await undo(id)
+        fs.writeFileSync(file, old)
+        forget()
+        agePending(root, 'v')
+        const s = await end()
+        expect(s.state).toBe('done')
+        expect(s).not.toHaveProperty('abandoned')
+        expect(stateOf(id)).toBe('undone')
+      }
+    })
+
+    it('parado antes de começar: o estado diz, e Abandonar também', async () => {
+      const id = await run(RENAME)
+      await crash(id, 'Games/N1', 'beforeNote')
+      const file = path.join(root, 'data', 'v', 'pending-operation.json')
+      const p = JSON.parse(fs.readFileSync(file, 'utf8'))
+      fs.writeFileSync(file, JSON.stringify({ ...p, preparing: true, notes: [], remaining: [], written: [], undo: { ...p.undo, notes: [] } }))
+      expect(getOperation('v')).toMatchObject({ state: 'incomplete', undoOf: id, preparing: true })
+      const s = await abandonOperation(v.vault)
+      expect(s).toMatchObject({ state: 'done', undoOf: id, abandoned: true })
+      expect(s).not.toHaveProperty('preparing')
+    })
+
+    it('uma operação comum abandonada não leva o campo', async () => {
+      v.write('Games/N3.md', note('rating: 3\nRating: 4\n'))
+      await startOperation(v.vault, BASE, RENAME, { confirmedLost: 0, username: 'ana' })
+      expect((await operationDone('v')).state).toBe('incomplete')
+      expect(await abandonOperation(v.vault)).not.toHaveProperty('abandoned')
+    })
   })
 
   it('Abandonar sem o banco também solta a pendência', async () => {
