@@ -480,6 +480,14 @@ describe('sweepVault', () => {
       expectOneWarning()
     })
 
+    it('as cópias dela não adiam a marca de outra nota apagada', async () => {
+      db(h => h.record('SemStat', Buffer.from('s'), { source: 'app' })) // escrita do app, apagada antes da varredura
+      fs.writeFileSync(file('Big1'), big)
+      fs.renameSync(file('Big'), file('Big2'))
+      expect(await sweep()).toEqual({ ...NOTHING, deleted: 1 })
+      expect(live()).toEqual(['A', 'Big'])
+    })
+
     it('apagada: ganha a marca', async () => {
       fs.rmSync(file('Big'))
       expect(await sweep()).toEqual({ ...NOTHING, deleted: 1 })

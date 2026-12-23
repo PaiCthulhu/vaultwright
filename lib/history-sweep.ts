@@ -171,6 +171,7 @@ async function sweep(vault: VaultConfig, now: () => number): Promise<{ result: S
   // Notas novas que esta varredura não pôde comparar: uma delas pode ser a que sumiu, renomeada.
   const undecidedFolds = new Set<string>()
   const undecidedSizes = new Set<number>()
+  const undecidedHashes = new Set<string>()
   const undecide = (note: string, size: number) => {
     if (known.has(note)) return
     undecidedFolds.add(foldKey(note))
@@ -360,7 +361,11 @@ async function sweep(vault: VaultConfig, now: () => number): Promise<{ result: S
     })
     for (const note of notes) {
       const what = entered.get(note)
-      if (what === undefined) undecide(note.path, note.stat.size)
+      // A que esbarrou na página corrompida foi lida: só pode ser a que sumiu com o mesmo conteúdo.
+      if (what === undefined && corrupt.includes(note.path)) {
+        undecidedFolds.add(foldKey(note.path))
+        undecidedHashes.add(note.hash)
+      } else if (what === undefined) undecide(note.path, note.stat.size)
       else if (what === 'moved') unsettle(note.path, note.stat.size)
       else if (what === 'followed') renamed.add(pairs.get(note)!)
     }
@@ -369,7 +374,7 @@ async function sweep(vault: VaultConfig, now: () => number): Promise<{ result: S
   // 4. As que sumiram. Uma que pode ter virado uma nota ainda por ler espera a próxima varredura:
   // marcada agora, o histórico dela se separaria do da nota renomeada.
   const waits = (n: LiveNote) =>
-    waitsSpelling(n) || (n.stat === null ? undecidedSizes.size > 0 : undecidedSizes.has(n.stat.size))
+    waitsSpelling(n) || undecidedHashes.has(n.hash) || (n.stat === null ? undecidedSizes.size > 0 : undecidedSizes.has(n.stat.size))
   let gone = missing.filter(n => !renamed.has(n) && !waits(n))
   // Uma nota renomeada entre a listagem e o stat dela sumiu com o nome antigo, e o novo não estava
   // na lista. Se apareceu algum nome, ninguém é marcado agora, e a varredura seguinte decide.
