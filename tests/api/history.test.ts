@@ -5,6 +5,7 @@ import Database from 'better-sqlite3'
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
+import { randomBytes } from 'crypto'
 import { deflateSync } from 'zlib'
 import { NextRequest } from 'next/server'
 import type { RebuildResult } from '@/lib/rebuild'
@@ -427,6 +428,52 @@ describe('conteúdo danificado no banco', () => {
     expect(next.status).toBe(200)
     expect(next.json.rendered.properties[0]).not.toHaveProperty('changed')
     expect((await restore(ids[2])).status).toBe(200)
+  })
+
+  it.each([['estragado', Buffer.from([1, 2, 3])], ['trocado por outro', deflateSync(b('outro'))], ['que sumiu', null]])(
+    '%s, e igual ao texto de hoje: restaurar outra versão o conserta antes, e ele volta com os bytes exatos',
+    async (_, data) => {
+      const [other, mine] = [record(V2), record(V1)]
+      damage(V1, data)
+      expect((await list()).json.versions[0].damaged).toBe(true)
+      expect((await restore(other)).status).toBe(200)
+      expect(bytes()).toEqual(b(V2))
+      for (const item of (await list()).json.versions) expect(item).not.toHaveProperty('damaged')
+      expect((await show(mine)).status).toBe(200)
+      expect((await restore(mine)).status).toBe(200)
+      expect(bytes()).toEqual(b(V1))
+    },
+  )
+
+  it('página estragada no meio do conteúdo (SQLITE_CORRUPT): sai danificada, e o texto de hoje nunca se perde', async () => {
+    const big = randomBytes(40_000)
+    const other = record(V2)
+    const mine = record(big)
+    v.write(FILE, big)
+    // O conteúdo ocupa várias páginas em cadeia: aponta uma delas para uma página que não existe.
+    closeHistory()
+    const file = fs.readFileSync(historyFile(v.dir))
+    const at = file.indexOf(deflateSync(big).subarray(20_000, 20_032))
+    expect(at).toBeGreaterThan(0)
+    const pageSize = file.readUInt16BE(16)
+    file.writeUInt32BE(0xffffffff, Math.floor(at / pageSize) * pageSize)
+    fs.writeFileSync(historyFile(v.dir), file)
+    const db = new Database(historyFile(v.dir), { readonly: true })
+    let code: unknown
+    try {
+      db.prepare('SELECT data FROM blobs WHERE hash = ?').get(hashOf(big))
+    } catch (e) {
+      code = (e as { code?: unknown }).code
+    }
+    db.close()
+    expect(code).toMatch(/^SQLITE_CORRUPT/)
+
+    expect((await list()).json.versions).toMatchObject([{ damaged: true }, { changes: [{ kind: 'created' }] }])
+    expect((await show(mine)).json.code).toBe('damaged')
+    // Regravar passa pela mesma cadeia estragada: sem poder guardar o texto de hoje, recusa.
+    const res = await restore(other)
+    expect([res.status, res.json.code]).toEqual([503, 'unavailable'])
+    expect(bytes()).toEqual(big)
   })
 
   it('nas apagadas, o título cai para o nome do arquivo', async () => {

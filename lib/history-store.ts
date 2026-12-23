@@ -459,8 +459,9 @@ function createApi(db: Database.Database): HistoryDb {
     `INSERT INTO versions (note_id, path, hash, at, source, username, operation_id)
      VALUES (@noteId, @path, @hash, @at, @source, @username, @operationId)`,
   )
-  const hasBlob = db.prepare<[string]>('SELECT 1 FROM blobs WHERE hash = ?')
-  const addBlob = db.prepare<[string, Buffer]>('INSERT INTO blobs (hash, data) VALUES (?, ?)')
+  const putBlob = db.prepare<[string, Buffer]>(
+    'INSERT INTO blobs (hash, data) VALUES (?, ?) ON CONFLICT (hash) DO UPDATE SET data = excluded.data',
+  )
   const blob = db.prepare<[string], { data: Buffer }>('SELECT data FROM blobs WHERE hash = ?')
   const dropOrphanBlob = db.prepare<[{ hash: string }]>(
     `DELETE FROM blobs WHERE hash = @hash
@@ -495,9 +496,20 @@ function createApi(db: Database.Database): HistoryDb {
     return (note && lastOf.get(note.id)) ?? null
   }
 
+  // O hash já estar no banco não basta: se o conteúdo dele se estragou, este é o momento em que há
+  // como consertá-lo, e quem guarda o estado atual conta com ele inteiro.
+  const isStored = (hash: string, bytes: Buffer): boolean => {
+    try {
+      const row = blob.get(hash)
+      return row !== undefined && inflateSync(row.data).equals(bytes)
+    } catch {
+      return false // regravar decide: se nem isso der, a gravação falha
+    }
+  }
+
   const saveBlob = (bytes: Buffer): string => {
     const hash = hashOf(bytes)
-    if (!hasBlob.get(hash)) addBlob.run(hash, deflateSync(bytes))
+    if (!isStored(hash, bytes)) putBlob.run(hash, deflateSync(bytes))
     return hash
   }
 
