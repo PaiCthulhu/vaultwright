@@ -5,7 +5,7 @@ import fs from 'fs'
 import nodePath from 'path'
 import { extractFrontmatter, frontmatterTooHeavy } from '@/builder/frontmatter'
 import { isCommentNote, isInCommentsFolder } from '@/builder/note-family'
-import { HistoryUnavailable, withHistory, type HistoryDb, type VersionMeta } from '@/lib/history-store'
+import { HistoryUnavailable, isCorrupt, withHistory, type HistoryDb, type VersionMeta } from '@/lib/history-store'
 import { sameKey } from '@/lib/nfc'
 import { codeOf } from '@/lib/vault-write'
 
@@ -38,6 +38,8 @@ export const PAUSE_MS = 30_000
 interface VaultState {
   /** No relógio de `performance.now()`, que não volta. */
   pausedUntil: number
+  /** Até quando não se avisa de novo de uma página corrompida, no mesmo relógio. */
+  corruptQuietUntil: number
   /** Escritas já terminadas cuja intenção ainda não se fechou no banco, na ordem. */
   unclosed: { intent: number; wrote: boolean }[]
 }
@@ -52,7 +54,7 @@ function stateOf(vaultPath: string): VaultState {
   const key = nodePath.resolve(vaultPath)
   let state = vaults.get(key)
   if (!state) {
-    state = { pausedUntil: 0, unclosed: [] }
+    state = { pausedUntil: 0, corruptQuietUntil: 0, unclosed: [] }
     vaults.set(key, state)
   }
   return state
@@ -60,11 +62,19 @@ function stateOf(vaultPath: string): VaultState {
 
 const isPaused = (state: VaultState): boolean => performance.now() < state.pausedUntil
 
-// Um aviso por pausa. Do erro sai só a mensagem do `HistoryUnavailable` ou o código: a causa, e a
-// mensagem de um erro do sistema, trazem caminho da máquina.
+// Um aviso por pausa. Uma página corrompida não pausa: falha na hora, sem espera, e as outras notas
+// seguem boas; só o aviso se repete no máximo uma vez por `PAUSE_MS`. Do erro sai só a mensagem do
+// `HistoryUnavailable` ou o código: a causa, e a mensagem de um erro do sistema, trazem caminho da
+// máquina.
 function failed(state: VaultState, e: unknown): void {
   if (!(e instanceof HistoryUnavailable)) {
     console.warn(`[history] ${codeOf(e) || 'erro inesperado'}`)
+    return
+  }
+  if (isCorrupt(e)) {
+    if (performance.now() < state.corruptQuietUntil) return
+    state.corruptQuietUntil = performance.now() + PAUSE_MS
+    console.warn(`[history] ${e.message}; uma versão não foi guardada`)
     return
   }
   const warned = isPaused(state)
@@ -155,7 +165,8 @@ async function writeNoted(state: VaultState, intent: number, write: () => Promis
  * Envolve a troca de uma nota: guarda `before` (null = o arquivo não existe) e `after` como
  * versões. `path` é o caminho canônico no disco, sem `.md`; `write` só faz a troca e devolve se
  * trocou (`false`, ou um erro, cancela a versão). O histórico nunca impede a escrita nem muda o
- * resultado: a falha dele é um aviso no log, e por `PAUSE_MS` as escritas do vault passam sem ele.
+ * resultado: a falha dele é um aviso no log, e por `PAUSE_MS` as escritas do vault passam sem ele
+ * (menos numa página corrompida do banco, que só atinge a nota).
  *
  * `close: 'later'` deixa a versão por confirmar até a captura seguinte do vault, na mesma
  * transação: numa operação em massa são metade dos commits. Quem usa chama `flushCaptures` no fim.
