@@ -65,7 +65,7 @@ export function syncFrame(page: Document, frame: Document, single: boolean): voi
   frame.body.setAttribute('class', ['vault-history-frame', ...(single ? ['is-single'] : []), ...theme].join(' '))
 }
 
-const REMOVED = 'meta, base, link, script'
+const REMOVED = 'meta, base, link, script, template'
 const EMBEDDED = 'iframe, object, embed'
 const CONTROLS = 'video, audio, button, input, select, textarea, [contenteditable]'
 // O `name` de uma imagem ou de um formulário vira propriedade do documento e encobre a de verdade
@@ -73,6 +73,7 @@ const CONTROLS = 'video, audio, button, input, select, textarea, [contenteditabl
 // `<object>`, que sai, ou numa imagem com `name`.
 const DROPPED = new Set(['name', 'tabindex', 'autofocus', 'accesskey', 'autoplay', 'target'])
 const SVG = 'http://www.w3.org/2000/svg'
+const EATS_BREAK = 'pre, textarea, listing'
 
 /** O HTML igual na tela, mas sem nada que aja: links e controles inertes, quadros viram um aviso. */
 export function inertHtml(html: string, t: TFunc): string {
@@ -120,6 +121,12 @@ function inertPass(html: string, t: TFunc): string {
     if (el.matches(CONTROLS)) el.setAttribute('inert', '')
     const key = el.getAttribute('data-i18n')
     if (key) el.textContent = t(key)
+  }
+  // Ler o HTML come a quebra de linha que abre estes blocos, e escrevê-lo não a devolve: sem outra no
+  // lugar, cada passada tiraria uma linha em branco.
+  for (const el of root.querySelectorAll(EATS_BREAK)) {
+    const first = el.firstChild
+    if (el instanceof HTMLElement && first instanceof Text && first.data.startsWith('\n')) first.data = `\n${first.data}`
   }
   return template.innerHTML
 }

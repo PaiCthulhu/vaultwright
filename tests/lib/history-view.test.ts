@@ -357,6 +357,12 @@ describe('renderVersion', () => {
     expect(() => changes(buf(text), fm('a: 1'))).not.toThrow()
   })
 
+  it('corpo fundo demais para o render: texto cru', async () => {
+    const text = `---\ntitle: Funda\n---\n${'<div>'.repeat(20_000)}x\n`
+    const v = await renderVersion(vault, 'A', Buffer.from(text), null)
+    expect(v).toEqual({ title: 'A', html: '', css: '', properties: [], removed: [], raw: text })
+  }, 60_000)
+
   it('fora de UTF-8: texto cru, com U+FFFD no lugar do que não se lê', async () => {
     const v = await renderVersion(vault, 'Notas/A', Buffer.concat([buf('---\na: 1\n---\ncaf'), Buffer.from([0xe9])]), null)
     expect(v.raw).toBe('---\na: 1\n---\ncaf\uFFFD')

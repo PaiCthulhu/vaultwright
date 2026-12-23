@@ -58,7 +58,8 @@ export interface RenderedVersion {
   /** Propriedades que a versão anterior tinha e esta não; `visibility` como em `PageProperty`. */
   removed: Pick<PageProperty, 'key' | 'html' | 'visibility'>[]
   /**
-   * O texto da nota quando o frontmatter não se lê (ou é grande demais) ou os bytes não são UTF-8 (e aí `html` é '').
+   * O texto da nota quando o frontmatter não se lê (ou é grande demais), os bytes não são UTF-8 ou o corpo é fundo demais
+   * para o render (e aí `html` é '').
    * É texto puro, NÃO é HTML: quem mostra tem de escapar (um nó de texto do React já escapa).
    */
   raw: string | null
@@ -285,9 +286,9 @@ export async function renderVersion(
 ): Promise<RenderedVersion> {
   const fileTitle = path.slice(path.lastIndexOf('/') + 1)
   const note = readNote(bytes)
-  if (!note) {
-    return { title: fileTitle, html: '', css: '', properties: [], removed: [], raw: new TextDecoder('utf-8').decode(bytes) }
-  }
+  const rawVersion = (title: string): RenderedVersion =>
+    ({ title, html: '', css: '', properties: [], removed: [], raw: new TextDecoder('utf-8').decode(bytes) })
+  if (!note) return rawVersion(fileTitle)
   const { frontmatter, body } = note
   const title = resolveTitle(frontmatter, fileTitle, vault.titleProperty)
 
@@ -344,9 +345,16 @@ export async function renderVersion(
   const renderBody = createBodyRenderer({
     stubs: [], current, vaultSlug: vault.slug, linkResolver, resolveImage, css, nonce: newSlotNonce(), dataview: 'off',
   })
-  const { banner, titleHtml, bodyHtml } = placeTitle(
-    renderBanner(frontmatter, title, resolveImage, vault.coverProperty), title, await renderBody(body.trim()),
-  )
+  let placed: ReturnType<typeof placeTitle>
+  try {
+    placed = placeTitle(
+      renderBanner(frontmatter, title, resolveImage, vault.coverProperty), title, await renderBody(body.trim()),
+    )
+  } catch (e) {
+    if (!(e instanceof RangeError)) throw e
+    return rawVersion(title) // elementos demais um dentro do outro: o render é recursivo e estoura a pilha
+  }
+  const { banner, titleHtml, bodyHtml } = placed
   const marker = properties.length > 0 || removed.length > 0 ? PROPERTIES_MARKER : ''
   return {
     title,
