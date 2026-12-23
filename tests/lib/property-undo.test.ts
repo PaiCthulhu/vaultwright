@@ -757,6 +757,22 @@ describe('o que não se sabe não conta como voltado', () => {
     expect(v.read('Games/N1.md')).toBe(note('rating: 5\ngenre: b\n'))
   })
 
+  it.each(['2026-01-02T10:30:45', '2026-01-02T10:30:45-03:00', '0.12345678901234567890'])(
+    'trocar o formato: a parte de %s que a tela não mostra não vai para outra nota',
+    async value => {
+      v.write('Games/N1.md', note('rating: zz\ngenre: a\n'))
+      v.write('Games/N2.md', note(`rating: ${value}\ngenre: b\n`))
+      const id = await run(OPS[3])
+      await later()
+      twin('2', 1)
+      append('Games/N2.md', 'mais\n')
+      const now = v.read('Games/N1.md')
+      expect(await undo(id)).toMatchObject({ state: 'done', keptNotes: [{ path: 'Games/N1', reason: 'unsafe' }] })
+      expect(v.read('Games/N1.md')).toBe(now)
+      expect(v.read('Games/N2.md')).toContain(`rating: ${value}\n`)
+    },
+  )
+
   it('trocar o formato com perda: o valor que só a outra nota tinha não aparece nesta', async () => {
     v.write('Games/N1.md', note('rating: "7"\ngenre: a\n'))
     v.write('Games/N2.md', note('rating: xyz\ngenre: b\n'))
