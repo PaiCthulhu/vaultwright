@@ -307,6 +307,21 @@ describe('types.json: a própria chave editada depois', () => {
       expect(written(undo({ estado: 'text' }, { estado: 'text' }, { estado: 'date' })).types).toEqual({ estado: 'date', status: 'date' })
     })
 
+    it('nome novo em uso por outros: a declaração dele fica, e o nome antigo ganha uma', () => {
+      const shared = (b: Json, a: Json, c: Json) => {
+        const sides = renamed(b, a, c)
+        const r = undoTypes(sides, plan, true)
+        if (r.kind === 'write') expect(undoTypes({ ...sides, current: r.bytes }, plan, true)).toEqual({ kind: 'same' })
+        return r
+      }
+      // Ninguém mudou o arquivo: mesmo assim ele não volta inteiro.
+      expect(written(shared({ status: 'text' }, { estado: 'text' }, { estado: 'text' })).types).toEqual({ status: 'text', estado: 'text' })
+      expect(written(shared({ status: 'text' }, { estado: 'text' }, { estado: 'date' })).types).toEqual({ status: 'date', estado: 'date' })
+      expect(written(shared({}, {}, { estado: 'date' })).types).toEqual({ status: 'date', estado: 'date' })
+      expect(shared({ status: 'text' }, { status: 'text', estado: 'text' }, { status: 'text', estado: 'text' })).toEqual({ kind: 'same' })
+      expect(shared({ status: 'text' }, { status: 'text', estado: 'text' }, { status: 'text', estado: 'date' })).toEqual({ kind: 'kept', reason: 'edited' })
+    })
+
     it('a declaração do nome novo tirada depois: a antiga não volta', () => {
       expect(undo({ status: 'text' }, { estado: 'text' }, {})).toEqual({ kind: 'kept', reason: 'edited' })
     })
@@ -367,6 +382,13 @@ describe('.vaultwright: a própria chave editada depois', () => {
     expect(mine(r).order).toEqual(['rating'])
   })
 
+  it.each(['create', 'duplicate'])('%s com o nome em uso por outros: a declaração fica, a entrada da base sai', kind => {
+    const s = of(kind)
+    expect(undoTypes(s.types, s.plan, true)).toEqual({ kind: 'same' })
+    expect(undoVaultwright(s.config, s.plan, BASE, BASES, true)).toEqual({ kind: 'write', bytes: s.config.before })
+    expect(written(undoVaultwright(later(s.config, j => void (j.x = 1)), s.plan, BASE, BASES, true))).toEqual({ ...CONFIG, x: 1 })
+  })
+
   it('create: a configuração sobrada com o mesmo nome volta como era, no lugar dela', () => {
     // O motor recusa criar por cima de uma entrada válida; a sobra vem montada à mão.
     const s = of('create')
@@ -414,6 +436,7 @@ describe('.vaultwright: a própria chave editada depois', () => {
     const s = of('retype')
     const r = written(cfg(s, later(s.config, j => void (mine(j).properties.rating.options[0].color = 'pink'))))
     expect(mine(r).properties.rating).toEqual({ format: 'number', options: [{ name: '3', color: 'pink' }, { name: '4' }] })
+    expect(cfg(s, later(s.config, j => void (mine(j).properties.rating.options[0].color = 'pink')))).toHaveProperty('partial', true)
   })
 
   it('retype: o formato trocado depois fica, e as opções da operação saem', () => {
@@ -569,7 +592,7 @@ describe('.vaultwright: fora da entrada da chave', () => {
   it.each([
     [{ kind: 'rename', key: 'jogos', to: 'games' }, 'games'],
     [{ kind: 'duplicate', key: 'jogos' }, 'jogos (cópia)'],
-  ] as [PropertyOp, string][])('$0.kind: a relation e as colors copiadas para o nome novo saem', async (op, name) => {
+  ] as [PropertyOp, string][])('%j: a relation e as colors copiadas para o nome novo saem', async (op, name) => {
     const s = await run(op, files)
     expect(parse(s.config.after).properties[name]).toEqual(general.properties.jogos)
     expect(cfg(s)).toEqual({ kind: 'write', bytes: s.config.before })
@@ -579,21 +602,66 @@ describe('.vaultwright: fora da entrada da chave', () => {
     expect(colored.properties[name]).toEqual({ colors: { x: 'red', y: 'blue' } })
   })
 
-  it('rename: o nome antigo que ainda tem o campo geral não é coberto; sem ele, o valor atual vai junto', async () => {
-    const s = await run({ kind: 'rename', key: 'jogos', to: 'games' }, files)
-    const both = written(cfg(s, later(s.config, j => {
-      j.properties.games.colors.y = 'blue'
-      j.properties.games.relation = 'Outra'
-    })))
-    expect(both.properties).toEqual({ ...general.properties, games: { relation: 'Outra', colors: { x: 'red', y: 'blue' } } })
-    const edit = later(s.config, j => {
-      j.properties.games.relation = 'Outra'
-      j.properties.games.readonly = true
-      delete j.properties.jogos
+  describe('renomear com a geral do nome novo mudada depois', () => {
+    const jogos = general.properties.jogos
+    const undone = async (edit: (p: Json) => void, config: Json = general, shared = false) => {
+      const s = await run({ kind: 'rename', key: 'jogos', to: 'games' }, { ...files, config: pretty(config) })
+      const sides = later(s.config, j => edit(j.properties))
+      const r = undoVaultwright(sides, s.plan, BASE, BASES, shared)
+      const props = written(r).properties
+      const again = undoVaultwright({ ...sides, current: (r as { bytes: Buffer }).bytes }, s.plan, BASE, BASES, shared)
+      const partial = (r as { partial?: true }).partial
+      expect(again).toEqual(partial ? { kind: 'kept', reason: 'edited' } : { kind: 'same' })
+      return { props, partial }
+    }
+
+    it('o que ganhou vai para o nome antigo, campo desconhecido também', async () => {
+      expect(await undone(p => Object.assign(p.games, { readonly: true, select: ['x'], tool: { a: 1 } }))).toEqual({
+        props: { jogos: { ...jogos, readonly: true, select: ['x'], tool: { a: 1 } } }, partial: undefined,
+      })
     })
-    const r = cfg(s, edit)
-    expect(written(r).properties).toEqual({ jogos: { relation: 'Outra' }, games: { readonly: true } })
-    expect(cfg(s, { ...s.config, current: (r as { bytes: Buffer }).bytes })).toEqual({ kind: 'same' })
+
+    it.each([['relation', 'Outra'], ['colors', { x: 'blue' }], ['readonly', true]])('%s posta depois numa chave que não a tinha', async (field, value) => {
+      const plain = { version: 2, properties: {}, bases: {} }
+      expect(await undone(p => void (p.games = { [field]: value }), plain)).toEqual({ props: { jogos: { [field]: value } }, partial: undefined })
+    })
+
+    it('o nome antigo com outro valor: ficam os dois, e o resultado diz que algo ficou', async () => {
+      expect(await undone(p => {
+        p.games.relation = 'Outra'
+        p.games.readonly = true
+      })).toEqual({ props: { jogos: { ...jogos, readonly: true }, games: { relation: 'Outra' } }, partial: true })
+    })
+
+    it('o nome antigo sem a geral dele: tudo do nome novo volta', async () => {
+      expect(await undone(p => {
+        p.games.relation = 'Outra'
+        delete p.jogos
+      })).toEqual({ props: { jogos: { ...jogos, relation: 'Outra' } }, partial: undefined })
+    })
+
+    it('o que o nome novo já tinha antes fica nele', async () => {
+      const config = { version: 1, properties: { ...general.properties, games: { readonly: true, tool: 1 } } }
+      expect(await undone(p => void (p.games.tool = 2), config)).toEqual({
+        props: { jogos: { ...jogos, tool: 2 }, games: { readonly: true, tool: 1 } }, partial: undefined,
+      })
+    })
+
+    it('nome novo em uso por outros: a geral dele fica, e o nome antigo ganha cópia do que não tem', async () => {
+      expect(await undone(p => void (p.games.readonly = true), general, true)).toEqual({
+        props: { jogos: { ...jogos, readonly: true }, games: { ...jogos, readonly: true } }, partial: undefined,
+      })
+    })
+  })
+
+  it.each([
+    [{ kind: 'rename', key: 'jogos', to: 'games' }, 'games'],
+    [{ kind: 'duplicate', key: 'jogos' }, 'jogos (cópia)'],
+  ] as [PropertyOp, string][])('%j com o nome em uso por outros: a geral dele fica mesmo no arquivo que ninguém mudou', async (op, name) => {
+    const s = await run(op, files)
+    expect(written(undoVaultwright(s.config, s.plan, BASE, BASES, true))).toEqual({
+      version: 2, properties: { ...general.properties, [name]: general.properties.jogos }, bases: {},
+    })
   })
 
   it('a entrada que casava pelo nome do arquivo fica no caminho de hoje', async () => {

@@ -17,7 +17,12 @@
 // valor próprio (o `types.json` de outra base, a configuração geral), um valor mudado no nome novo
 // não o cobre: ficam os dois.
 //
-// O resultado é `write` quando algum campo voltou, mesmo que outro tenha ficado; `kept: edited`
+// `sharedKey`: o nome que deixa de existir na base (o novo de um renomear, a chave criada, a cópia)
+// está em uso por outra base ou por uma nota de fora da operação. A declaração de tipo e a
+// configuração geral dele, que valem para o vault inteiro, ficam como estão, e num renomear o nome
+// antigo ganha cópia dos valores atuais que não tem. A entrada da base se desfaz igual.
+//
+// O resultado é `write` quando algum campo voltou (com `partial` se outro ficou); `kept: edited`
 // quando nada voltou porque o que havia para voltar foi editado; `same` quando não há o que voltar
 // (repetir o desfazer dá `same`).
 import { matchBaseEntry } from '@/builder/vaultwright'
@@ -51,7 +56,8 @@ export interface FileSides {
 }
 
 export type FileUndo =
-  | { kind: 'write'; bytes: Buffer }
+  /** `partial`: algo que a operação mudou ficou como está, porque alguém o editou depois. */
+  | { kind: 'write'; bytes: Buffer; partial?: true }
   | { kind: 'remove' }
   | { kind: 'same' }
   | { kind: 'kept'; reason: 'edited' | 'unreadable' | 'unsafe' }
@@ -62,10 +68,10 @@ const kept = (reason: 'edited' | 'unreadable' | 'unsafe'): FileUndo => ({ kind: 
 const sameBytes = (a: Buffer | null, b: Buffer | null): boolean => (a === null || b === null ? a === b : a.equals(b))
 
 // O que se resolve só pelos bytes; undefined quando é preciso olhar os campos (e aí os lados `after`
-// e `current` existem).
-function wholeFile(s: FileSides): FileUndo | undefined {
+// e `current` existem). `whole` false: o arquivo não volta inteiro nem quando ninguém o mudou.
+function wholeFile(s: FileSides, whole = true): FileUndo | undefined {
   if (sameBytes(s.current, s.before) || sameBytes(s.before, s.after)) return SAME
-  if (sameBytes(s.current, s.after)) return s.before === null ? { kind: 'remove' } : { kind: 'write', bytes: s.before }
+  if (whole && sameBytes(s.current, s.after)) return s.before === null ? { kind: 'remove' } : { kind: 'write', bytes: s.before }
   // Apagado depois: não é recriado.
   if (s.current === null || s.after === null) return kept('edited')
   return undefined
@@ -137,7 +143,7 @@ function finish<S extends { bytes: Buffer | null; text: string; bom: boolean }>(
 ): FileUndo {
   if (!out.changed) return out.edited ? kept('edited') : SAME
   const bytes = Buffer.from(serializeLike(snap, root), 'utf8')
-  return readable(bytes) ? { kind: 'write', bytes } : kept('unsafe')
+  return readable(bytes) ? { kind: 'write', bytes, ...(out.edited ? { partial: true } : {}) } : kept('unsafe')
 }
 
 /** A chave que a operação criou, se criou alguma. */
@@ -161,16 +167,27 @@ function resetKey(key: string, before: JObject | undefined, current: JObject, ou
   out.changed = true
 }
 
+// Põe de volta em `current` a chave `key`, que não está lá, com o valor dado: na grafia e no lugar que
+// tinha em `before`, ou logo antes de `near`.
+function returnKeyAs(key: string, value: JValue, before: JObject | undefined, current: JObject, near: JEntry): void {
+  const source = entryOf(before, key)
+  const entry: JEntry = [source?.[0] ?? key, value, source?.[2]]
+  if (source) putBack(current.entries, before!.entries.map(e => (e === source ? entry : e)), entry, sameName)
+  else current.entries.splice(current.entries.indexOf(near), 0, entry)
+}
+
 const isOptionOp = (plan: UndoPlan): boolean => plan.kind === 'rename-option' || plan.kind === 'delete-option'
 
 // ─── types.json ───────────────────────────────────────────────────────────────
 
 /** O `.obsidian/types.json` com as declarações que a operação mudou de volta. */
-export function undoTypes(s: FileSides, plan: UndoPlan): FileUndo {
+export function undoTypes(s: FileSides, plan: UndoPlan, sharedKey = false): FileUndo {
   if (isOptionOp(plan)) return SAME // as opções não mexem no arquivo
+  const created = createdKey(plan)
+  if (created !== undefined && sharedKey) return SAME // só mexeu na declaração desse nome, que fica
   // Um renomear que não mexeu no arquivo ainda leva para o nome antigo o tipo declarado depois.
   const declaredLater = plan.kind === 'rename' && s.current !== null && sameBytes(s.before, s.after) && !sameBytes(s.current, s.before)
-  const whole = declaredLater ? undefined : wholeFile(s)
+  const whole = declaredLater ? undefined : wholeFile(s, !sharedKey || plan.kind !== 'rename')
   if (whole) return whole
   const read = (b: Buffer | null) => {
     const snap = b && parseTypes(b)
@@ -188,15 +205,14 @@ export function undoTypes(s: FileSides, plan: UndoPlan): FileUndo {
   const types = c
   const out: Outcome = { changed: false, edited: false }
   const done = () => finish(current, current.tree!, out, bytes => typeof parseTypes(bytes) !== 'string')
-  const created = createdKey(plan)
   if (created !== undefined) {
     // Só a declaração que a operação mudou: a que já servia não é dela.
     if (!sameEntries(entriesOf(b, created), entriesOf(a, created))) resetKey(created, b, types, out)
     return done()
   }
-  if (plan.kind === 'rename' && moveType(plan, b, a, types, out)) return done()
+  if (plan.kind === 'rename' && moveType(plan, b, a, types, out, sharedKey)) return done()
   const names = [...new Set([...(b?.entries ?? []), ...(a?.entries ?? [])].map(([k]) => k))]
-  const keys = plan.kind === 'rename' ? [plan.key, plan.to!] : [plan.key]
+  const keys = plan.kind === 'rename' && !sharedKey ? [plan.key, plan.to!] : [plan.key]
   const folds = new Set(keys.map(foldKey))
   for (const name of names) {
     if (!folds.has(foldKey(name))) continue
@@ -213,7 +229,9 @@ export function undoTypes(s: FileSides, plan: UndoPlan): FileUndo {
 
 // Renomear, com o tipo do nome novo trocado, tirado ou declarado depois da operação: o atual vai para
 // o nome antigo. Devolve false quando ele está como a operação o deixou (vale a regra campo a campo).
-function moveType(plan: UndoPlan, before: JObject | undefined, after: JObject | undefined, types: JObject, out: Outcome): boolean {
+function moveType(
+  plan: UndoPlan, before: JObject | undefined, after: JObject | undefined, types: JObject, out: Outcome, shared: boolean,
+): boolean {
   if (foldKey(plan.key) === foldKey(plan.to!)) return true // só a caixa: a declaração serve aos dois nomes
   const was = entryOf(before, plan.to!)
   const left = entryOf(after, plan.to!)
@@ -226,14 +244,11 @@ function moveType(plan: UndoPlan, before: JObject | undefined, after: JObject | 
     return true
   }
   if (!old) {
-    const source = entryOf(before, plan.key)
-    const entry: JEntry = [source?.[0] ?? plan.key, now[1], source?.[2]]
-    if (source) putBack(types.entries, before!.entries.map(e => (e === source ? entry : e)), entry, sameName)
-    else types.entries.splice(types.entries.indexOf(now), 0, entry)
+    returnKeyAs(plan.key, now[1], before, types, now)
     out.changed = true
   }
   // A declaração do nome novo que já existia e a operação não mudou não é dela.
-  if (!was || !sameValue(was[1], left?.[1])) resetKey(plan.to!, before, types, out)
+  if (!shared && (!was || !sameValue(was[1], left?.[1]))) resetKey(plan.to!, before, types, out)
   return true
 }
 
@@ -259,8 +274,9 @@ const objectEntries = (bases: JObject | undefined): string[] => (bases?.entries 
  * geral, de volta. Num arquivo mudado, a versão 2, `properties`, `bases` e o caminho de hoje da
  * entrada ficam: não são campos da chave.
  */
-export function undoVaultwright(s: FileSides, plan: UndoPlan, base: string, allBases: string[]): FileUndo {
-  const whole = wholeFile(s)
+export function undoVaultwright(s: FileSides, plan: UndoPlan, base: string, allBases: string[], sharedKey = false): FileUndo {
+  // O nome em uso por outros fica com a geral que a operação copiou para ele: o arquivo não volta inteiro.
+  const whole = wholeFile(s, !sharedKey || !copiedGeneral(s, plan))
   if (whole) return whole
   const before = s.before && parseVaultwright(s.before)
   const after = parseVaultwright(s.after!)
@@ -297,42 +313,73 @@ export function undoVaultwright(s: FileSides, plan: UndoPlan, base: string, allB
   } else if (left && was && !sameValue(was, left)) {
     out.edited = true // a entrada da base saiu depois: não é recriada
   }
-  undoGeneral(plan, objectField(before?.tree ?? undefined, 'properties'), objectField(after.tree, 'properties'), objectField(root, 'properties'), out)
+  const generals = [before?.tree, after.tree, root].map(tree => objectField(tree ?? undefined, 'properties'))
+  if (generals[2]) undoGeneral(plan, generals[0], generals[1], generals[2], out, sharedKey)
   return finish(current, root, out, bytes => parseVaultwright(bytes) !== null)
 }
 
-// Renomear e duplicar copiam a `relation` e as `colors` gerais para o nome novo (`copyGeneral` do
-// store); a configuração geral da chave de origem nunca muda.
-function undoGeneral(plan: UndoPlan, before: JObject | undefined, after: JObject | undefined, current: JObject | undefined, out: Outcome): void {
+// O nome novo de um renomear ou duplicar, quando não é o mesmo nome noutra caixa: a configuração geral
+// é por nome, e nele a operação copia a `relation` e as `colors` da origem (`copyGeneral` do store). A
+// geral da origem nunca muda.
+function newName(plan: UndoPlan): string | undefined {
   const name = plan.kind === 'rename' ? plan.to! : plan.kind === 'duplicate' ? plan.copy! : undefined
-  if (name === undefined || !current || foldKey(name) === foldKey(plan.key)) return
-  const [b, a, c] = [before, after, current].map(o => entryOf(o, name))
-  if (!c || !isObject(c[1]) || !isObject(a?.[1]) || (b && !isObject(b[1]))) return
-  const was = b?.[1] as JObject | undefined
-  for (const field of ['relation', 'colors']) {
-    if (plan.kind !== 'rename' || !moveGeneral(field, plan.key, was, a[1], c, current, out)) undoField(field, was, a[1], c[1], out)
-  }
-  if (!b && isEmpty(c[1])) {
-    dropField(current, c[0])
-    out.changed = true
-  }
+  return name === undefined || foldKey(name) === foldKey(plan.key) ? undefined : name
 }
 
-// Renomear, com um campo copiado para o nome novo e mudado depois: vai para o nome antigo, se ele não
-// tem mais esse campo. Devolve false quando não é o caso (vale a regra campo a campo).
+// A operação copiou configuração geral para o nome novo?
+function copiedGeneral(s: FileSides, plan: UndoPlan): boolean {
+  const name = newName(plan)
+  if (name === undefined) return false
+  const [before, after] = [s.before, s.after].map(b => entryOf(objectField((b && parseVaultwright(b)?.tree) ?? undefined, 'properties'), name))
+  return !sameValue(before?.[1], after?.[1])
+}
+
+function undoGeneral(
+  plan: UndoPlan, before: JObject | undefined, after: JObject | undefined, current: JObject, out: Outcome, shared: boolean,
+): void {
+  const name = newName(plan)
+  const now = name === undefined ? undefined : entryOf(current, name)
+  if (name === undefined || !now || !isObject(now[1])) return
+  const old = entryOf(before, name)
+  const left = entryOf(after, name)?.[1]
+  if (old && !isObject(old[1])) return
+  const was = old?.[1] as JObject | undefined
+  const count = now[1].entries.length
+  if (plan.kind === 'rename') moveGeneral(plan.key, before, was, isObject(left) ? left : undefined, now, current, out, shared)
+  else if (!shared && isObject(left)) for (const field of ['relation', 'colors']) undoField(field, was, left, now[1], out)
+  if (!old && count > 0 && isEmpty(now[1])) dropField(current, now[0])
+}
+
+// Renomear: cada campo que o nome novo ganhou ou que mudou nele (o que a operação copiou também) vai
+// para o nome antigo, quando este não o tem; no nome novo fica o que já havia antes. O nome antigo com
+// outro valor não é coberto: se o do nome novo é de depois da operação, ficam os dois.
 function moveGeneral(
-  field: string, key: string, was: JObject | undefined, left: JObject, [name, now]: JEntry, general: JObject, out: Outcome,
-): boolean {
-  const value = getField(now as JObject, field)
-  const copied = getField(left, field)
-  if (value === undefined || copied === undefined || (was && getField(was, field) !== undefined) || sameValue(value, copied)) return false
-  const old = entryOf(general, key)
-  if (old && (!isObject(old[1]) || getField(old[1], field) !== undefined)) return false
-  if (old) setField(old[1] as JObject, field, value)
-  else general.entries.splice(general.entries.findIndex(([k]) => k === name), 0, [key, jObject([[field, value]])])
-  dropField(now as JObject, field)
-  out.changed = true
-  return true
+  key: string, before: JObject | undefined, was: JObject | undefined, left: JObject | undefined,
+  now: JEntry, general: JObject, out: Outcome, shared: boolean,
+): void {
+  const fields = now[1] as JObject
+  for (const field of [...fields.entries]) {
+    const [name, value, raw] = field
+    const first = was && getField(was, name)
+    if (sameValue(value, first)) continue
+    let target = entryOf(general, key)
+    const own = isObject(target?.[1]) ? getField(target[1], name) : target?.[1]
+    if (own === undefined) {
+      if (!target) {
+        returnKeyAs(key, jObject(), before, general, now)
+        target = entryOf(general, key)!
+      }
+      ;(target[1] as JObject).entries.push([name, value, raw])
+      out.changed = true
+    } else if (!sameValue(own, value) && !sameValue(value, left && getField(left, name))) {
+      out.edited = true
+      continue
+    }
+    if (shared) continue
+    if (first === undefined) dropField(fields, name)
+    else field[1] = first
+    out.changed = true
+  }
 }
 
 type Seed = { list: JValue[]; ordered: boolean }
