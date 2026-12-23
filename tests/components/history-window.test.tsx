@@ -321,6 +321,25 @@ describe('as metades', () => {
   })
 })
 
+describe('no celular', () => {
+  // O jsdom não tem CSS: a lista e a versão aparecem uma por vez.
+  beforeEach(() => {
+    Element.prototype.checkVisibility = function () {
+      const hidden = $('.vault-history-body')?.dataset.view === 'note' ? '.vault-history-list' : '.vault-history-main, .vault-history-restore'
+      return !this.closest(hidden)
+    }
+  })
+  afterEach(() => { delete (Element.prototype as Partial<Element>).checkVisibility })
+
+  it('abrir uma versão leva o foco à volta, e não ao Restaurar; a volta, ao item', async () => {
+    await open()
+    await click(items()[2])
+    expect(document.activeElement).toBe(button('Voltar às versões'))
+    await click(button('Voltar às versões'))
+    expect(document.activeElement).toBe(items()[2])
+  })
+})
+
 describe('restaurar', () => {
   const posts = () => sent.filter(p => p.init.method === 'POST')
   const ask = async () => { await click(button('Restaurar esta versão')) }

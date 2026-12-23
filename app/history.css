@@ -221,6 +221,8 @@
 /* O que não encolhe rola aqui dentro, sem alargar a metade. */
 .vault-history .vault-history-note { overflow-x: auto; padding-bottom: 2rem; }
 .vault-history .vault-history-note .vault-article { max-width: none; padding: 0.75rem 1.25rem; }
+/* Uma metade só, na janela toda: a linha fica na medida da leitura. */
+.vault-history .vault-history-half:only-child .vault-article { max-width: 56rem; margin-inline: auto; }
 .vault-history .vault-history-note .vault-article + .vault-article { padding-top: 0; }
 .vault-history .vault-history-note .vault-article .vault-page-title { margin: 0.25rem 0 0.75rem; font-size: 1.9rem; }
 .vault-history .vault-history-note .vault-banner { max-height: 180px; }
@@ -230,7 +232,7 @@
 .vault-history .vault-history-note :is(a, img, .vault-banner, .dv-card) { cursor: inherit; }
 .vault-history .vault-history-note a:hover { text-decoration: none; }
 .vault-history .vault-history-note .vault-properties { margin: 0; }
-.vault-history .vault-history-note .vault-properties-body { padding: 0.2rem 0; border-top: 0; }
+.vault-history .vault-history-note .vault-properties-body { padding: 0; border-top: 0; }
 .vault-history .vault-history-note .vault-prop { padding: 0.35rem 0.9rem; }
 
 /* Diferente da outra metade: a tinta do item, e o nome em negrito para não depender da cor. */

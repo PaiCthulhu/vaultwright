@@ -238,7 +238,7 @@ function VersionLine({ version, oldest, isCurrent }: { version: VersionItem; old
       </span>
       <span className="vault-history-summary" title={full}>
         <span>{text}</span>
-        {more > 0 ? <span className="vault-history-count"> {t('history.more', { n: more })}</span> : null}
+        {more > 0 ? <>{' '}<span className="vault-history-count">{t('history.more', { n: more })}</span></> : null}
       </span>
     </>
   )
@@ -316,8 +316,14 @@ function HeadButtons({ restoreRef, label, enabled, onRestore, onClose }: {
   )
 }
 
-function BackButton({ label, onClick }: { label: string; onClick: () => void }) {
-  return <button type="button" className="vault-history-btn vault-history-back" onClick={onClick}>{label}</button>
+// Só aparece no celular. Abrir uma versão esconde a lista, que tinha o foco: ele vem para cá, e não
+// para o Restaurar, onde um segundo Enter agiria.
+function BackButton({ label, view, onClick }: { label: string; view: 'list' | 'note'; onClick: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (view === 'note' && ref.current?.checkVisibility?.()) ref.current.focus()
+  }, [view])
+  return <button ref={ref} type="button" className="vault-history-btn vault-history-back" onClick={onClick}>{label}</button>
 }
 
 // ─── As versões de uma nota ───────────────────────────────────────────────────
@@ -416,7 +422,7 @@ function NoteHistory({ slug, opener, path, title, onClose, onRestored }: WindowP
         <div className="vault-history-body" data-view={mobileView} data-side={selected === null ? 'current' : side}>
           <div className="vault-history-main">
             <div className="vault-history-tools">
-              <BackButton label={t('history.back')} onClick={() => setMobileView('list')} />
+              <BackButton label={t('history.back')} view={mobileView} onClick={() => setMobileView('list')} />
               {selected !== null ? (
                 <div className="vault-history-switch" role="group" aria-label={t('history.compare')}>
                   {(['version', 'current'] as const).map(s => (
@@ -509,7 +515,7 @@ function DeletedNotes({ slug, opener, onClose, onRestored }: WindowProps) {
         <div className="vault-history-body" data-view={mobileView} data-side="version">
           <div className="vault-history-main">
             <div className="vault-history-tools">
-              <BackButton label={t('history.backDeleted')} onClick={() => setMobileView('list')} />
+              <BackButton label={t('history.backDeleted')} view={mobileView} onClick={() => setMobileView('list')} />
             </div>
             <div className="vault-history-halves">
               {note ? (
