@@ -49,11 +49,12 @@ vi.mock('@/lib/rebuild', async importActual => ({
   runRebuild: (...a: unknown[]) => runRebuild(...a),
 }))
 // O resumo de verdade, contado: a lista o guarda em memória.
-const view = vi.hoisted(() => ({ changes: 0, titles: 0 }))
+const view = vi.hoisted(() => ({ changes: 0, titles: 0, onChanges: () => {} }))
 vi.mock('@/lib/history-view', async importActual => {
   const actual = await importActual<typeof import('@/lib/history-view')>()
   const versionChanges: typeof actual.versionChanges = (...a) => {
     view.changes++
+    view.onChanges()
     return actual.versionChanges(...a)
   }
   const versionTitle: typeof actual.versionTitle = (...a) => {
@@ -141,6 +142,7 @@ beforeEach(() => {
   resetWriteLimit()
   forgetSummaries()
   view.changes = view.titles = 0
+  view.onChanges = () => {}
   runRebuild.mockReset()
   runRebuild.mockResolvedValue({ ok: true, output: '' })
   root = makeRoot()
@@ -297,13 +299,16 @@ describe('listar', () => {
 
   it('cede o event loop entre versões', async () => {
     for (let i = 0; i < 20; i++) record(`t${i}\n`)
-    let turns = 0
+    let turn = 0
     let running = true
-    const tick = () => { turns++; if (running) setImmediate(tick) }
+    const tick = () => { turn++; if (running) setImmediate(tick) }
     setImmediate(tick)
+    const seen: number[] = []
+    view.onChanges = () => { seen.push(turn) }
     await list()
     running = false
-    expect(turns).toBeGreaterThanOrEqual(20)
+    // Cada comparação numa volta diferente.
+    expect(new Set(seen).size).toBe(20)
   })
 
   it('o texto de um valor longo sai cortado', async () => {
