@@ -901,6 +901,9 @@ describe('operações: arquivos e complete', () => {
       write(h => h.openIntent('A', b('b'), b('d'), op('op-1')))
       expire()
       finish('op-1', ['A'])
+      // Quem diz que nada foi gravado é a varredura seguinte.
+      expect(isComplete('op-1')).toBe(false)
+      expire()
       expect(sql('SELECT id FROM intents')).toEqual([])
       expect(isComplete('op-1')).toBe(true)
       // Bem depois, o mesmo conteúdo escrito à mão é uma edição externa.
@@ -908,7 +911,7 @@ describe('operações: arquivos e complete', () => {
       expect(pairs('op-1')).toEqual([['A', 'a', 'b']])
     })
 
-    it.each([[true, 'antes'], [false, 'depois']])('a operação termina primeiro (expirou %s, %s do fim): a confirmação tira o complete, e o cancelamento não', expiredFirst => {
+    it.each([[true, 'antes'], [false, 'depois']])('a operação termina primeiro (expirou %s, %s do fim) e a varredura não vê a escrita: a confirmação tira o complete, e o cancelamento não', expiredFirst => {
       begin('op-1')
       putFiles('op-1')
       run('op-1', 'A', 'a', 'b')
@@ -916,7 +919,8 @@ describe('operações: arquivos e complete', () => {
       const [written, cancelled] = [open(), open()]
       if (expiredFirst) expire()
       finish('op-1', ['A'])
-      if (!expiredFirst) expire()
+      expect(isComplete('op-1')).toBe(false)
+      expire()
       write(h => h.cancelIntent(cancelled))
       write(h => h.confirmIntent(cancelled))
       expect(isComplete('op-1')).toBe(true)
@@ -928,7 +932,24 @@ describe('operações: arquivos e complete', () => {
       slow()
       write(h => h.record('A', b('x'), EXT))
       finish('op-1', ['A'])
+      expire()
+      expect(sql('SELECT id FROM intents')).toEqual([])
       expect(isComplete('op-1')).toBe(false)
+    })
+
+    it.each([['A', 'b', ['A', 'a', 'c']], ['B', 'a', ['B', 'a', 'c']]])('a escrita de %s termina e o processo cai: só é complete quando a varredura acha o par', (note, before, expected) => {
+      begin('op-1')
+      putFiles('op-1')
+      run('op-1', 'A', 'a', 'b')
+      write(h => h.openIntent(note, b(before), b('c'), op('op-1')))
+      expire()
+      // Quem continuou achou a nota pronta e terminou, antes de qualquer varredura.
+      finish('op-1', ['A'])
+      expect(isComplete('op-1')).toBe(false)
+      write(h => h.record(note, b('c'), EXT))
+      expire()
+      expect(isComplete('op-1')).toBe(true)
+      expect(pairs('op-1')).toContainEqual(expected)
     })
   })
 
@@ -964,6 +985,21 @@ describe('operações: arquivos e complete', () => {
     expect(sql('SELECT id FROM intents')).toEqual([])
     expect(isComplete('op-1')).toBe(complete)
     expect(pairs('op-2')).toEqual([['B', from, 'b2']])
+  })
+
+  it.each([
+    ['x', false, false],
+    ['a', false, true],
+    ['x', true, true],
+  ])('primeira gravação sem decidir, e quem continuou partiu de "%s" (já com par: %s): complete %s', (from, paired, complete) => {
+    begin('op-1')
+    putFiles('op-1')
+    if (paired) run('op-1', 'A', '0', 'a')
+    write(h => h.openIntent('A', b('a'), b('b'), op('op-1')))
+    run('op-1', 'A', from, 'c')
+    finish('op-1', ['A'])
+    expect(isComplete('op-1')).toBe(complete)
+    expect(write(h => h.operationNotes('op-1'))[0].mixed).toBe(from === 'x')
   })
 
   it('cada nota gravada precisa do seu par, por mais pares que haja', () => {

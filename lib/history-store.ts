@@ -96,7 +96,7 @@ export interface HistoryDb {
   /**
    * Descarta as intenções abertas antes de `olderThan` (ms epoch). A de uma operação que pode ter
    * sido gravada deixa a operação sem ser `complete` para sempre; a que não foi gravada ainda pode
-   * ser confirmada até a operação terminar.
+   * ser confirmada até a varredura que vier depois do fim da operação.
    */
   dropStaleIntents(olderThan: number): void
   /** Marca a nota como apagada. Sem histórico, ou já apagada, não faz nada. */
@@ -638,7 +638,7 @@ function createApi(db: Database.Database): HistoryDb {
   )
   const staleIntents = lazy<[number], IntentRow>(`${INTENT} WHERE opened_at < ? AND NOT expired`)
   const markExpired = lazy<[number]>('UPDATE intents SET expired = 1 WHERE id = ?')
-  const expiredOf = lazy<[string], IntentRow>(`${INTENT} WHERE operation_id = ? AND expired`)
+  const reviveExpired = lazy<[string]>('UPDATE intents SET expired = 0 WHERE operation_id = ? AND expired')
   const addClosed = lazy<[number, string]>('INSERT INTO operation_intents_closed (intent_id, operation_id) VALUES (?, ?)')
   const takeClosed = lazy<[number], { operationId: string }>(
     'DELETE FROM operation_intents_closed WHERE intent_id = ? RETURNING operation_id AS operationId',
@@ -692,6 +692,7 @@ function createApi(db: Database.Database): HistoryDb {
      ON CONFLICT (operation_id, note_id) DO UPDATE SET
        after_hash = @after, mixed = MAX(mixed, @mixed, @before <> after_hash)`,
   )
+  const hasPair = lazy<[string, number]>('SELECT 1 FROM operation_notes WHERE operation_id = ? AND note_id = ?')
   const pairsOf = lazy<[string], Omit<OperationNote, 'deleted' | 'mixed'> & { deleted: number; mixed: number }>(
     `SELECT p.note_id AS noteId, n.path, v.hash IS NULL AS deleted, p.before_hash AS before, p.after_hash AS after, p.mixed
        FROM operation_notes p JOIN notes n ON n.id = p.note_id JOIN versions v ON v.id = (${LAST_ID})
@@ -774,7 +775,8 @@ function createApi(db: Database.Database): HistoryDb {
   // A escrita anunciada aconteceu: se era de uma operação, o antes e o depois da nota entram nela.
   // O antes é o da intenção, e não a versão anterior: numa confirmação atrasada pode haver uma
   // edição externa entre as duas. As intenções mais velhas da mesma operação na nota, que ninguém
-  // decidiu, podem ter sido gravadas: o antes é o da primeira delas, e o par as cobre todas.
+  // decidiu, podem ter sido gravadas: o antes é o da primeira delas, e o par as cobre todas. Se esta
+  // partiu de outro conteúdo e a nota não tinha par, não há como saber qual era o antes de verdade.
   const pair = (intent: IntentRow): void => {
     const { id, path: p, source, operationId, beforeHash, hash } = intent
     if (source !== 'operation' || operationId === null) return
@@ -784,8 +786,10 @@ function createApi(db: Database.Database): HistoryDb {
       markLost().run(operationId)
       return
     }
+    const noteId = noteByPath.get(p)!.id
     const mixed = older.some(o => o.beforeHash !== beforeHash) ? 1 : 0
-    putPair().run({ operationId, noteId: noteByPath.get(p)!.id, first, before: beforeHash, after: hash, mixed })
+    if (mixed && !hasPair().get(operationId, noteId)) markLost().run(operationId)
+    putPair().run({ operationId, noteId, first, before: beforeHash, after: hash, mixed })
     for (const { openedPath } of [...older, intent]) addPath().run(operationId, openedPath ?? p)
     older.forEach(discard)
   }
@@ -956,7 +960,9 @@ function createApi(db: Database.Database): HistoryDb {
 
     finishOperation: (id: string, state: 'done' | 'abandoned' | 'undone', opts?: { written: string[]; lost?: boolean; at?: number }) =>
       writes(() => {
-        expiredOf().all(id).forEach(close)
+        // Uma escrita que terminou depois de expirar pode ainda não ter sido vista: a operação só é
+        // `complete` quando a próxima varredura achar o conteúdo, ou fechar a intenção.
+        reviveExpired().run(id)
         if (state === 'undone') {
           undoneOperation().run(id)
           return
