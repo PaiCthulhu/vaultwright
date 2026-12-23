@@ -109,6 +109,12 @@ export interface PendingOperation {
   /** A configuração (`.base`, `types.json`, `.vaultwright`) já foi gravada. */
   configDone: boolean
   /**
+   * Gravada logo antes de a configuração começar a ser gravada, e tirada quando se sabe que o
+   * `.vaultwright` não mudou. Sem ela (ou numa pendência de antes do campo), nada na configuração é
+   * desta operação.
+   */
+  configStarted?: true
+  /**
    * Trocar o formato: a nota em curso, registrada antes de ser escrita, com o valor que ela passa
    * a ter no tipo de destino. Depois de uma queda, a nota que tem esse valor já foi convertida.
    */
@@ -202,6 +208,7 @@ function parsePending(text: string): PendingOperation | null {
     x.failures.every(f => isRecord(f) && typeof f.path === 'string' && typeof f.reason === 'string' && (f.detail === undefined || typeof f.detail === 'string')) &&
     isStringList(x.written) &&
     typeof x.configDone === 'boolean' &&
+    flag(x.configStarted) &&
     (x.writing === undefined ||
       (Array.isArray(x.writing) && x.writing.every(w => isRecord(w) && typeof w.path === 'string' && isPropertyValue(w.value)))) &&
     (x.unread === undefined || isStringList(x.unread)) &&

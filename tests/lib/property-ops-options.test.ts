@@ -1,6 +1,7 @@
 // Renomear e excluir uma opção de seleção (`rename-option`, `delete-option`) no motor de operações
 // (`lib/property-ops.ts`), num vault em pasta temporária. O build é mock (`runRebuild`).
 import fs from 'fs'
+import fsp from 'fs/promises'
 import path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RebuildResult } from '@/lib/rebuild'
@@ -627,7 +628,7 @@ describe('Continuar renomear quando a queda veio logo depois da configuração',
     // A última gravação da pendência antes da configuração, com todas as notas tratadas.
     vaultwrightHooks.beforeCommit = () => { saved ||= fs.readFileSync(file, 'utf8') }
     await run(v, { kind: 'rename-option', key, option, to })
-    expect(JSON.parse(saved).configDone).toBe(false)
+    expect(JSON.parse(saved)).toMatchObject({ configDone: false, configStarted: true })
     fs.writeFileSync(file, saved)
     forgetOpsState()
     agePending(root, 'v')
@@ -675,5 +676,117 @@ describe('Continuar renomear quando a queda veio logo depois da configuração',
     v.write('.vaultwright/properties.json', JSON.stringify(cfg))
     await expect(continueOperation(v.vault, { confirmedLost: 0, username: 'ana' })).rejects.toMatchObject({ code: 'exists' })
     expect(fm(v, 'Games/T2.md').topics).toEqual(['ocean'])
+  })
+
+  // Uma opção que só as notas usam nunca esteve na lista: a falta do nome velho nela não prova nada. Quem
+  // prova é a marca `configStarted`, gravada na pendência logo antes da configuração.
+  const declare = (name: string) => {
+    const cfg = JSON.parse(v.read('.vaultwright/properties.json'))
+    cfg.bases[BASE].properties.status.options.push({ name, color: 'blue' })
+    v.write('.vaultwright/properties.json', `${JSON.stringify(cfg, null, 2)}\n`)
+  }
+  const optionNames = () => props(v).status.options.map((o: { name: string }) => o.name)
+  const pendingJson = () => JSON.parse(fs.readFileSync(pendingFile(), 'utf8'))
+  const refusesExists = async (untouched: string) => {
+    const before = v.read(untouched)
+    const config = v.read('.vaultwright/properties.json')
+    expect((await previewContinue(v.vault))?.refusal).toEqual({ code: 'exists' })
+    await expect(continueOperation(v.vault, { confirmedLost: 1000, username: 'ana' })).rejects.toMatchObject({ code: 'exists' })
+    expect(v.read(untouched)).toBe(before)
+    expect((await abandonOperation(v.vault, { username: 'ana' })).state).toBe('done')
+    expect(v.read(untouched)).toBe(before)
+    expect(v.read('.vaultwright/properties.json')).toBe(config)
+  }
+
+  it('opção não declarada, queda antes da marca: o nome novo é de outra pessoa, e recusa', async () => {
+    await crashAfter({ kind: 'rename-option', key: 'status', option: 'doing', to: 'active' }, 'Games/G01')
+    expect(pendingJson()).not.toHaveProperty('configStarted')
+    declare('active')
+    await refusesExists('Games/G02.md')
+  })
+
+  it('opção não declarada, queda depois da configuração: Continuar termina sem mudá-la', async () => {
+    await stop('status', 'doing', 'active')
+    const config = v.read('.vaultwright/properties.json')
+    expect(optionNames()).toEqual(['todo', 'done', 'active'])
+    expect((await previewContinue(v.vault))?.refusal).toBeUndefined()
+    await continueOperation(v.vault, { confirmedLost: 0, username: 'ana' })
+    expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
+    expect(v.read('.vaultwright/properties.json')).toBe(config)
+  })
+
+  it('opção não declarada, queda entre a marca e a configuração: Continuar a grava', async () => {
+    const config = v.read('.vaultwright/properties.json')
+    await stop('status', 'doing', 'active')
+    v.write('.vaultwright/properties.json', config)
+    await continueOperation(v.vault, { confirmedLost: 0, username: 'ana' })
+    expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
+    expect(optionNames()).toEqual(['todo', 'done', 'active'])
+  })
+
+  // Não se distingue da configuração gravada pela operação: aceita, com a opção como a pessoa a deixou.
+  it('nome novo declarado por outra pessoa entre a marca e a configuração: conta como da operação', async () => {
+    const config = v.read('.vaultwright/properties.json')
+    await stop('status', 'doing', 'active')
+    v.write('.vaultwright/properties.json', config)
+    declare('active')
+    await continueOperation(v.vault, { confirmedLost: 0, username: 'ana' })
+    expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
+    expect(props(v).status.options.at(-1)).toEqual({ name: 'active', color: 'blue' })
+    expect(optionNames()).toEqual(['todo', 'done', 'active'])
+  })
+
+  it('pendência sem a marca (gravada antes dela existir): recusa', async () => {
+    await stop('status', 'todo', 'pending')
+    const old = pendingJson()
+    delete old.configStarted
+    fs.writeFileSync(pendingFile(), JSON.stringify(old))
+    v.write('Games/G06.md', note('status: todo\n'))
+    await refusesExists('Games/G06.md')
+  })
+
+  it.each([['declarada', 'todo'], ['não declarada', 'doing']])(
+    'nome novo criado durante a própria rodada (opção %s): a configuração falha, e a marca não fica', async (_, option) => {
+      opHooks.afterNote = p => {
+        if (p === 'Games/G01') declare('active')
+      }
+      const s = await run(v, { kind: 'rename-option', key: 'status', option, to: 'active' })
+      opHooks.afterNote = () => {}
+      expect(s.state).toBe('incomplete')
+      expect(s.failures).toContainEqual({ path: '.vaultwright/properties.json', reason: 'option-exists' })
+      expect(pendingJson()).not.toHaveProperty('configStarted')
+      v.write('Games/G06.md', note(`status: ${option}\n`))
+      await refusesExists('Games/G06.md')
+    })
+
+  it('a troca do .vaultwright vale e devolve EBUSY: a repetição reconhece o que gravou', async () => {
+    const rename = fsp.rename.bind(fsp)
+    let failed = false
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      await rename(from, to)
+      if (failed || !String(to).endsWith('properties.json')) return
+      failed = true
+      throw Object.assign(new Error('rede'), { code: 'EBUSY' })
+    })
+    const s = await run(v, { kind: 'rename-option', key: 'status', option: 'doing', to: 'active' })
+    expect(failed).toBe(true)
+    expect(s).toMatchObject({ state: 'done', failures: [] })
+    expect(optionNames()).toEqual(['todo', 'done', 'active'])
+  })
+
+  it('Abandonar também marca antes da configuração, e uma queda depois dela não trava', async () => {
+    await crashAfter({ kind: 'rename-option', key: 'status', option: 'doing', to: 'active' }, 'Games/G02')
+    let saved = ''
+    vaultwrightHooks.beforeCommit = () => { saved ||= fs.readFileSync(pendingFile(), 'utf8') }
+    await abandonOperation(v.vault, { username: 'ana' })
+    const config = v.read('.vaultwright/properties.json')
+    expect(optionNames()).toEqual(['todo', 'done', 'active'])
+    expect(JSON.parse(saved)).toMatchObject({ configDone: false, configStarted: true })
+    fs.writeFileSync(pendingFile(), saved)
+    forgetOpsState()
+    agePending(root, 'v')
+    expect((await previewContinue(v.vault))?.refusal).toBeUndefined()
+    expect(await abandonOperation(v.vault, { username: 'ana' })).toMatchObject({ state: 'done', failures: [] })
+    expect(v.read('.vaultwright/properties.json')).toBe(config)
   })
 })

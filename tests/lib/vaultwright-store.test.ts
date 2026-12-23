@@ -806,8 +806,11 @@ describe('opções de uma chave', () => {
     const e = await refused(updateVaultwright(vault, BASE, b => b.renameOption('status', 'nova', 'B2', 'gray')))
     expect(e).toMatchObject({ status: 422, message: 'Já existe uma opção com esse nome nesta propriedade' })
     expect(readText()).toBe(before)
-    // Repetida depois de feita (a opção velha já saiu): nada muda.
-    await updateVaultwright(vault, BASE, b => b.renameOption('status', 'a', 'A2', 'blue'))
+    // O nome novo já é opção e o velho não: só com `resumed` conta como já renomeada, e nada muda.
+    expect(await refused(updateVaultwright(vault, BASE, b => b.renameOption('status', 'a', 'A2', 'blue')))).toMatchObject({ status: 422 })
+    await updateVaultwright(vault, BASE, b => b.renameOption('status', 'a', 'A2', 'blue', true))
+    await updateVaultwright(vault, BASE, b => b.renameOption('status', 'a', 'A2', 'blue', true))
+    expect(await refused(updateVaultwright(vault, BASE, b => b.renameOption('status', 'nova', 'B2', 'gray', true)))).toMatchObject({ status: 422 })
     expect(readText()).toBe(before)
   })
 

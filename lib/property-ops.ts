@@ -1929,8 +1929,9 @@ async function resumedSeed(ctx: ConfigContext): Promise<string[]> {
 /**
  * A configuração da operação, idempotente. Cada passo que falha vira uma falha com o arquivo.
  * `resumed`: a configuração se grava ao Continuar ou ao Abandonar (a semente das opções muda).
+ * `again`: uma rodada anterior já pode tê-la gravado (`startConfig`).
  */
-async function applyConfig(ctx: ConfigContext, resumed = false): Promise<ConfigFailure[]> {
+async function applyConfig(ctx: ConfigContext, resumed: boolean, again: boolean): Promise<ConfigFailure[]> {
   const { vault, plan, base } = ctx
   const failures: ConfigFailure[] = []
   const step = async (file: string, fn: () => Promise<unknown>) => {
@@ -1973,6 +1974,8 @@ async function applyConfig(ctx: ConfigContext, resumed = false): Promise<ConfigF
   await step(CONFIG_FILE, async () => {
     await checkEntryTarget(ctx)
     const seed = option ? (resumed ? await resumedSeed(ctx) : plan.seed!) : []
+    // Uma troca do arquivo que devolve erro pode ter valido: a repetição encontra o que ela mesma gravou.
+    let mayBeDone = again
     await updateVaultwright(
       vault,
       base,
@@ -1997,13 +2000,14 @@ async function applyConfig(ctx: ConfigContext, resumed = false): Promise<ConfigF
             break
           case 'rename-option':
             b.fillOptions(plan.key, seed)
-            b.renameOption(plan.key, plan.option!, plan.to!, plan.color!)
+            b.renameOption(plan.key, plan.option!, plan.to!, plan.color!, mayBeDone)
             break
           case 'delete-option':
             b.fillOptions(plan.key, seed)
             b.removeOption(plan.key, plan.option!)
             break
         }
+        mayBeDone = true
       },
       undefined,
       ctx.allBases,
@@ -2011,6 +2015,20 @@ async function applyConfig(ctx: ConfigContext, resumed = false): Promise<ConfigF
     )
   })
   return failures
+}
+
+// Marca na pendência que a configuração vai começar a ser gravada (quem chama grava a pendência em
+// seguida). Devolve se uma rodada anterior já a tinha marcado.
+function startConfig(pending: PendingOperation): boolean {
+  const again = pending.configStarted === true
+  pending.configStarted = true
+  return again
+}
+
+// O `.vaultwright` recusado antes da troca (`write-error` é o erro do disco, que pode ter vindo depois
+// dela) não tem nada desta operação: a marca desta rodada sai.
+function settleConfig(pending: PendingOperation, again: boolean, failures: readonly ConfigFailure[]): void {
+  if (!again && failures.some(f => f.path === CONFIG_FILE && f.reason !== 'write-error')) delete pending.configStarted
 }
 
 function describe(plan: OpPlan): string {
@@ -2143,14 +2161,17 @@ async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
     }
     stopIfLost()
     await history.files('before')
+    const again = !pending.configDone && startConfig(pending)
     await persist()
     stopIfLost()
     const noteFailures = [...pending.failures]
     // Continuar com a configuração já gravada não a aplica de novo.
     const config = { ...ctx, base: pending.base, history }
-    const configFailures = publicFailures(
-      await (pending.configDone ? finishConfig(vault, async () => config) : applyConfig(config, what === 'continue')),
-    )
+    const applied = await (pending.configDone
+      ? finishConfig(vault, async () => config)
+      : applyConfig(config, what === 'continue', again))
+    settleConfig(pending, again, applied)
+    const configFailures = publicFailures(applied)
     await history.files('after')
     await persist()
     stopIfLost()
@@ -2418,10 +2439,11 @@ export async function previewContinue(vault: VaultConfig): Promise<OpPreview | n
 // enquanto a operação estava parada: Continuar gravaria as notas e o passo do `.vaultwright`
 // falharia sempre (duas opções nunca se fundem). Confere na lista que esse passo veria (as opções
 // declaradas, ou a semente que `fillOptions` gravaria, sem os valores usados: o nome novo nunca
-// entra por eles). Se as opções declaradas têm o nome novo e já não têm o velho, foi a própria operação
-// que o pôs, e caiu antes de anotar a configuração na pendência: não recusa, e aquele passo não muda
-// nada. Quem tirou o nome velho e criou o novo à mão fica igual a isso, e a operação também segue, com a
-// opção como a pessoa a deixou. Sem plano legível ou sem a configuração lida, não recusa: o passo falha sozinho.
+// entra por eles). Só com a marca `configStarted` o nome novo pode ser da própria operação, que caiu
+// antes de anotar a configuração como feita: com ela, e sem o nome velho nas opções declaradas, não
+// recusa, e aquele passo não muda nada. A falta do nome velho sozinha não prova nada: uma opção que só
+// as notas usam nunca esteve na lista. Quem declara o nome novo entre a marca e a gravação fica igual a
+// isso, e a operação segue com a opção como a pessoa a deixou. Sem plano legível ou sem a configuração lida, não recusa: o passo falha sozinho.
 async function renameTargetTaken(vault: VaultConfig, p: PendingOperation): Promise<boolean> {
   if (p.preparing || p.configDone) return false
   try {
@@ -2433,6 +2455,7 @@ async function renameTargetTaken(vault: VaultConfig, p: PendingOperation): Promi
     const view = baseView(config, p.base, all.includes(p.base) ? all : [...all, p.base])
     const names = new Set(optionList(config, view, plan.key, []).map(o => nfc(o.name.trim())))
     if (!names.has(nfc(plan.to!.trim()))) return false
+    if (!p.configStarted) return true
     // A semente não tem as opções que só as notas usam: a falta do nome velho nela não diz nada.
     return view.declared(plan.key)?.options === undefined || names.has(nfc(plan.option!.trim()))
   } catch {
@@ -2617,11 +2640,14 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
       // Com a configuração gravada, nem o que se lê para decidir a declaração velha segura a pendência.
       const configRuns = !pending.configDone || leavesKey(plan)
       if (configRuns) await history.files('before')
+      const again = !pending.configDone && startConfig(pending)
+      if (!pending.configDone) await persist()
       const configFailures = !pending.configDone
-        ? await applyConfig(await context(), true)
+        ? await applyConfig(await context(), true, again)
         : configRuns
           ? await finishConfig(vault, context)
           : []
+      settleConfig(pending, again, configFailures)
       if (configRuns) await history.files('after')
       const failures = [...left, ...publicFailures(configFailures)]
       // O carimbo para antes da gravação final da pendência, que não volta a ganhar um novo.

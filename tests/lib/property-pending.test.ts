@@ -130,6 +130,14 @@ describe('pendência', () => {
     }
   })
 
+  it('`configStarted` é opcional, e só vale como `true`', async () => {
+    const good = sample({ configStarted: true })
+    await createPending('v', good)
+    expect(await readPending('v')).toEqual({ kind: 'ok', pending: good })
+    fs.writeFileSync(pendingFile('v'), JSON.stringify({ ...good, configStarted: 1 }))
+    expect(await readPending('v')).toEqual({ kind: 'malformed' })
+  })
+
   it('na leitura síncrona, só o arquivo ausente é "none"; outro erro é malformada', () => {
     // Uma pasta no lugar do arquivo dá EISDIR (no Windows, EISDIR ou EPERM).
     fs.mkdirSync(pendingFile('v'), { recursive: true })

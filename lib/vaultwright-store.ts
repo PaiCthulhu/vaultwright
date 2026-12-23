@@ -109,10 +109,11 @@ export interface MutableBase {
    * Renomeia a opção `from` para `to` (aparados, em NFC) no mesmo lugar, com o `color` e o `custom`
    * dela; sem cor válida, grava `color` (a cor que a opção tinha na tela) e tira um `custom` que não
    * valia. Outra opção de mesmo nome que `from` sai. Uma opção não declarada entra no fim com `to`
-   * e `color`. Quando `to` já é opção, nada muda: com `from` ainda na lista é 422 (duas opções nunca se
-   * fundem); sem ela, a troca já foi feita. Precisa de `options` (chame `fillOptions`).
+   * e `color`. Quando `to` já é opção é 422 (duas opções nunca se fundem), a não ser com `resumed` (a
+   * troca pode já ter sido gravada por uma tentativa anterior) e sem `from` na lista: aí nada muda.
+   * Precisa de `options` (chame `fillOptions`).
    */
-  renameOption(key: string, from: string, to: string, color: ChipColor): void
+  renameOption(key: string, from: string, to: string, color: ChipColor, resumed?: boolean): void
   /** Tira a opção (em NFC) das `options`; a lista pode ficar `[]`. Precisa de `options`. */
   removeOption(key: string, name: string): void
   /**
@@ -873,15 +874,15 @@ class Draft implements MutableBase {
     this.changed = true
   }
 
-  renameOption(key: string, from: string, to: string, color: ChipColor): void {
+  renameOption(key: string, from: string, to: string, color: ChipColor, resumed = false): void {
     const items = this.optionItems(key)
     const f = nfc(from.trim())
     const t = nfc(to.trim())
     if (!isValidOptionName(t) || f === t) return
     const first = items.find((o) => optionName(o) === f)
     if (items.some((o) => optionName(o) === t)) {
-      // Já renomeada (uma operação que caiu logo depois de gravar isto): fica como está.
-      if (!first) return
+      // Já renomeada por uma tentativa anterior da mesma operação: fica como está.
+      if (resumed && !first) return
       // Duas opções nunca se fundem: o motor recusa antes (`exists`), e isto é a rede de segurança.
       throw new PropertyError(422, OPTION_EXISTS)
     }
