@@ -30,7 +30,7 @@ import { isScannedPath, noteTime } from '@/builder/scanner'
 import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
 import { captured, flushCaptures, isGone, isHistoryNote, strictHistory } from '@/lib/history-capture'
 import {
-  DamagedContent, HistoryUnavailable, hashOf, isCorrupt, readHistory,
+  DamagedContent, HistoryUnavailable, hashOf, historyFile, isCorrupt, readHistory,
   type HistoryDb, type OperationFile, type OperationNote, type StoredOperation, type VersionMeta,
 } from '@/lib/history-store'
 import { SETTLE_MS, listNotes, pairRenames, sweepVault } from '@/lib/history-sweep'
@@ -42,7 +42,7 @@ import {
   BASE_CHANGED, OWNERSHIP_LOST, OperationRefused, busyRefusal, failureOf, finishRun, launch,
   newPending, noteFields, noteUsesKey, opHooks, otherBasesWith, parsePlan, persistQueue, prepared, readBases, readNoteBytes, slicer, state,
   statusOf, stillOwner, vaultNotes,
-  type Failed, type FailureCode, type NoteBytes, type OpPlan, type OpPreview, type OpStatus, type PropertyOp, type RefusalCode,
+  type BlockingOperation, type Failed, type FailureCode, type NoteBytes, type OpPlan, type OpPreview, type OpStatus, type PropertyOp, type RefusalCode,
   type Slot, type VaultNote,
 } from '@/lib/property-ops'
 import {
@@ -76,7 +76,8 @@ export interface UndoPreview {
   /** Notas que falhariam agora: ficam para Continuar. */
   failing: number
   files: UndoneFile[]
-  refusal?: { code: RefusalCode }
+  /** `blockedBy` só em `not-latest`: a operação a desfazer antes. */
+  refusal?: { code: RefusalCode; blockedBy?: BlockingOperation }
 }
 
 /** Para os testes: roda logo antes de trocar um arquivo de configuração, para simular outro escritor. */
@@ -112,25 +113,47 @@ function pendingId(slug: string): string | null | undefined {
 const isUndoable = (op: StoredOperation, pending: string | null | undefined): boolean =>
   (op.state === 'done' || op.state === 'abandoned') && op.complete && pending !== undefined && op.id !== pending && planOf(op) !== null
 
-// As operações que se podem desfazer agora: a mais nova de cada base, se nenhuma mais nova de outra
-// base mudou alguma das mesmas notas. `ops` traz as de todas as bases, da mais nova para a mais velha.
-function undoableNow(h: HistoryDb, ops: readonly StoredOperation[], pending: string | null | undefined): Set<string> {
+type NotesOf = (op: StoredOperation) => ReadonlySet<number>
+
+// As notas de cada operação, lidas uma vez só.
+function notesReader(h: HistoryDb): NotesOf {
   const notes = new Map<string, Set<number>>()
-  const notesOf = ({ id }: StoredOperation) => {
+  return ({ id }) => {
     let ids = notes.get(id)
     if (!ids) notes.set(id, (ids = new Set(h.operationNotes(id).map(n => n.noteId))))
     return ids
   }
+}
+
+const shareNotes = (notesOf: NotesOf, a: StoredOperation, b: StoredOperation): boolean =>
+  [...notesOf(a)].some(id => notesOf(b).has(id))
+
+// As operações que se podem desfazer agora: a mais nova de cada base, se nenhuma mais nova de outra
+// base mudou alguma das mesmas notas. `ops` traz as de todas as bases, da mais nova para a mais velha.
+function undoableNow(h: HistoryDb, ops: readonly StoredOperation[], pending: string | null | undefined): Set<string> {
+  const notesOf = notesReader(h)
   const now = new Set<string>()
   const bases = new Set<string>()
   const newer: StoredOperation[] = []
   for (const op of ops) {
     if (!isUndoable(op, pending)) continue
-    if (!bases.has(op.base) && !newer.some(n => [...notesOf(op)].some(id => notesOf(n).has(id)))) now.add(op.id)
+    if (!bases.has(op.base) && !newer.some(n => shareNotes(notesOf, op, n))) now.add(op.id)
     bases.add(op.base)
     newer.push(op)
   }
   return now
+}
+
+// Por onde começar para chegar à `op`: a mais nova que a trava ou, se essa também está travada, a que
+// trava essa, e assim até uma que já se pode desfazer. null = nada a trava.
+function firstToUndo(h: HistoryDb, op: StoredOperation, pending: string | null | undefined): StoredOperation | null {
+  const notesOf = notesReader(h)
+  const ops = h.operations().filter(o => isUndoable(o, pending))
+  const blocker = (at: number) => ops.slice(0, at).findIndex(n => n.base === ops[at].base || shareNotes(notesOf, ops[at], n))
+  let first: StoredOperation | null = null
+  // Cada passo vai a uma mais nova: acaba.
+  for (let at = blocker(ops.findIndex(o => o.id === op.id)); at >= 0; at = blocker(at)) first = ops[at]
+  return first
 }
 
 /** As operações guardadas no histórico, da mais nova para a mais velha. Lança `HistoryUnavailable`. */
@@ -161,22 +184,36 @@ function unknown(): never {
 
 const find = (h: HistoryDb, id: string): StoredOperation => h.operation(id) ?? unknown()
 
-function refusalOf(h: HistoryDb, op: StoredOperation, pending: string | null | undefined): RefusalCode | null {
-  if (!isUndoable(op, pending)) return 'not-undoable'
-  return undoableNow(h, h.operations(), pending).has(op.id) ? null : 'not-latest'
+const endOf = (op: StoredOperation): number => op.finishedAt ?? op.startedAt
+
+function refusalOf(h: HistoryDb, op: StoredOperation, pending: string | null | undefined): UndoPreview['refusal'] | null {
+  if (!isUndoable(op, pending)) return { code: 'not-undoable' }
+  const first = firstToUndo(h, op, pending)
+  if (!first) return null
+  const { id, base, op: asked, username } = first
+  return { code: 'not-latest', blockedBy: { id, base, op: asked, username, at: endOf(first) } }
+}
+
+// O histórico se abre para gravar, e isso criaria o banco que falta: um vazio não serve a um desfazer.
+const hasHistory = (vault: VaultConfig): boolean => fs.existsSync(historyFile(vault.path))
+function needHistory(vault: VaultConfig): void {
+  if (!hasHistory(vault)) throw new HistoryUnavailable(undefined)
 }
 
 // A operação `id`, se é a vez dela. Confere também que o histórico aceita gravação.
-const chosen = (vault: VaultConfig, id: string): Undoing =>
-  strictHistory(vault.path, h => {
+function chosen(vault: VaultConfig, id: string): Undoing {
+  needHistory(vault)
+  return strictHistory(vault.path, h => {
     const op = find(h, id)
-    const code = refusalOf(h, op, pendingId(vault.slug))
-    if (code) throw new OperationRefused(code)
+    const refusal = refusalOf(h, op, pendingId(vault.slug))
+    if (refusal) throw new OperationRefused(refusal.code, undefined, undefined, undefined, refusal.blockedBy)
     return { op, plan: planOf(op)!, notes: h.operationNotes(id) }
   })
+}
 
 /** A operação de um desfazer já começado (Continuar). Lança `HistoryUnavailable`, ou recusa. */
 export function loadUndo(vault: VaultConfig, id: string): Undoing {
+  needHistory(vault)
   return strictHistory(vault.path, h => {
     const op = h.operation(id)
     const plan = op && planOf(op)
@@ -527,21 +564,21 @@ async function countNotes(vault: VaultConfig, base: NoteContext, all: readonly O
  */
 export async function previewUndo(vault: VaultConfig, id: string): Promise<UndoPreview> {
   const busy = await busyRefusal(vault.slug)
-  const { op, notes, code } = readHistory(vault.path, h => {
+  const { op, notes, refused } = readHistory(vault.path, h => {
     const found = find(h, id)
-    return { op: found, notes: h.operationNotes(id), code: refusalOf(h, found, pendingId(vault.slug)) }
+    return { op: found, notes: h.operationNotes(id), refused: refusalOf(h, found, pendingId(vault.slug)) }
   }) ?? unknown()
-  const refusal = busy ?? (code && { code })
+  const refusal = busy ?? refused
   const preview: UndoPreview = {
     id: op.id,
     base: op.base,
     op: op.op as unknown as PropertyOp,
     username: op.username,
-    at: op.finishedAt ?? op.startedAt,
+    at: endOf(op),
     whole: 0, keys: 0, kept: 0, keptNotes: [], deleted: 0, done: 0, failing: 0, files: [],
     ...(refusal && { refusal }),
   }
-  if (code === 'not-undoable') return preview
+  if (refused?.code === 'not-undoable') return preview
   const plan = planOf(op)!
   const { returning, ...counts } = await countNotes(vault, noteContext(vault.path, plan, notes), notes)
   Object.assign(preview, counts, { kept: counts.keptNotes.length })
@@ -634,6 +671,8 @@ async function storeFile(vault: VaultConfig, file: OperationFile, abs: string, u
 // As notas da operação com o caminho de hoje: só a varredura sabe o que foi renomeado ou apagado por
 // fora. A que sumiu sem ela saber para onde pode ter mudado há pouco: vale esperar a nota assentar.
 async function sweptNotes(vault: VaultConfig, load: () => OperationNote[]): Promise<OperationNote[]> {
+  // A varredura também criaria o banco.
+  needHistory(vault)
   await sweepVault(vault)
   const notes = load()
   if (!notes.some(n => !n.deleted && isGone(vault.path, n.path))) return notes
@@ -651,6 +690,7 @@ export function startUndo(vault: VaultConfig, id: string, opts: { username: stri
   return launch(vault, async (slot, started) => {
     const busy = await busyRefusal(vault.slug, slot)
     if (busy) throw new OperationRefused(busy.code)
+    if (!hasHistory(vault)) unknown()
     const { op } = chosen(vault, id)
     await opHooks.beforePending(op.base)
     const undo: PendingUndo = { notes: [], kept: [], deleted: [], files: [], writing: { notes: [], files: [] } }

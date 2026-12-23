@@ -406,6 +406,59 @@ describe('nota apagada, renomeada ou fora de vista', () => {
   })
 })
 
+describe('sem o banco', () => {
+  const noDatabase = () => {
+    closeHistory()
+    fs.rmSync(historyFile(v.dir))
+  }
+
+  it('prévia e início de um id qualquer: 404, e nenhum banco é criado', async () => {
+    const before = fs.readdirSync(v.dir)
+    for (const removed of [false, true]) {
+      if (removed) {
+        await run(RENAME)
+        noDatabase()
+      }
+      const id = '00000000-0000-4000-8000-000000000000'
+      await expect(previewUndo(v.vault, id)).rejects.toMatchObject({ status: 404, extra: { code: 'no-operation' } })
+      await expect(startUndo(v.vault, id, { username: 'bia' })).rejects.toMatchObject({ status: 404, extra: { code: 'no-operation' } })
+      expect(fs.existsSync(historyFile(v.dir))).toBe(false)
+    }
+    expect(fs.readdirSync(v.dir)).toEqual(before)
+    expect(await readPending('v')).toEqual({ kind: 'none' })
+  })
+
+  it('o banco que some enquanto o desfazer começa: indisponível, e nada é criado nem fica pendente', async () => {
+    const id = await run(RENAME)
+    const after = tree(v.dir)
+    opHooks.beforePending = noDatabase
+    await expect(startUndo(v.vault, id, { username: 'bia' })).rejects.toBeInstanceOf(HistoryUnavailable)
+    expect(fs.existsSync(historyFile(v.dir))).toBe(false)
+    expect(await readPending('v')).toEqual({ kind: 'none' })
+    expect(tree(v.dir)).toEqual(after)
+  })
+
+  it('Continuar um desfazer parado: indisponível sem criar nada; Abandonar solta o vault', async () => {
+    const id = await run(RENAME)
+    opHooks.afterNote = () => {
+      throw new Error('queda')
+    }
+    await startUndo(v.vault, id, { username: 'bia' })
+    await operationDone('v').catch(() => {})
+    opHooks.afterNote = () => {}
+    forget()
+    agePending(root, 'v')
+    noDatabase()
+    const files = tree(root)
+    await expect(continueOperation(v.vault, { confirmedLost: 0 })).rejects.toBeInstanceOf(HistoryUnavailable)
+    expect(tree(root)).toEqual(files)
+    expect(fs.existsSync(historyFile(v.dir))).toBe(false)
+    expect(await abandonOperation(v.vault)).toMatchObject({ state: 'done', undoOf: id })
+    expect(fs.existsSync(historyFile(v.dir))).toBe(false)
+    expect(await readPending('v')).toEqual({ kind: 'none' })
+  })
+})
+
 describe('qual operação se desfaz', () => {
   it('duas na mesma base, desfeitas em ordem', async () => {
     const start = tree(v.dir)
@@ -415,7 +468,7 @@ describe('qual operação se desfaz', () => {
     expect(undoableOperation(v.vault, BASE)?.id).toBe(b)
     expect(listOperations(v.vault, BASE).map(o => [o.id, o.undoable])).toEqual([[b, true], [a, false]])
     await expect(startUndo(v.vault, a, { username: 'bia' })).rejects.toMatchObject({ code: 'not-latest' })
-    expect((await previewUndo(v.vault, a)).refusal).toEqual({ code: 'not-latest' })
+    expect((await previewUndo(v.vault, a)).refusal).toMatchObject({ code: 'not-latest', blockedBy: { id: b, base: BASE } })
     expect(await readPending('v')).toEqual({ kind: 'none' })
     await undo(b)
     expect(tree(v.dir)).toEqual(middle)
@@ -423,6 +476,27 @@ describe('qual operação se desfaz', () => {
     await undo(a)
     expect(tree(v.dir)).toEqual(start)
     expect(undoableOperation(v.vault, BASE)).toBeNull()
+  })
+
+  it('a recusa diz por onde começar: a mais nova que trava e que já se pode desfazer', async () => {
+    // a (Games) ← b (a outra base, com N1 em comum) ← c (a outra base): a c não tem nota em comum com a a.
+    v.write(OTHER, baseText('Extra'))
+    v.write('Extra/E1.md', note('rating: 9\n'))
+    const a = await run(RENAME)
+    fs.renameSync(path.join(v.dir, 'Games', 'N1.md'), path.join(v.dir, 'Extra', 'N1.md'))
+    await sweepVault(v.vault, () => Date.now() + 60_000)
+    const b = await run({ kind: 'create', key: 'mood', format: 'text' }, OTHER)
+    fs.renameSync(path.join(v.dir, 'Extra', 'N1.md'), path.join(v.dir, 'Games', 'N1.md'))
+    await sweepVault(v.vault, () => Date.now() + 60_000)
+    const c = await run({ kind: 'create', key: 'extra', format: 'text' }, OTHER)
+    const blocker = async () => (await previewUndo(v.vault, a)).refusal?.blockedBy?.id
+    expect(undoableOperation(v.vault, OTHER)?.id).toBe(c)
+    expect(await blocker()).toBe(c)
+    await expect(startUndo(v.vault, a, { username: 'bia' })).rejects.toMatchObject({ code: 'not-latest', blockedBy: { id: c } })
+    await undo(c)
+    expect(await blocker()).toBe(b)
+    await undo(b)
+    expect((await previewUndo(v.vault, a)).refusal).toBeUndefined()
   })
 
   it('uma não desfazível não trava a anterior', async () => {

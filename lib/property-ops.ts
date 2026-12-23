@@ -357,6 +357,17 @@ export function failureOf(e: unknown): Failed {
   return code ? { reason: 'write-error', detail: code } : { reason: 'write-error' }
 }
 
+/** A operação por onde começar, quando outra mais nova tem de ser desfeita antes (`not-latest`). */
+export interface BlockingOperation {
+  id: string
+  base: string
+  /** O pedido como está guardado no histórico: pode não ter a forma de um `PropertyOp`. */
+  op: Record<string, unknown>
+  /** Quem a fez, e quando ela terminou. */
+  username: string
+  at: number
+}
+
 export class OperationRefused extends Error {
   /** `op`: a operação recusada, para o texto de `exists` e `name` falar da opção quando é uma delas. */
   constructor(
@@ -364,6 +375,7 @@ export class OperationRefused extends Error {
     readonly detail?: string,
     readonly preview?: OpPreview,
     op?: Pick<PropertyOp, 'kind'>,
+    readonly blockedBy?: BlockingOperation,
   ) {
     super(detail ? `${refusalMessage(code, op)}: ${detail}` : refusalMessage(code, op))
   }
@@ -2502,7 +2514,10 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
     if (pending.preparing || !context) {
       // Interrompida ainda no início: não há plano para retomar nem nada gravado no vault.
       await removePending(vault.slug)
-      throw new PropertyError(409, 'A operação parou antes de começar e nada foi gravado; comece de novo')
+      const what = pending.undoOf === undefined ? 'A operação' : 'O desfazer'
+      throw new PropertyError(409, `${what} parou antes de começar e nada foi gravado; comece de novo`, {
+        code: 'not-started', ...(pending.undoOf !== undefined && { undoOf: pending.undoOf }),
+      })
     }
     pending.failures = []
     const ctx: RunContext = { vault, ...context, pending, slot, by: opts.username }

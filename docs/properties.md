@@ -353,7 +353,7 @@ npx tsx scripts/properties.ts undo <id> --vault my-vault
 npx tsx scripts/properties.ts undo <id> --vault my-vault --yes
 ```
 
-Only the newest operation of a base not undone yet can be undone; undoing it frees the one before. A note edited since then gets back only what the operation changed, and one whose property itself was edited stays as it is: the script lists those with the reason, and they are not an error. An undo that stops halfway is resumed with `continue`; `abandon` leaves what already came back and writes nothing else, so its exit code is 0 even with notes left.
+Only the newest operation of a base not undone yet can be undone; undoing it frees the one before, and the refusal of an older one gives the id to start from. A note edited since then gets back only what the operation changed, and one whose property itself was edited stays as it is: the script lists those with the reason, and they are not an error. An undo that stops halfway is resumed with `continue`; `abandon` leaves what already came back and writes nothing else, so its exit code is 0 even with notes left.
 
 - Without `--yes`, or with `--dry-run`, nothing is written: it prints the preview (or the state).
 - With `--yes` it confirms the loss its own preview showed, writes, waits for the end and then for the vault's build.

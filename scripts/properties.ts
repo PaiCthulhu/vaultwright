@@ -47,6 +47,7 @@ import {
   refusalMessage,
   relinkBase,
   startOperation,
+  type BlockingOperation,
   type OpPreview,
   type OpStatus,
   type PropertyOp,
@@ -157,7 +158,12 @@ function printUndoPreview(out: Out, p: UndoPreview): void {
     printFiles(out, p.base, p.files)
   }
   if (p.refusal) out(`  recusa: ${refusalText(p.refusal.code)}`)
+  if (p.refusal?.blockedBy) printBlocker(out, p.refusal.blockedBy)
 }
+
+// A operação a desfazer antes, com o id que o `undo` pede.
+const printBlocker = (out: Out, b: BlockingOperation): void =>
+  out(`  comece por ${b.id}: ${opText(b.op)} em ${b.base} (${b.username}, ${when(b.at)})`)
 
 // A prévia do que falta num desfazer parado: nela não há perda de valor.
 function printRemainingUndo(out: Out, p: OpPreview): void {
@@ -418,8 +424,10 @@ export async function main(argv: string[], out: Out = line => console.log(line))
     else if (e instanceof OperationLostChanged) {
       out(e.message)
       printPreview(out, e.preview)
-    } else if (e instanceof OperationRefused) out(`Recusado: ${e.message}`)
-    else if (e instanceof PropertyError) out(`Erro: ${e.message}`)
+    } else if (e instanceof OperationRefused) {
+      out(`Recusado: ${e.message}`)
+      if (e.blockedBy) printBlocker(out, e.blockedBy)
+    } else if (e instanceof PropertyError) out(`Erro: ${e.message}`)
     else out(`Erro ao rodar o comando: ${reasonOf(e)}`)
     return 1
   }

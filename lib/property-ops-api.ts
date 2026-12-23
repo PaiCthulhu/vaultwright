@@ -6,7 +6,7 @@ import { editorSession, json, type VaultSession } from '@/lib/vault-session'
 import { pathField } from '@/lib/comment-api'
 import {
   OperationLostChanged, OperationRefused, REFUSAL_MESSAGES, isCreatableFormat,
-  type CreatableFormat, type OpStatus, type PropertyOp, type RefusalCode,
+  type BlockingOperation, type CreatableFormat, type OpStatus, type PropertyOp, type RefusalCode,
 } from '@/lib/property-ops'
 import { reasonOf } from '@/lib/error-reason'
 import { HistoryUnavailable, readHistory } from '@/lib/history-store'
@@ -123,6 +123,9 @@ export function statusReply(vault: VaultConfig, status: OpStatus): OpStatusReply
 
 const CONFLICTS: ReadonlySet<RefusalCode> = new Set<RefusalCode>(['running', 'pending', 'other-operation', 'not-undoable', 'not-latest'])
 
+/** A operação que trava outra, como as rotas a entregam: `op` null = o pedido guardado não se lê. */
+export const blockedByReply = (b: BlockingOperation) => ({ ...b, op: parseOp(b.op) })
+
 /** O erro do motor como resposta: recusa 422 (as de `CONFLICTS`, 409), perda 409, sem o histórico 503, o resto 500. */
 export function opsErrorResponse(err: unknown, slug: string): NextResponse {
   if (err instanceof OperationLostChanged) {
@@ -135,6 +138,7 @@ export function opsErrorResponse(err: unknown, slug: string): NextResponse {
       code: err.code,
       ...(err.detail !== undefined ? { detail: err.detail } : {}),
       ...(err.preview !== undefined ? { preview: err.preview } : {}),
+      ...(err.blockedBy !== undefined ? { blockedBy: blockedByReply(err.blockedBy) } : {}),
     }, status)
   }
   if (err instanceof HistoryUnavailable) {

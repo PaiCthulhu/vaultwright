@@ -22,14 +22,14 @@ const KEY_PREFIX = 'propertyOps.error.'
 /** Toda chave de erro que as chamadas podem devolver. */
 export const OPS_ERROR_KEYS: readonly string[] = [
   'network', 'session', 'forbidden', 'gone', 'no-pending', 'conflict', 'options', 'lost', 'operation', 'running',
-  'pending', 'other-operation', 'refused', 'invalid', 'unavailable', 'busy', 'generic',
+  'pending', 'other-operation', 'not-started', 'not-started-undo', 'refused', 'invalid', 'unavailable', 'busy', 'generic',
 ].map(k => KEY_PREFIX + k)
 
 export interface OpsFailure {
   ok: false
   status: number // 0 = rede ou tempo esgotado; 401 também cobre o redirecionamento para o login
   errorKey: string
-  /** O código da recusa (`exists`, `filter`…, `lost`, `operation`, `running`, `pending`, `other-operation`, `no-pending`). */
+  /** O código da recusa (`exists`, `filter`…, `lost`, `operation`, `running`, `pending`, `other-operation`, `not-started`, `no-pending`). */
   code?: string
   /** O detalhe da recusa, como o servidor o escreveu (texto, nunca HTML). */
   detail?: string
@@ -93,7 +93,8 @@ const statusOf = (s: OpStatus): OpStatus => (isCount(s.written) ? s : { ...s, wr
 const previewOf = (p: OpPreview): OpPreview => (isCount(p.failing) ? p : { ...p, failing: 0 })
 const configOf = (c: BaseConfigState): BaseConfigState => (c.options === undefined ? { ...c, options: {} } : c)
 
-function errorKey(status: number, code: string | undefined): string {
+// `undo`: a resposta fala de um desfazer (traz `undoOf`).
+function errorKey(status: number, code: string | undefined, undo: boolean): string {
   switch (status) {
     case 0: return KEY_PREFIX + 'network'
     case 401: return KEY_PREFIX + 'session'
@@ -105,6 +106,7 @@ function errorKey(status: number, code: string | undefined): string {
           code === 'other-operation') {
         return KEY_PREFIX + code
       }
+      if (code === 'not-started') return KEY_PREFIX + (undo ? 'not-started-undo' : code)
       return KEY_PREFIX + 'conflict'
     case 422: return KEY_PREFIX + 'refused'
     case 429: return KEY_PREFIX + 'busy'
@@ -151,7 +153,7 @@ async function call<T>(
     return valid(data) ? { ok: true, data: normalize(data) } : { ok: false, status, errorKey: KEY_PREFIX + 'generic' }
   }
   const code = data && typeof data.code === 'string' ? data.code : undefined
-  const fail: OpsFailure = { ok: false, status, errorKey: errorKey(status, code) }
+  const fail: OpsFailure = { ok: false, status, errorKey: errorKey(status, code, typeof data?.undoOf === 'string') }
   if (code !== undefined) fail.code = code
   if (data && typeof data.detail === 'string') fail.detail = data.detail
   if (data && isOpPreview(data.preview)) fail.preview = previewOf(data.preview)

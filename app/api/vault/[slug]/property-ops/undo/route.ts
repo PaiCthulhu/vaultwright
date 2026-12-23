@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { json } from '@/lib/vault-session'
 import { readJsonObject } from '@/lib/comment-api'
-import { isOperationId, manageSession, onlyFields, opsErrorResponse } from '@/lib/property-ops-api'
+import { blockedByReply, isOperationId, manageSession, onlyFields, opsErrorResponse } from '@/lib/property-ops-api'
 import { previewUndo, startUndo } from '@/lib/property-undo'
 import { writeGate } from '@/lib/write-limit'
 
@@ -19,7 +19,10 @@ export async function GET(request: NextRequest, { params }: Ctx) {
   const id = request.nextUrl.searchParams.get('id')
   if (!isOperationId(id)) return json({ error: 'id ausente ou inválido' }, 400)
   try {
-    return json(await previewUndo(session.vault, id))
+    const { refusal, ...preview } = await previewUndo(session.vault, id)
+    if (!refusal) return json(preview)
+    const { code, blockedBy } = refusal
+    return json({ ...preview, refusal: { code, ...(blockedBy && { blockedBy: blockedByReply(blockedBy) }) } })
   } catch (err) {
     return opsErrorResponse(err, slug)
   }

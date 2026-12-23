@@ -440,11 +440,13 @@ describe('scripts/properties.ts', () => {
     it('recusa e id desconhecido saem 1; operação mais nova vem antes', async () => {
       await cli(...RENAME)
       const id = lastId()
-      await cli('delete', '--vault', 'v', '--base', BASE, '--key', 'genre', '--yes')
+      await cli('delete', '--vault', 'v', '--base', BASE, '--key', 'genre', '--yes', '--user', 'ana')
+      const newer = lastId()
       const before = tree(root)
       lines = []
       expect(await cli('undo', id, '--vault', 'v', '--yes')).toBe(1)
       expect(output()).toContain('  recusa: Há uma operação mais nova')
+      expect(lines.at(-1)).toMatch(new RegExp(`^  comece por ${newer}: delete "genre" em ${BASE} \\(ana, \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d\\)$`))
       expect(await cli('undo', 'nenhuma', '--vault', 'v')).toBe(1)
       expect(output()).toContain('Erro: Operação não encontrada')
       expect(await cli('undo', '--vault', 'v')).toBe(1)

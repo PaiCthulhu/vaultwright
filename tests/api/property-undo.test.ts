@@ -312,12 +312,45 @@ describe('recusas', () => {
     const first = await run()
     const second = await run({ kind: 'create', key: 'mood', format: 'text' })
     const r = await undoIt(first)
-    expect([r.status, r.json.code]).toEqual([409, 'not-latest'])
+    const blockedBy = {
+      id: second, base: BASE, op: { kind: 'create', key: 'mood', format: 'text' }, username: 'ana', at: expect.any(Number),
+    }
+    expect([r.status, r.json]).toEqual([409, { error: expect.any(String), code: 'not-latest', blockedBy }])
     const p = await see(first)
-    expect([p.status, p.json.refusal]).toEqual([200, { code: 'not-latest' }])
+    expect([p.status, p.json.refusal]).toEqual([200, { code: 'not-latest', blockedBy }])
+    // O pedido dela estragado no banco: `op` sai null nas duas.
+    alter(`UPDATE operations SET op = '{' WHERE id = '${second}'`)
+    expect((await undoIt(first)).json.blockedBy).toEqual({ ...blockedBy, op: null })
+    expect((await see(first)).json.refusal.blockedBy).toEqual({ ...blockedBy, op: null })
+    // Quem não pode desfazer não a recebe.
+    mockToken = 'bia'
+    for (const x of [await undoIt(first), await see(first)]) expect(Object.keys(x.json)).toEqual(['error'])
+    mockToken = 'ana'
     const [, older] = await versions()
     expect(older.operation).toMatchObject({ id: first, undoable: false })
     expect((await versions())[0].operation).toMatchObject({ id: second, undoable: true })
+  })
+
+  it('a que trava não gravou nota nenhuma: a recusa leva até ela', async () => {
+    v.write('.vaultwright/properties.json', JSON.stringify({
+      version: 2, properties: {}, bases: { [BASE]: { order: [], properties: { status: { format: 'select', options: [{ name: 'todo' }, { name: 'livre' }] } } } },
+    }))
+    const first = await run()
+    const empty = await run({ kind: 'delete-option', key: 'status', option: 'livre' })
+    expect((await versions()).map((x: { operationId: string }) => x.operationId)).not.toContain(empty)
+    const { blockedBy } = (await undoIt(first)).json
+    expect(blockedBy.id).toBe(empty)
+    expect((await undoIt(blockedBy.id)).status).toBe(202)
+    await operationDone('v')
+    expect(await status()).toMatchObject({ state: 'done', undoOf: empty, total: 0 })
+    expect((await undoIt(first)).status).toBe(202)
+  })
+
+  it('banco que não existe: 404 no-operation, e nenhum é criado', async () => {
+    for (const r of [await see(randomUUID()), await undoIt(randomUUID())]) {
+      expect([r.status, r.json]).toEqual([404, { error: 'Operação não encontrada', code: 'no-operation' }])
+    }
+    expect(fs.existsSync(historyFile(v.dir))).toBe(false)
   })
 
   it('sem o histórico: 503 no formato do histórico, sem caminho; o estado e a operação seguem', async () => {
@@ -384,7 +417,7 @@ describe('desfazer parado: casos raros', () => {
     fs.writeFileSync(file, JSON.stringify({ ...p, preparing: true, notes: [], remaining: [], written: [], undo: { ...p.undo, notes: [] } }))
   }
 
-  it('ainda preparando: a prévia do que falta vem sem `kept`, e Continuar é 409 sem código', async () => {
+  it('ainda preparando: a prévia do que falta vem sem `kept`, e Continuar é 409 not-started', async () => {
     const { id, undoId } = await stopped()
     preparing()
     expect(await status()).toMatchObject({ state: 'incomplete', undoOf: id, total: 0, back: 0 })
@@ -392,8 +425,22 @@ describe('desfazer parado: casos raros', () => {
       total: 0, changed: 0, lost: 0, failing: 0, left: 0, outside: 0, skipped: [], warnings: [],
     })
     const r = await post(resume, { action: 'continue', confirmedLost: 0, id: undoId })
-    expect([r.status, r.json]).toEqual([409, { error: expect.any(String) }])
+    expect([r.status, r.json]).toEqual([409, {
+      error: 'O desfazer parou antes de começar e nada foi gravado; comece de novo', code: 'not-started', undoOf: id,
+    }])
     expect((await see(id)).json.refusal).toBeUndefined()
+  })
+
+  it('banco que sumiu: Continuar é 503 sem criar outro, e Abandonar funciona', async () => {
+    const { undoId } = await stopped()
+    closeHistory()
+    fs.rmSync(historyFile(v.dir))
+    for (const r of [await post(preview, { resume: true }), await post(resume, { action: 'continue', confirmedLost: 0, id: undoId })]) {
+      expect([r.status, r.json]).toEqual([503, { error: expect.any(String), code: 'unavailable' }])
+    }
+    expect(fs.existsSync(historyFile(v.dir))).toBe(false)
+    expect((await post(resume, { action: 'abandon', id: undoId })).status).toBe(200)
+    expect((await post(start, { base: BASE, op: { kind: 'create', key: 'mood', format: 'text' }, confirmedLost: 0 })).status).toBe(202)
   })
 
   it('o registro da operação sumiu: 409 not-undoable', async () => {

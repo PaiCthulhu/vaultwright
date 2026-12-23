@@ -13,9 +13,10 @@ import { setImmediate as yieldLoop } from 'timers/promises'
 import { isInCommentsFolder } from '@/builder/note-family'
 import { noteTime, scanVault, type ScannedFile } from '@/builder/scanner'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
+import { reasonOf } from '@/lib/error-reason'
 import { isGone, isHistoryNote } from '@/lib/history-capture'
 import {
-  HistoryUnavailable, hashOf, historyFile, isCorrupt, withHistory, type HistoryDb, type LiveNote, type NoteStat,
+  hashOf, historyFile, isCorrupt, withHistory, type HistoryDb, type LiveNote, type NoteStat,
 } from '@/lib/history-store'
 import { foldKey } from '@/lib/nfc'
 import { onRebuildRequested } from '@/lib/rebuild'
@@ -42,10 +43,6 @@ export interface SweepResult {
 }
 
 // ─── Avisos ───────────────────────────────────────────────────────────────────
-
-// A mensagem de um erro do sistema traz o caminho absoluto: dele só sai o código.
-const reasonOf = (e: unknown): string =>
-  e instanceof HistoryUnavailable ? e.message : codeOf(e) || 'erro inesperado'
 
 function warn(slug: string, text: string): void {
   console.warn(`[history] ${JSON.stringify(slug)}: ${text}`)

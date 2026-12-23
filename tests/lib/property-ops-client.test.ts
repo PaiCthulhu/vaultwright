@@ -145,6 +145,17 @@ describe('chamadas', () => {
     })
   })
 
+  it('409 not-started: chave própria, e outra quando era um desfazer', async () => {
+    mockFetch([409, { error: 'x', code: 'not-started' }], [409, { error: 'x', code: 'not-started', undoOf: 'op-1' }])
+    expect(await resumeOp('v', 'continue', 0, 'a')).toEqual({
+      ok: false, status: 409, errorKey: 'propertyOps.error.not-started', code: 'not-started',
+    })
+    expect(await resumeOp('v', 'continue', 0, 'a')).toEqual({
+      ok: false, status: 409, errorKey: 'propertyOps.error.not-started-undo', code: 'not-started',
+    })
+    for (const k of ['not-started', 'not-started-undo']) expect(OPS_ERROR_KEYS).toContain(`propertyOps.error.${k}`)
+  })
+
   it('404 no-pending: chave própria e o código; outro 404 continua gone', async () => {
     mockFetch([404, { error: 'x', code: 'no-pending' }], [404, { error: 'x' }])
     expect(await resumeOp('v', 'abandon', 'op-1')).toEqual({
