@@ -44,11 +44,12 @@ export function parseYamlFrontmatter(content: string): matter.GrayMatterFile<str
 export const MAX_FRONTMATTER_CHARS = 64 * 1024
 export const MAX_FRONTMATTER_ALIASES = 100
 
-// O que faz o js-yaml copiar: um alias (`*nome` onde o YAML pode ler um) e a chave de fusão (`<<`,
-// ou a tag `!!merge` com a chave escrita de outro jeito), que copia o mapa mesmo sem alias. Conta a
-// mais (`*ênfase*` num texto, `<<` entre aspas), nunca a menos. Os espaços são os do YAML, não o
-// `\s`: um U+00A0 ou um U+FEFF é nome de alias válido para o js-yaml. Sem repetição: é linear.
-const EXPANDING_TOKEN = /(?<=^|[ \t\r\n[{,:?-])\*[^ \t\r\n[\]{},]|<<|!merge|:merge>/g
+// O que faz o js-yaml copiar: um alias (`*nome` onde o YAML pode ler um) e a chave de fusão (`<<`, a
+// tag `!!merge` ou uma tag literal `!<…>`, com a chave escrita de outro jeito), que copia o mapa mesmo
+// sem alias. Conta a mais (`*ênfase*` num texto, `<<` entre aspas), nunca a menos. Os espaços são os do
+// YAML, não o `\s`: um U+00A0 ou um U+FEFF é nome de alias válido para o js-yaml. Sem repetição: é
+// linear.
+const EXPANDING_TOKEN = /(?<=^|[ \t\r\n[{,:?-])\*[^ \t\r\n[\]{},]|<<|!merge|!</g
 
 /**
  * O frontmatter é grande demais, tem aliases demais ou uma diretiva `%TAG`, para ir ao parser? O

@@ -166,7 +166,7 @@ describe('frontmatterTooHeavy', () => {
   it.each([
     ['numa lista', '- *a'], ['no começo da linha', '*a : 1'], ['em lista de fluxo', '[*a]'], ['depois de vírgula', '[x,*a]'],
     ['em mapa de fluxo', '{*a : 1}'], ['depois de dois-pontos', '{"a":*a}'], ['em chave', '? *a'], ['depois de tab', '-\t*a'],
-    ['fusão', 'm: {<<: x}'], ['tag de fusão', '!!merge x: 1'], ['tag de fusão por extenso', '!<tag:yaml.org,2002:merge> x: 1'],
+    ['fusão', 'm: {<<: x}'], ['tag de fusão', '!!merge x: 1'], ['fusão escondida em tag literal', String.raw`{!<?> "\x3c<": x}`], ['tag de fusão por extenso', '!<tag:yaml.org,2002:merge> x: 1'],
   ])('conta o que se expande: %s', (_, line) => {
     expect(frontmatterTooHeavy(note(many(line)))).toBe(true)
     expect(frontmatterTooHeavy(note(many(line, 3)))).toBe(false)
