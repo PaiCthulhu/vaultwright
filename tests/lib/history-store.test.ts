@@ -1169,6 +1169,8 @@ describe('operações: arquivos e complete', () => {
 function createV1(at: string): void {
   fs.mkdirSync(path.join(at, '.vaultwright'), { recursive: true })
   const db = new Database(historyFile(at))
+  // São 14 gravações por banco e 60 bancos no teste de dois processos: sem esperar o disco a cada uma.
+  db.pragma('synchronous = OFF')
   db.exec(`
     CREATE TABLE blobs (hash TEXT PRIMARY KEY, data BLOB NOT NULL);
     CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, mtime_ms REAL, ctime_ms REAL, size INTEGER);
