@@ -36,6 +36,7 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
   try {
     const edited = await editProperty(session.vault, {
       path, key, value: data.value, expected: data.expected, confirm: data.confirm === true,
+      username: session.username,
     })
     if (edited.wrote) afterPropertyWrite(ctx, edited.notePath)
     return json({ property: edited.property })

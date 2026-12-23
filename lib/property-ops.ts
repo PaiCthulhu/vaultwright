@@ -88,6 +88,7 @@ import {
   type PendingRead,
 } from '@/lib/property-pending'
 import { MAX_EDIT_ATTEMPTS, readPropertyConfig } from '@/lib/property-store'
+import { captured, flushCaptures } from '@/lib/history-capture'
 import { scannedVaultFile } from '@/lib/pending-page'
 import { runRebuild, type RebuildResult } from '@/lib/rebuild'
 import { CONFIG_CHANGED, OPTION_EXISTS, decodeUtf8, optionList, readVaultwright, updateVaultwright } from '@/lib/vaultwright-store'
@@ -1233,17 +1234,18 @@ function planOptionEdit(text: string, data: Record<string, unknown>, from: strin
   return fromEdit(editFrontmatterValue(text, key, { type: 'multitext', value: next }), to === null)
 }
 
-// Devolve a nota lida ou, quando não dá, o código da falha (`failed`).
+// Devolve a nota lida ou, quando não dá, o código da falha (`failed`). `path` é o caminho do disco,
+// sem `.md`: a caixa pode ter mudado desde que o grupo foi congelado.
 async function readNote(
   vaultPath: string,
   p: string,
   ig: VaultIgnore,
-): Promise<{ abs: string; bytes: Buffer; text: string } | { failed: FailureCode }> {
+): Promise<{ abs: string; path: string; bytes: Buffer; text: string } | { failed: FailureCode }> {
   const file = scannedVaultFile(vaultPath, `${p}.md`, ig)
   if (!file) return { failed: 'note-missing' }
   const bytes = await overLocks(() => fsp.readFile(file.abs))
   try {
-    return { abs: file.abs, bytes, text: decodeUtf8(bytes) }
+    return { abs: file.abs, path: file.rel.slice(0, -3), bytes, text: decodeUtf8(bytes) }
   } catch {
     return { failed: 'note-not-utf8' }
   }
@@ -1259,6 +1261,7 @@ interface NoteContext extends RunContext {
 }
 
 async function applyToNote(ctx: NoteContext, p: string): Promise<NoteOutcome> {
+  const meta = { source: 'operation', username: ctx.by ?? ctx.pending.username, operationId: ctx.pending.id } as const
   try {
     for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
       const note = await readNote(ctx.vault.path, p, ctx.ig)
@@ -1269,7 +1272,9 @@ async function applyToNote(ctx: NoteContext, p: string): Promise<NoteOutcome> {
         return { kind: 'fail', reason: 'pending-not-saved' satisfies FailureCode }
       }
       const content = Buffer.from(r.text, 'utf8')
-      if (await replaceFileIfUnchanged(note.abs, content, note.bytes, () => opHooks.beforeCommit(p))) {
+      const write = () => replaceFileIfUnchanged(note.abs, content, note.bytes, () => opHooks.beforeCommit(p))
+      const replaced = await captured(ctx.vault.path, note.path, note.bytes, content, meta, write, 'later')
+      if (replaced) {
         state().noteWrites.set(path.resolve(ctx.vault.path), Date.now())
         return { kind: 'written' }
       }
@@ -1992,23 +1997,29 @@ async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
   try {
     await persist()
     const unread = ctx.unread ?? (await settleUnread(vault, pending))
-    for (const p of [...pending.remaining]) {
-      stopIfLost()
-      await opHooks.beforeNote(p)
-      const unreadReason = unread.get(p)
-      const outcome: NoteOutcome = unreadReason !== undefined ? { kind: 'fail', ...unreadReason } : await applyToNote(noteCtx, p)
-      await opHooks.afterNote(p)
-      setWriting(p, outcome.kind === 'fail' ? done.get(p) : undefined)
-      if (outcome.kind === 'written') pending.written.push(p)
-      if (outcome.kind === 'fail') {
-        // Fica em `remaining`: se a rodada parar antes do fim, Continuar a refaz e Abandonar a lista.
-        pending.failures.push({ path: p, reason: outcome.reason, ...(outcome.detail !== undefined ? { detail: outcome.detail } : {}) })
-      } else {
-        const at = pending.remaining.indexOf(p)
-        if (at >= 0) pending.remaining.splice(at, 1)
+    try {
+      for (const p of [...pending.remaining]) {
+        stopIfLost()
+        await opHooks.beforeNote(p)
+        const unreadReason = unread.get(p)
+        const outcome: NoteOutcome = unreadReason !== undefined ? { kind: 'fail', ...unreadReason } : await applyToNote(noteCtx, p)
+        // Só a nota gravada espera a seguinte para fechar a versão: as que não se gravam podem ser muitas.
+        if (outcome.kind !== 'written') flushCaptures(vault.path)
+        await opHooks.afterNote(p)
+        setWriting(p, outcome.kind === 'fail' ? done.get(p) : undefined)
+        if (outcome.kind === 'written') pending.written.push(p)
+        if (outcome.kind === 'fail') {
+          // Fica em `remaining`: se a rodada parar antes do fim, Continuar a refaz e Abandonar a lista.
+          pending.failures.push({ path: p, reason: outcome.reason, ...(outcome.detail !== undefined ? { detail: outcome.detail } : {}) })
+        } else {
+          const at = pending.remaining.indexOf(p)
+          if (at >= 0) pending.remaining.splice(at, 1)
+        }
+        slot.status = statusOf(pending, 'running')
+        await persist()
       }
-      slot.status = statusOf(pending, 'running')
-      await persist()
+    } finally {
+      flushCaptures(vault.path)
     }
     await persist()
     stopIfLost()

@@ -22,7 +22,7 @@ import {
   type OpStatus,
   type PropertyOp,
 } from '@/lib/property-ops'
-import { forgetOpsState, makeRoot, makeVault, note, type TestVault } from './property-ops-fixture'
+import { forgetOpsState, makeRoot, makeVault, note, removeRoot, type TestVault } from './property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
 /** Continuar que aceita qualquer perda (os testes que não tratam da perda). */
@@ -64,7 +64,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   forgetOpsState()
-  fs.rmSync(root, { recursive: true, force: true })
+  removeRoot(root)
 })
 
 const types = () => JSON.parse(v.read('.obsidian/types.json')).types

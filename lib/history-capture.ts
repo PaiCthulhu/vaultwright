@@ -1,6 +1,13 @@
-// O que entra no histórico de versões.
+// O que entra no histórico de versões, e a captura das escritas do app: a nota de antes e a de
+// depois, em dois tempos. A intenção é gravada antes da escrita: se o processo cair no meio, ou
+// se a varredura de outro processo vir a nota primeiro, a versão sai com a origem certa.
+import fs from 'fs'
+import nodePath from 'path'
 import { extractFrontmatter } from '@/builder/frontmatter'
 import { isCommentNote, isInCommentsFolder } from '@/builder/note-family'
+import { HistoryUnavailable, withHistory, type HistoryDb, type VersionMeta } from '@/lib/history-store'
+import { sameKey } from '@/lib/nfc'
+import { codeOf } from '@/lib/vault-write'
 
 /**
  * A nota (`path` sem `.md`) entra no histórico? Fica fora tudo o que está em `_comments/` e o
@@ -12,4 +19,191 @@ export function isHistoryNote(path: string, bytes: Buffer): boolean {
   // Lê como o build lê: CRLF → LF, só YAML.
   const { frontmatter } = extractFrontmatter(bytes.toString('utf8').replace(/\r\n/g, '\n'), '')
   return !isCommentNote(frontmatter)
+}
+
+/** `capturedStrict` recusou: a nota é um comentário, e o histórico não os guarda. */
+export class NotHistoryNote extends Error {
+  constructor() {
+    super('a nota é um comentário e não entra no histórico')
+    this.name = 'NotHistoryNote'
+  }
+}
+
+// ─── Estado por vault ─────────────────────────────────────────────────────────
+
+// Abrir um banco preso espera segundos, de forma síncrona: depois de uma falha, `captured` deixa
+// de tentar naquele vault por este tempo.
+export const PAUSE_MS = 30_000
+
+interface VaultState {
+  /** No relógio de `performance.now()`, que não volta. */
+  pausedUntil: number
+  /** Escritas já terminadas cuja intenção ainda não se fechou no banco, na ordem. */
+  unclosed: { intent: number; wrote: boolean }[]
+}
+
+// Em `globalThis` pelo mesmo motivo do estado do build (`lib/rebuild.ts`): as rotas podem ter
+// cópias diferentes deste módulo.
+const STATE_KEY = Symbol.for('vault-viewer.history-capture')
+type GlobalWithState = typeof globalThis & { [STATE_KEY]?: Map<string, VaultState> }
+
+function stateOf(vaultPath: string): VaultState {
+  const vaults = ((globalThis as GlobalWithState)[STATE_KEY] ??= new Map<string, VaultState>())
+  const key = nodePath.resolve(vaultPath)
+  let state = vaults.get(key)
+  if (!state) {
+    state = { pausedUntil: 0, unclosed: [] }
+    vaults.set(key, state)
+  }
+  return state
+}
+
+const isPaused = (state: VaultState): boolean => performance.now() < state.pausedUntil
+
+// Um aviso por pausa. Do erro sai só a mensagem do `HistoryUnavailable` ou o código: a causa, e a
+// mensagem de um erro do sistema, trazem caminho da máquina.
+function failed(state: VaultState, e: unknown): void {
+  if (!(e instanceof HistoryUnavailable)) {
+    console.warn(`[history] ${codeOf(e) || 'erro inesperado'}`)
+    return
+  }
+  const warned = isPaused(state)
+  state.pausedUntil = performance.now() + PAUSE_MS
+  if (!warned) console.warn(`[history] ${e.message}; nova tentativa só daqui a ${PAUSE_MS / 1000} s`)
+}
+
+// Uma transação que antes de tudo fecha o que ficou aberto. Se ela falha, a lista fica como
+// estava. Fechar uma intenção que a varredura já fechou não faz nada.
+function settled<T>(vaultPath: string, state: VaultState, fn: (h: HistoryDb) => T): T {
+  const result = withHistory(vaultPath, h => {
+    for (const { intent, wrote } of state.unclosed) {
+      if (wrote) h.confirmIntent(intent)
+      else h.cancelIntent(intent)
+    }
+    return fn(h)
+  })
+  state.unclosed = []
+  state.pausedUntil = 0
+  return result
+}
+
+function closeAll(vaultPath: string, state: VaultState): void {
+  if (state.unclosed.length === 0) return
+  try {
+    settled(vaultPath, state, () => undefined)
+  } catch (e) {
+    failed(state, e)
+  }
+}
+
+/** Fecha no banco o que `captured(..., 'later')` deixou aberto. Nunca lança; na pausa, espera. */
+export function flushCaptures(vaultPath: string): void {
+  const state = stateOf(vaultPath)
+  if (!isPaused(state)) closeAll(vaultPath, state)
+}
+
+// ─── Captura ──────────────────────────────────────────────────────────────────
+
+// A nota não existe mais com este nome? Cópia da `isGone` de `lib/history-sweep.ts`, que importa
+// este módulo: mude lá e aqui juntos.
+function isGone(root: string, note: string): boolean {
+  try {
+    const real = fs.realpathSync.native(nodePath.join(root, ...`${note}.md`.split('/')))
+    const canon = nodePath.relative(fs.realpathSync.native(root), real).split(nodePath.sep).join('/')
+    return canon !== `${note}.md` && sameKey(canon, `${note}.md`)
+  } catch (e) {
+    return codeOf(e) === 'ENOENT' || codeOf(e) === 'ENOTDIR'
+  }
+}
+
+// A nota que só mudou de caixa ou de acento, e que a varredura ainda não viu com o nome novo,
+// leva o histórico junto. Depois da escrita seria tarde: o caminho novo já teria o seu. Como na
+// varredura, só vale uma candidata única.
+function followSpelling(h: HistoryDb, vaultPath: string, note: string): void {
+  if (h.last(note)) return
+  const old = h.live().filter(n => sameKey(n.path, note) && isGone(vaultPath, n.path))
+  if (old.length === 1) h.rename(old[0].path, note)
+}
+
+// Uma troca que faz da nota um comentário, ou o contrário, fica toda fora: metade do par não
+// diria o que foi trocado.
+const isCaptured = (note: string, before: Buffer | null, after: Buffer): boolean =>
+  (before === null || isHistoryNote(note, before)) && isHistoryNote(note, after)
+
+function open(
+  vaultPath: string, state: VaultState, note: string, before: Buffer | null, after: Buffer, meta: VersionMeta,
+): number {
+  return settled(vaultPath, state, h => {
+    if (before) followSpelling(h, vaultPath, note)
+    return h.openIntent(note, before, after, meta)
+  })
+}
+
+// Escreve e anota o resultado para fechar a intenção. Se fechar falhar, a escrita vale como foi.
+async function writeNoted(state: VaultState, intent: number, write: () => Promise<boolean>): Promise<boolean> {
+  let wrote = false
+  try {
+    wrote = await write()
+    return wrote
+  } finally {
+    state.unclosed.push({ intent, wrote })
+  }
+}
+
+/**
+ * Envolve a troca de uma nota: guarda `before` (null = o arquivo não existe) e `after` como
+ * versões. `path` é o caminho canônico no disco, sem `.md`; `write` só faz a troca e devolve se
+ * trocou (`false`, ou um erro, cancela a versão). O histórico nunca impede a escrita nem muda o
+ * resultado: a falha dele é um aviso no log, e por `PAUSE_MS` as escritas do vault passam sem ele.
+ *
+ * `close: 'later'` deixa a versão por confirmar até a captura seguinte do vault, na mesma
+ * transação: numa operação em massa são metade dos commits. Quem usa chama `flushCaptures` no fim.
+ */
+export async function captured(
+  vaultPath: string,
+  path: string,
+  before: Buffer | null,
+  after: Buffer,
+  meta: VersionMeta,
+  write: () => Promise<boolean>,
+  close: 'now' | 'later' = 'now',
+): Promise<boolean> {
+  const state = stateOf(vaultPath)
+  let intent: number | null = null
+  if (!isPaused(state)) {
+    try {
+      if (isCaptured(path, before, after)) intent = open(vaultPath, state, path, before, after, meta)
+    } catch (e) {
+      failed(state, e)
+    }
+  }
+  if (intent === null) return write()
+  try {
+    return await writeNoted(state, intent, write)
+  } finally {
+    if (close === 'now') flushCaptures(vaultPath)
+  }
+}
+
+/**
+ * Como `captured`, mas lança antes de escrever se não puder guardar o estado atual:
+ * `HistoryUnavailable`, ou `NotHistoryNote` para um comentário. Tenta mesmo na pausa. Depois da
+ * escrita, uma falha é só aviso: o disco já mudou, e a confirmação fica para a próxima captura.
+ */
+export async function capturedStrict(
+  vaultPath: string,
+  path: string,
+  before: Buffer | null,
+  after: Buffer,
+  meta: VersionMeta,
+  write: () => Promise<boolean>,
+): Promise<boolean> {
+  if (!isCaptured(path, before, after)) throw new NotHistoryNote()
+  const state = stateOf(vaultPath)
+  const intent = open(vaultPath, state, path, before, after, meta)
+  try {
+    return await writeNoted(state, intent, write)
+  } finally {
+    closeAll(vaultPath, state)
+  }
 }

@@ -27,7 +27,7 @@ import {
   type OpStatus,
   type PropertyOp,
 } from '@/lib/property-ops'
-import { agePending, forgetOpsState, makeRoot, makeVault, note, type TestVault } from './property-ops-fixture'
+import { agePending, forgetOpsState, makeRoot, makeVault, note, removeRoot, type TestVault } from './property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
 const NFD = (s: string) => s.normalize('NFD')
@@ -87,7 +87,7 @@ afterEach(() => {
   opHooks.afterNote = () => {}
   vi.restoreAllMocks()
   forgetOpsState()
-  fs.rmSync(root, { recursive: true, force: true })
+  removeRoot(root)
 })
 
 async function run(t: TestVault, op: PropertyOp, confirmedLost = 1000): Promise<OpStatus> {

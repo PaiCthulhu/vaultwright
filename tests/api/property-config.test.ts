@@ -6,7 +6,7 @@ import fs from 'fs'
 import path from 'path'
 import { NextRequest } from 'next/server'
 import type { RebuildResult } from '@/lib/rebuild'
-import { agePending, forgetOpsState, makeRoot, makeVault, note, type TestVault } from '../lib/property-ops-fixture'
+import { agePending, forgetOpsState, makeRoot, makeVault, note, removeRoot, type TestVault } from '../lib/property-ops-fixture'
 
 let mockToken: string | undefined
 vi.mock('next/headers', () => ({
@@ -100,7 +100,7 @@ afterEach(async () => {
   await operationDone('v').catch(() => {})
   vi.restoreAllMocks()
   forgetOpsState()
-  fs.rmSync(root, { recursive: true, force: true })
+  removeRoot(root)
 })
 
 async function get(base: string | null = BASE, slug = 'v') {

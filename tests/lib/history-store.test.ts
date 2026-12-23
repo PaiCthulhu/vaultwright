@@ -236,6 +236,24 @@ describe('apagar e renomear', () => {
     expect(write(h => h.record(NOTE, b('x'), EXT))!.noteId).not.toBe(v.noteId)
   })
 
+  it('rename leva as intenções abertas: a confirmação e a varredura caem no caminho novo', () => {
+    write(h => h.record(NOTE, b('a'), EXT))
+    const [confirmed] = write(h => [h.openIntent(NOTE, b('a'), b('b'), APP), h.openIntent(NOTE, b('a'), b('c'), APP)])
+    write(h => h.rename(NOTE, 'Notes/Outro'))
+    write(h => h.confirmIntent(confirmed))
+    write(h => h.record('Notes/Outro', b('c'), EXT))
+    expect(all('Notes/Outro').map(v => v.source)).toEqual(['external', 'external', 'app', 'app'])
+    expect(write(h => h.last(NOTE))).toBeNull()
+  })
+
+  it('rename recusado não leva as intenções', () => {
+    for (const p of ['A', 'B']) write(h => h.record(p, b(p), EXT))
+    const id = write(h => h.openIntent('A', b('A'), b('x'), APP))
+    expect(write(h => h.rename('A', 'B'))).toBe(false)
+    write(h => h.confirmIntent(id))
+    expect([texts('A'), texts('B')]).toEqual([['A', 'x'], ['B']])
+  })
+
   it('rename só da caixa', () => {
     write(h => h.record('Nota', b('a'), EXT))
     expect(write(h => h.rename('Nota', 'nota'))).toBe(true)
