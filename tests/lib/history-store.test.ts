@@ -461,6 +461,37 @@ describe('arquivo', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(after)
   })
 
+  it('.gitignore só para leitura, sem a linha nova: avisa uma vez, e o banco abre', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const file = path.join(dir(), '.gitignore')
+    fs.mkdirSync(dir())
+    fs.writeFileSync(file, 'history.db*\n')
+    fs.chmodSync(file, 0o444)
+    try {
+      write(h => h.record(NOTE, b('a'), EXT))
+      closeHistory()
+      write(h => h.record(NOTE, b('b'), EXT))
+      expect(all()).toHaveLength(2)
+      expect(fs.readFileSync(file, 'utf8')).toBe('history.db*\n')
+      expect(warn.mock.calls).toEqual([[expect.stringMatching(/^\[history\] .*\.gitignore.*E(PERM|ACCES)$/)]])
+    } finally {
+      fs.chmodSync(file, 0o666)
+      warn.mockRestore()
+    }
+  })
+
+  it('.gitignore que não se cria: o banco não abre', () => {
+    const create = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+    })
+    try {
+      unavailable(() => write(h => h.live()))
+    } finally {
+      create.mockRestore()
+    }
+    expect(fs.existsSync(historyFile(vault))).toBe(false)
+  })
+
   it('.gitignore: a linha volta também num banco que já existe', () => {
     write(h => h.live())
     closeHistory()

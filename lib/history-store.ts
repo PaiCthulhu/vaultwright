@@ -174,9 +174,14 @@ export class DamagedContent extends HistoryUnavailable {
 }
 
 /** O banco tem uma página estragada: insistir não adianta, mas o que está nas outras segue bom. */
-export function isCorrupt(e: unknown): boolean {
+export const isCorrupt = (e: unknown): boolean => /^SQLITE_CORRUPT/.test(sqliteCode(e))
+
+/** Outro processo segura o banco: quem esperou já esperou o que podia. */
+export const isLocked = (e: unknown): boolean => /^SQLITE_(?:BUSY|LOCKED)/.test(sqliteCode(e))
+
+function sqliteCode(e: unknown): string {
   const { code } = ((e instanceof HistoryUnavailable ? e.cause : e) ?? {}) as { code?: unknown }
-  return typeof code === 'string' && code.startsWith('SQLITE_CORRUPT')
+  return typeof code === 'string' ? code : ''
 }
 
 // Recusa do próprio módulo: a mensagem é nossa, então pode ir para o log.
@@ -235,7 +240,7 @@ function existingFile(vaultPath: string): string | null {
 
 // O caminho do banco para gravar, com a pasta pronta. O `.gitignore` é conferido em toda
 // abertura e vem antes do banco, para o git do vault nunca chegar a vê-lo; se ele não puder
-// ser gravado, o banco não abre.
+// ser criado, o banco não abre.
 function writableFile(vaultPath: string): string {
   const realRoot = fs.realpathSync.native(vaultPath)
   const dir = path.join(vaultPath, DIR)
@@ -253,6 +258,10 @@ function writableFile(vaultPath: string): string {
   return real
 }
 
+// O que já existe e não se deixa mudar (só para leitura, por exemplo) é do dono do vault: a linha que
+// falta vira um aviso, um por processo, e o histórico segue.
+const unwritable = new Set<string>()
+
 function ignoreHistory(file: string): void {
   try {
     fs.writeFileSync(file, `${IGNORE_LINE}\n.gitignore\n`, { flag: 'wx' })
@@ -260,10 +269,16 @@ function ignoreHistory(file: string): void {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
   }
-  const text = fs.readFileSync(file, 'utf8')
-  if (text.replace(/^\uFEFF/, '').split(/\r?\n/).some(line => line.trimEnd() === IGNORE_LINE)) return
-  const eol = text.includes('\r\n') ? '\r\n' : '\n'
-  fs.appendFileSync(file, `${text === '' || text.endsWith('\n') ? '' : eol}${IGNORE_LINE}${eol}`)
+  try {
+    const text = fs.readFileSync(file, 'utf8')
+    if (text.replace(/^\uFEFF/, '').split(/\r?\n/).some(line => line.trimEnd() === IGNORE_LINE)) return
+    const eol = text.includes('\r\n') ? '\r\n' : '\n'
+    fs.appendFileSync(file, `${text === '' || text.endsWith('\n') ? '' : eol}${IGNORE_LINE}${eol}`)
+  } catch (e) {
+    if (unwritable.has(file)) return
+    unwritable.add(file)
+    console.warn(`[history] a linha ${IGNORE_LINE} não entrou no .gitignore de .vaultwright: ${(e as NodeJS.ErrnoException).code ?? 'erro inesperado'}`)
+  }
 }
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
@@ -625,9 +640,10 @@ export function readHistory<T>(vaultPath: string, fn: (h: HistoryDb) => T, opts:
 const patiences = new AsyncLocalStorage<{ left: number }>()
 
 /**
- * Roda `fn`, em que as `readHistory` esperam por um banco travado no máximo `ms` ao todo, e não 5 s cada
- * uma. O tempo gasto lendo também conta: esgotado, uma trava é `HistoryUnavailable` na hora, e um
- * banco livre se lê do mesmo jeito.
+ * Roda `fn`, em que as `readHistory` esperam por um banco travado `ms` ao todo, e não 5 s cada uma. O
+ * SQLite conta o que pediu para dormir, não o que dormiu: no Windows, 500 ms dão cerca de 1 s. O tempo
+ * gasto lendo também conta: esgotado, uma trava é `HistoryUnavailable` na hora, e um banco livre se lê
+ * do mesmo jeito.
  */
 export const withPatience = <T>(ms: number, fn: () => Promise<T>): Promise<T> => patiences.run({ left: ms }, fn)
 
