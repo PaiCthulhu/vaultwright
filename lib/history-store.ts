@@ -148,9 +148,10 @@ function existingFile(vaultPath: string): string | null {
   return exists(file) ? realInside(realRoot, file) : null
 }
 
-// Prepara a pasta de um banco novo. O `.gitignore` vem antes do banco, para o git do vault
-// nunca chegar a vê-lo; se ele não puder ser gravado, o banco não nasce.
-function prepareNewFile(vaultPath: string): string {
+// O caminho do banco para gravar, com a pasta pronta. O `.gitignore` é conferido em toda
+// abertura e vem antes do banco, para o git do vault nunca chegar a vê-lo; se ele não puder
+// ser gravado, o banco não abre.
+function writableFile(vaultPath: string): string {
   const realRoot = fs.realpathSync.native(vaultPath)
   const dir = path.join(vaultPath, DIR)
   try {
@@ -159,10 +160,12 @@ function prepareNewFile(vaultPath: string): string {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
   }
   const realDir = realInside(realRoot, dir)
+  const file = path.join(realDir, FILE)
+  const real = exists(file) ? realInside(realRoot, file) : file
   const ignore = path.join(realDir, '.gitignore')
   if (exists(ignore)) realInside(realRoot, ignore)
   ignoreHistory(ignore)
-  return path.join(realDir, FILE)
+  return real
 }
 
 function ignoreHistory(file: string): void {
@@ -224,12 +227,16 @@ const SCHEMA = `
 
 // `false` = banco ainda vazio (outro processo o está criando, ou caiu antes do schema).
 // Um banco com tabelas e sem a nossa versão é de outro programa: não se toca.
+// As duas leituras vão numa transação só: soltas, outro processo poderia criar o schema entre
+// elas, e o nosso próprio banco passaria por alheio.
 function hasSchema(db: Database.Database): boolean {
-  const version = db.pragma('user_version', { simple: true })
-  if (version === SCHEMA_VERSION) return true
-  if (version !== 0) throw new Refused('versão desconhecida do banco')
-  if (db.prepare('SELECT 1 FROM sqlite_master').get()) throw new Refused('banco de outro programa')
-  return false
+  return db.transaction(() => {
+    const version = db.pragma('user_version', { simple: true })
+    if (version === SCHEMA_VERSION) return true
+    if (version !== 0) throw new Refused('versão desconhecida do banco')
+    if (db.prepare('SELECT 1 FROM sqlite_master').get()) throw new Refused('banco de outro programa')
+    return false
+  }).deferred()
 }
 
 // ─── Conexões ─────────────────────────────────────────────────────────────────
@@ -242,6 +249,8 @@ interface Connection {
   timer: NodeJS.Timeout | undefined
   // Chamadas em andamento: uma pode acontecer dentro de outra.
   depth: number
+  // Pediram para fechar no meio de uma chamada: fecha quando ela terminar.
+  closing: boolean
 }
 
 // Em `globalThis` pelo mesmo motivo do estado do build (`lib/rebuild.ts`): uma variável de
@@ -290,10 +299,14 @@ function closeQuietly(db: Database.Database): void {
   }
 }
 
-function drop(key: string): void {
-  const c = connections().get(key)
-  if (!c) return
-  connections().delete(key)
+// Fecha esta conexão. O cache só perde a chave se ela ainda for a dele. Fechar no meio de uma
+// chamada desfaria a transação dela: fica para o fim.
+function drop(key: string, c: Connection): void {
+  if (c.depth > 0) {
+    c.closing = true
+    return
+  }
+  if (connections().get(key) === c) connections().delete(key)
   clearTimeout(c.timer)
   closeQuietly(c.db)
 }
@@ -303,27 +316,27 @@ function withConnection<T>(key: string, open: () => Database.Database | null, fn
   if (!c) {
     const db = guarded(open)
     if (!db) return null
-    c = { db, timer: undefined, depth: 0 }
+    c = { db, timer: undefined, depth: 0, closing: false }
     connections().set(key, c)
   }
-  clearTimeout(c.timer)
-  c.depth++
-  let failed = false
+  const conn = c
+  clearTimeout(conn.timer)
+  conn.depth++
   try {
-    return fn(c.db)
+    return fn(conn.db)
   } catch (e) {
     // Depois de um erro do banco a próxima chamada abre de novo: o arquivo pode ter sido
     // trocado ou ter saído do lugar.
-    failed = e instanceof HistoryUnavailable
+    if (e instanceof HistoryUnavailable) conn.closing = true
     throw e
   } finally {
-    c.depth--
-    if (c.depth === 0) {
-      if (failed) {
-        drop(key)
+    conn.depth--
+    if (conn.depth === 0) {
+      if (conn.closing) {
+        drop(key, conn)
       } else {
-        c.timer = setTimeout(() => drop(key), IDLE_MS)
-        c.timer.unref()
+        conn.timer = setTimeout(() => drop(key, conn), IDLE_MS)
+        conn.timer.unref()
       }
     }
   }
@@ -356,7 +369,7 @@ function transact<T>(db: Database.Database, fn: () => T): T {
  * método que falhou. Erro do banco sai como `HistoryUnavailable`; o de `fn`, como veio.
  */
 export function withHistory<T>(vaultPath: string, fn: (h: HistoryDb) => T): T {
-  const open = () => connect(existingFile(vaultPath) ?? prepareNewFile(vaultPath), 'write')
+  const open = () => connect(writableFile(vaultPath), 'write')
   // Aberto para gravar, `connect` nunca devolve null.
   return withConnection(keyOf('write', vaultPath), open, db => transact(db, () => fn(apiOf(db)))) as T
 }
@@ -374,10 +387,13 @@ export function readHistory<T>(vaultPath: string, fn: (h: HistoryDb) => T): T | 
   return withConnection(keyOf('read', vaultPath), open, db => fn(apiOf(db)))
 }
 
-/** Fecha as conexões do vault, ou todas. */
+/** Fecha as conexões do vault, ou todas. Uma em uso fecha quando a chamada termina. */
 export function closeHistory(vaultPath?: string): void {
   const keys = vaultPath === undefined ? [...connections().keys()] : [keyOf('write', vaultPath), keyOf('read', vaultPath)]
-  for (const key of keys) drop(key)
+  for (const key of keys) {
+    const c = connections().get(key)
+    if (c) drop(key, c)
+  }
 }
 
 // ─── Consultas ────────────────────────────────────────────────────────────────
@@ -515,8 +531,14 @@ function createApi(db: Database.Database): HistoryDb {
     dropOrphanBlob.run({ hash: intent.hash })
   }
 
-  // Dentro do `withHistory` é um savepoint da transação dele: um método entra inteiro ou não entra.
-  const writes = <T>(fn: () => T): T => guarded(() => transact(db, fn))
+  // Um savepoint da transação do `withHistory`: um método entra inteiro ou não entra. Há erros
+  // (disco cheio, por exemplo) em que o SQLite desfaz a transação inteira: se quem chama pega o
+  // erro e continua, o método seguinte não pode gravar sozinho o que era parte de um todo.
+  const writes = <T>(fn: () => T): T =>
+    guarded(() => {
+      if (!db.inTransaction) throw new Refused('gravação fora de uma transação')
+      return transact(db, fn)
+    })
 
   return {
     last: p => guarded(() => last(p)),
