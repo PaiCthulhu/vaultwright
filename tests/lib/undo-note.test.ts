@@ -140,7 +140,25 @@ describe.each(CASES)('desfazer $name', ({ plan, own, ownResult }) => {
   })
 })
 
-describe.each(CASES)('gravada duas vezes com uma edição no meio (`mixed`): $name', ({ plan }) => {
+// Trocar o formato e excluir só gravam a nota de novo quando a própria chave mudou no meio.
+const REWRITES_ONLY_IF_EDITED = new Set<OpPlan['kind']>(['retype', 'delete'])
+
+describe.each(CASES.filter(({ plan }) => REWRITES_ONLY_IF_EDITED.has(plan.kind)))('`mixed` ao desfazer $name', ({ plan }) => {
+  const after = run(NOTE, plan)
+  const mixed = (current: string) => undoNote(b(NOTE), b(after), b(current), plan, true)
+
+  it('a chave voltaria a um valor anterior ao digitado no meio: fica', () => {
+    expect(mixed(after)).toEqual(EDITED)
+    expect(mixed(after + 'mais')).toEqual(EDITED)
+  })
+
+  it('a chave já está como antes', () => {
+    expect(mixed(NOTE)).toEqual({ kind: 'same' })
+    expect(mixed(NOTE + 'mais')).toEqual({ kind: 'same' })
+  })
+})
+
+describe.each(CASES.filter(({ plan }) => !REWRITES_ONLY_IF_EDITED.has(plan.kind)))('gravada duas vezes com uma edição no meio (`mixed`): $name', ({ plan }) => {
   const mixed = (before: string, after: string, current: string) => undoNote(b(before), b(after), b(current), plan, true)
   const after = run(NOTE, plan)
 

@@ -285,7 +285,8 @@ function restoreScalar(current: Note, key: string, block: string, name: string):
  * O que a nota passa a ser ao desfazer a operação: `before` e `after` são os bytes de antes e de
  * depois dela, `current` os de agora. A ordem das chaves, que a operação também pode ter mudado, só
  * volta na nota que volta inteira. `mixed`: a operação gravou a nota duas vezes com a edição de
- * outra pessoa no meio, que `before` não tem; aí a nota nunca volta inteira, só por chave.
+ * outra pessoa no meio, que `before` não tem; aí a nota nunca volta inteira, só por chave, e
+ * ao trocar o formato ou excluir a chave também não volta.
  */
 export function undoNote(before: Buffer, after: Buffer, current: Buffer, plan: UndoPlan, mixed = false): NoteUndo {
   if (current.equals(before)) return SAME
@@ -303,9 +304,14 @@ export function undoNote(before: Buffer, after: Buffer, current: Buffer, plan: U
       if (commentsOf(readKeyLead(left.text, plan.copy!) ?? '') !== '' && variants(is, plan.copy!).length > 0) return UNSAFE
       return restoreEntry(was, left, is, plan.copy!) ?? EDITED
     case 'create':
-    case 'retype':
-    case 'delete':
       return restoreEntry(was, left, is, plan.key) ?? EDITED
+    case 'retype':
+    case 'delete': {
+      // A operação só grava a nota de novo quando a própria chave mudou no meio (voltou, ou ganhou
+      // outro valor): o texto de antes trocaria calado o que foi digitado ali.
+      const r = restoreEntry(was, left, is, plan.key) ?? EDITED
+      return mixed && r.kind === 'keys' ? EDITED : r
+    }
     case 'rename-option':
     case 'delete-option': {
       const r = restoreEntry(was, left, is, plan.key)
