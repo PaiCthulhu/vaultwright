@@ -1,10 +1,10 @@
 // Desfazer uma operação em massa nos arquivos de configuração: dos bytes de antes da operação, de
 // depois dela e de agora, o que o arquivo passa a ser. Puro: sem disco e sem banco.
 //
-// O arquivo que ninguém mudou desde a operação volta inteiro. No que mudou (ou no `mixed`, em que
-// alguém editou entre duas rodadas da mesma operação e o "depois" não é só dela), volta campo a
-// campo o que a operação mudou nas chaves dela (de antes para depois) e que ainda está como ela
-// deixou. O que alguém mudou depois fica, e o resto do arquivo sai como estava (a árvore com ordem
+// O arquivo que ninguém mudou desde a operação volta inteiro. No que mudou, volta campo a campo o
+// que a operação mudou nas chaves dela (de antes para depois) e que ainda está como ela deixou.
+// A diferença entre antes e depois tem de ser só da operação: uma com configuração editada entre
+// duas rodadas não chega aqui (não é desfazível). O que alguém mudou depois fica, e o resto do arquivo sai como estava (a árvore com ordem
 // e texto cru do `lib/vaultwright-store.ts`). O que cada operação muda em cada arquivo está em
 // `applyConfig` (`lib/property-ops.ts`) e no `MutableBase`.
 //
@@ -12,6 +12,10 @@
 // deixa de existir, então sai tudo dela na entrada da base e a declaração que a operação fez no
 // `types.json`, com o que alguém configurou depois; uma configuração que sobrasse a mostraria como
 // linha vazia. O que já havia com esse nome antes volta como era.
+//
+// Renomear: o nome volta e o valor atual vai com ele, como nas notas. Onde o nome antigo ainda tem
+// valor próprio (o `types.json` de outra base, a configuração geral), um valor mudado no nome novo
+// não o cobre: ficam os dois.
 //
 // O resultado é `write` quando algum campo voltou, mesmo que outro tenha ficado; `kept: edited`
 // quando nada voltou porque o que havia para voltar foi editado; `same` quando não há o que voltar
@@ -44,8 +48,6 @@ export interface FileSides {
   before: Buffer | null
   after: Buffer | null
   current: Buffer | null
-  /** O arquivo foi editado entre duas rodadas da operação: nunca volta inteiro. */
-  mixed: boolean
 }
 
 export type FileUndo =
@@ -63,7 +65,7 @@ const sameBytes = (a: Buffer | null, b: Buffer | null): boolean => (a === null |
 // e `current` existem).
 function wholeFile(s: FileSides): FileUndo | undefined {
   if (sameBytes(s.current, s.before) || sameBytes(s.before, s.after)) return SAME
-  if (!s.mixed && sameBytes(s.current, s.after)) return s.before === null ? { kind: 'remove' } : { kind: 'write', bytes: s.before }
+  if (sameBytes(s.current, s.after)) return s.before === null ? { kind: 'remove' } : { kind: 'write', bytes: s.before }
   // Apagado depois: não é recriado.
   if (s.current === null || s.after === null) return kept('edited')
   return undefined
@@ -166,7 +168,9 @@ const isOptionOp = (plan: UndoPlan): boolean => plan.kind === 'rename-option' ||
 /** O `.obsidian/types.json` com as declarações que a operação mudou de volta. */
 export function undoTypes(s: FileSides, plan: UndoPlan): FileUndo {
   if (isOptionOp(plan)) return SAME // as opções não mexem no arquivo
-  const whole = wholeFile(s)
+  // Um renomear que não mexeu no arquivo ainda leva para o nome antigo o tipo declarado depois.
+  const declaredLater = plan.kind === 'rename' && s.current !== null && sameBytes(s.before, s.after) && !sameBytes(s.current, s.before)
+  const whole = declaredLater ? undefined : wholeFile(s)
   if (whole) return whole
   const read = (b: Buffer | null) => {
     const snap = b && parseTypes(b)
@@ -175,10 +179,10 @@ export function undoTypes(s: FileSides, plan: UndoPlan): FileUndo {
   const before = read(s.before)
   const after = read(s.after)
   const current = read(s.current)
-  if ((s.before !== null && !before) || !after?.tree || !current?.tree) return kept('unreadable')
+  if ((s.before !== null && !before) || (s.after !== null && !after) || !current?.tree) return kept('unreadable')
 
   const b = objectField(before?.tree ?? undefined, 'types')
-  const a = objectField(after.tree, 'types')
+  const a = objectField(after?.tree ?? undefined, 'types')
   let c = objectField(current.tree, 'types')
   if (!c) setField(current.tree, 'types', (c = jObject()))
   const types = c
@@ -190,6 +194,7 @@ export function undoTypes(s: FileSides, plan: UndoPlan): FileUndo {
     if (!sameEntries(entriesOf(b, created), entriesOf(a, created))) resetKey(created, b, types, out)
     return done()
   }
+  if (plan.kind === 'rename' && moveType(plan, b, a, types, out)) return done()
   const names = [...new Set([...(b?.entries ?? []), ...(a?.entries ?? [])].map(([k]) => k))]
   const keys = plan.kind === 'rename' ? [plan.key, plan.to!] : [plan.key]
   const folds = new Set(keys.map(foldKey))
@@ -204,6 +209,32 @@ export function undoTypes(s: FileSides, plan: UndoPlan): FileUndo {
     undoField(name, b, a, types, out)
   }
   return done()
+}
+
+// Renomear, com o tipo do nome novo trocado, tirado ou declarado depois da operação: o atual vai para
+// o nome antigo. Devolve false quando ele está como a operação o deixou (vale a regra campo a campo).
+function moveType(plan: UndoPlan, before: JObject | undefined, after: JObject | undefined, types: JObject, out: Outcome): boolean {
+  if (foldKey(plan.key) === foldKey(plan.to!)) return true // só a caixa: a declaração serve aos dois nomes
+  const was = entryOf(before, plan.to!)
+  const left = entryOf(after, plan.to!)
+  const now = entryOf(types, plan.to!)
+  if (sameValue(now?.[1], left?.[1])) return false
+  const old = entryOf(types, plan.key)
+  if (old && sameValue(now?.[1], was?.[1])) return true // já voltou
+  if (!now || (old && !sameValue(old[1], now[1]))) {
+    out.edited = true
+    return true
+  }
+  if (!old) {
+    const source = entryOf(before, plan.key)
+    const entry: JEntry = [source?.[0] ?? plan.key, now[1], source?.[2]]
+    if (source) putBack(types.entries, before!.entries.map(e => (e === source ? entry : e)), entry, sameName)
+    else types.entries.splice(types.entries.indexOf(now), 0, entry)
+    out.changed = true
+  }
+  // A declaração do nome novo que já existia e a operação não mudou não é dela.
+  if (!was || !sameValue(was[1], left?.[1])) resetKey(plan.to!, before, types, out)
+  return true
 }
 
 // ─── .vaultwright/properties.json ─────────────────────────────────────────────
@@ -251,7 +282,7 @@ export function undoVaultwright(s: FileSides, plan: UndoPlan, base: string, allB
   const now = nowName === undefined ? undefined : objectField(basesOf(root), nowName)
 
   if (left && now) {
-    const undo = new BaseUndo(plan, sideOf(was), sideOf(left), sideOf(now), s.mixed, out,
+    const undo = new BaseUndo(plan, sideOf(was), sideOf(left), sideOf(now), out,
       (key, option) => {
         const config = before?.config ?? null
         return { list: optionSeed(config, key, [option]).map(optionJ), ordered: findKey(config?.select.keys() ?? [], key) !== undefined }
@@ -277,11 +308,31 @@ function undoGeneral(plan: UndoPlan, before: JObject | undefined, after: JObject
   if (name === undefined || !current || foldKey(name) === foldKey(plan.key)) return
   const [b, a, c] = [before, after, current].map(o => entryOf(o, name))
   if (!c || !isObject(c[1]) || !isObject(a?.[1]) || (b && !isObject(b[1]))) return
-  for (const field of ['relation', 'colors']) undoField(field, b?.[1] as JObject | undefined, a[1], c[1], out)
+  const was = b?.[1] as JObject | undefined
+  for (const field of ['relation', 'colors']) {
+    if (plan.kind !== 'rename' || !moveGeneral(field, plan.key, was, a[1], c, current, out)) undoField(field, was, a[1], c[1], out)
+  }
   if (!b && isEmpty(c[1])) {
     dropField(current, c[0])
     out.changed = true
   }
+}
+
+// Renomear, com um campo copiado para o nome novo e mudado depois: vai para o nome antigo, se ele não
+// tem mais esse campo. Devolve false quando não é o caso (vale a regra campo a campo).
+function moveGeneral(
+  field: string, key: string, was: JObject | undefined, left: JObject, [name, now]: JEntry, general: JObject, out: Outcome,
+): boolean {
+  const value = getField(now as JObject, field)
+  const copied = getField(left, field)
+  if (value === undefined || copied === undefined || (was && getField(was, field) !== undefined) || sameValue(value, copied)) return false
+  const old = entryOf(general, key)
+  if (old && (!isObject(old[1]) || getField(old[1], field) !== undefined)) return false
+  if (old) setField(old[1] as JObject, field, value)
+  else general.entries.splice(general.entries.findIndex(([k]) => k === name), 0, [key, jObject([[field, value]])])
+  dropField(now as JObject, field)
+  out.changed = true
+  return true
 }
 
 type Seed = { list: JValue[]; ordered: boolean }
@@ -295,7 +346,6 @@ class BaseUndo {
     private readonly before: BaseSide,
     private readonly after: BaseSide,
     private readonly current: BaseSide,
-    private readonly mixed: boolean,
     private readonly out: Outcome,
     /**
      * As `options` que a semente gravou numa base que não as declarava. `ordered`: vieram do
@@ -415,9 +465,7 @@ class BaseUndo {
     const a = getField(left, 'options')
     const c = getField(now, 'options')
     if (sameValue(b, a) || sameValue(c, b)) return
-    const optionOp = isOptionOp(this.plan)
-    // No `mixed`, a lista pode ter opção posta entre as rodadas: a operação de opção diz qual é a dela.
-    if (sameValue(c, a) && !(this.mixed && optionOp)) return undoField('options', before, left, now, this.out)
+    if (sameValue(c, a)) return undoField('options', before, left, now, this.out)
     if (c?.kind !== 'array' || a?.kind !== 'array') return this.edited()
     if (this.plan.kind === 'rename-option') return this.renameOption(b, a.items, c.items)
     if (this.plan.kind === 'delete-option') return this.returnOption(b, c.items)
@@ -539,12 +587,24 @@ function findOption(items: readonly JValue[], name: string): JObject | undefined
 
 // ─── .base ────────────────────────────────────────────────────────────────────
 
+// As visões do `.base` citam a chave? O que não se lê conta como sim.
+function cites(bytes: Buffer, key: string): boolean {
+  try {
+    const text = decodeUtf8(bytes)
+    return !renameBaseKey(text, key, key).ok || baseKeyUses(text, key).view
+  } catch {
+    return true
+  }
+}
+
 /**
  * O `.base`. Num arquivo mudado depois, só o renomear se desfaz (`renameBaseKey` ao contrário); as
  * citações que excluir tirou não têm como voltar para visões que mudaram.
  */
 export function undoBaseFile(s: FileSides, plan: UndoPlan): FileUndo {
   if (plan.kind !== 'rename' && plan.kind !== 'delete') return SAME // só estas duas mexem no arquivo
+  // Excluir não tirou nada de um arquivo que não citava a chave.
+  if (plan.kind === 'delete' && s.before !== null && !cites(s.before, plan.key)) return SAME
   const whole = wholeFile(s)
   if (whole) return whole
   let text: string

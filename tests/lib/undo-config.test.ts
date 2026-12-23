@@ -9,6 +9,7 @@ vi.mock('@/lib/rebuild', async importActual => ({
   runRebuild: (): Promise<RebuildResult> => Promise.resolve({ ok: true, output: '' }),
 }))
 
+import { FORMAT_DISK_TYPE } from '@/builder/vaultwright'
 import { operationDone, startOperation, type PropertyOp } from '@/lib/property-ops'
 import { undoBaseFile, undoTypes, undoVaultwright, type FileSides, type FileUndo } from '@/lib/undo-config'
 import type { UndoPlan } from '@/lib/undo-note'
@@ -75,8 +76,11 @@ afterAll(() => {
   removeRoot(root)
 })
 
-/** Roda a operação num vault novo e devolve os três arquivos de antes e de depois (`current` = depois). */
-async function run(op: PropertyOp, files: Files = {}): Promise<Sides> {
+/**
+ * Roda a operação num vault novo e devolve os três arquivos de antes e de depois (`current` = depois
+ * dela, ou de `next`, outra operação feita em seguida).
+ */
+async function run(op: PropertyOp, files: Files = {}, next?: PropertyOp): Promise<Sides> {
   const v = makeVault(root, `v${count++}`)
   const put = (rel: string, text: string | null) => void (text !== null && v.write(rel, text))
   put(BASE, files.base ?? MY_BASE)
@@ -87,11 +91,15 @@ async function run(op: PropertyOp, files: Files = {}): Promise<Sides> {
   const read = (rel: string) => (v.exists(rel) ? Buffer.from(v.read(rel), 'utf8') : null)
   const all = () => [read(BASE), read(TYPES_FILE), read(CONFIG_FILE)]
   const before = all()
-  await startOperation(v.vault, BASE, op, { username: 'ana', confirmedLost: 1000 })
-  const status = await operationDone(v.vault.slug)
-  expect(status).toMatchObject({ state: 'done', failures: [] })
+  const start = async (o: PropertyOp) => {
+    await startOperation(v.vault, BASE, o, { username: 'ana', confirmedLost: 1000 })
+    expect(await operationDone(v.vault.slug)).toMatchObject({ state: 'done', failures: [] })
+  }
+  await start(op)
   const after = all()
-  const [base, types, config] = before.map((b, i) => ({ before: b, after: after[i], current: after[i], mixed: false }))
+  if (next) await start(next)
+  const current = all()
+  const [base, types, config] = before.map((b, i) => ({ before: b, after: after[i], current: current[i] }))
   const plan: UndoPlan = {
     kind: op.kind,
     key: op.key,
@@ -109,6 +117,8 @@ function later(s: FileSides, edit: (j: Json) => void): FileSides {
   edit(j)
   return { ...s, current: Buffer.from(pretty(j)) }
 }
+/** O arquivo regravado por outro programa sem mudar nada de conteúdo: um espaço antes do `{`. */
+const touched = (s: FileSides): FileSides => ({ ...s, current: Buffer.from(s.current!.toString('utf8').replace('{', ' {')) })
 const written = (r: FileUndo): Json => {
   expect(r.kind).toBe('write')
   return parse((r as { bytes: Buffer }).bytes)
@@ -158,7 +168,6 @@ describe.each(Object.keys(OPS))('%s', kind => {
   it('já como antes: nada a fazer', () => {
     for (const [sides, undo] of each(of(kind))) {
       expect(undo({ ...sides, current: sides.before })).toEqual({ kind: 'same' })
-      expect(undo({ ...sides, current: sides.before, mixed: true })).toEqual({ kind: 'same' })
     }
   })
 
@@ -179,13 +188,6 @@ describe.each(Object.keys(OPS))('%s', kind => {
     if (s.types.before!.equals(s.types.after!)) return
     const types = later(s.types, j => void (j.types.outra = 'date'))
     expect(written(undoTypes(types, s.plan))).toEqual({ ...TYPES, types: { ...TYPES.types, outra: 'date' } })
-  })
-
-  it('mixed: volta por campos, com o que mudou entre as rodadas', () => {
-    const s = of(kind)
-    const mixed = { ...later(s.config, j => void (j.entre = 1)), mixed: true }
-    mixed.after = mixed.current
-    expect(written(cfg(s, mixed))).toEqual({ ...parse(s.config.before), entre: 1 })
   })
 
   it('ilegível: o arquivo fica', () => {
@@ -214,7 +216,7 @@ describe.each(Object.keys(OPS))('%s', kind => {
       expect(cfg(s)).toEqual({ kind: 'remove' })
       const r = written(cfg(s, later(s.config, j => void (j.novo = 1))))
       expect(r).toEqual({ version: 2, properties: {}, bases: {}, novo: 1 })
-      expect(written(cfg(s, { ...s.config, mixed: true }))).toEqual({ version: 2, properties: {}, bases: {} })
+      expect(written(cfg(s, touched(s.config)))).toEqual({ version: 2, properties: {}, bases: {} })
     } else {
       expect(cfg(s)).toEqual({ kind: 'write', bytes: s.config.before })
     }
@@ -269,6 +271,55 @@ describe('types.json: a própria chave editada depois', () => {
     const keys = (r: FileUndo) => Object.keys(written(r).types)
     expect(keys(undoTypes(later(s.types, j => void (j.types.z = 'date')), s.plan))).toEqual(['rating', 'status', 'plataforma', 'z'])
     expect(keys(undoTypes(later(s.types, j => void delete j.types.rating), s.plan))).toEqual(['status', 'plataforma'])
+  })
+
+  describe('renomear com o tipo do nome novo trocado depois', () => {
+    const renamed = (b: Json, a: Json, c: Json): FileSides => {
+      const [before, after, current] = [b, a, c].map(types => (types === null ? null : Buffer.from(pretty({ types }))))
+      return { before, after, current }
+    }
+    const plan: UndoPlan = { kind: 'rename', key: 'status', to: 'estado' }
+    const undo = (b: Json, a: Json, c: Json) => {
+      const sides = renamed(b, a, c)
+      const r = undoTypes(sides, plan)
+      if (r.kind === 'write') expect(undoTypes({ ...sides, current: r.bytes }, plan)).toEqual({ kind: 'same' })
+      return r
+    }
+
+    it('o tipo atual vai para o nome antigo, no lugar dele', () => {
+      const r = undo({ a: 'date', status: 'text', z: 'date' }, { a: 'date', z: 'date', estado: 'text' }, { a: 'date', z: 'date', estado: 'number' })
+      expect(Object.entries(written(r).types)).toEqual([['a', 'date'], ['status', 'number'], ['z', 'date']])
+    })
+
+    it('o nome antigo ainda declarado (outra base o usa): as duas declarações ficam', () => {
+      const r = undo({ status: 'text' }, { status: 'text', estado: 'text' }, { status: 'text', estado: 'date' })
+      expect(r).toEqual({ kind: 'kept', reason: 'edited' })
+      // Já com o mesmo tipo nos dois nomes, só o novo sai.
+      expect(written(undo({ status: 'text' }, { status: 'text', estado: 'text' }, { status: 'date', estado: 'date' })).types).toEqual({ status: 'date' })
+    })
+
+    it('sem tipo declarado na ida: o declarado depois também vai', () => {
+      expect(written(undo({ a: 'text' }, { a: 'text' }, { a: 'text', estado: 'date' })).types).toEqual({ a: 'text', status: 'date' })
+      expect(written(undo(null, null, { estado: 'date' })).types).toEqual({ status: 'date' })
+      // A sobra do nome novo que o renomear tirou volta.
+      expect(written(undo({ estado: 'number' }, {}, { estado: 'date' })).types).toEqual({ estado: 'number', status: 'date' })
+      // A declaração do nome novo que a operação não mudou não é dela: fica.
+      expect(written(undo({ estado: 'text' }, { estado: 'text' }, { estado: 'date' })).types).toEqual({ estado: 'date', status: 'date' })
+    })
+
+    it('a declaração do nome novo tirada depois: a antiga não volta', () => {
+      expect(undo({ status: 'text' }, { estado: 'text' }, {})).toEqual({ kind: 'kept', reason: 'edited' })
+    })
+
+    it.each(['declarado', 'sem declaração'])('types.json e .vaultwright concordam sobre a chave (tipo %s)', async kind => {
+      const types = kind === 'declarado' ? TYPES : { types: { rating: 'number' } }
+      const s = await run(OPS.rename, { types: pretty(types), config: pretty(ALONE) }, { kind: 'retype', key: 'estado', format: 'multi-select' })
+      const t = written(undoTypes(s.types, s.plan)).types
+      const p = mine(written(cfg(s))).properties
+      expect(t).toMatchObject({ status: 'multitext' })
+      expect(FORMAT_DISK_TYPE[p.status.format as 'multi-select']).toBe(t.status)
+      expect([Object.hasOwn(t, 'estado'), Object.hasOwn(p, 'estado')]).toEqual([false, false])
+    })
   })
 
   it('as opções não mexem no types.json', () => {
@@ -328,7 +379,7 @@ describe('.vaultwright: a própria chave editada depois', () => {
     mine(current).properties.Nota = { format: 'date', options: [] }
     current.x = 1
     const [b, a, c] = [before, after, current].map(j => Buffer.from(pretty(j)))
-    const r = written(cfg(s, { before: b, after: a, current: c, mixed: false }))
+    const r = written(cfg(s, { before: b, after: a, current: c }))
     expect(JSON.stringify(mine(r))).toBe(JSON.stringify(mine(before)))
     expect(r.x).toBe(1)
   })
@@ -468,13 +519,6 @@ describe('.vaultwright: a própria chave editada depois', () => {
     expect(mine(r).properties.plataforma.options).toHaveLength(3)
   })
 
-  it('mixed: opção posta entre as rodadas não sai com a lista', () => {
-    const s = of('delete-option')
-    const mixed = { ...later(s.config, j => void mine(j).properties.status.options.push({ name: 'entre' })), mixed: true }
-    mixed.after = mixed.current
-    expect(mine(written(cfg(s, mixed))).properties.status.options.map((o: Json) => o.name)).toEqual(['todo', 'doing', 'done', 'entre'])
-  })
-
   it('a cor nova da opção renomeada não faz valer um custom antigo sem cor', async () => {
     const config = structuredClone(CONFIG) as Json
     const custom = { hex: '#112233', opacity: 50 }
@@ -508,13 +552,6 @@ describe('.vaultwright: a própria chave editada depois', () => {
     }
   })
 
-  it('mixed: a visibilidade posta na chave nova entre as rodadas sai com ela', () => {
-    const s = of('create')
-    const mixed = { ...later(s.config, j => void (mine(j).properties.nota.visibility = 'hide')), mixed: true }
-    mixed.after = mixed.current
-    expect(mine(written(cfg(s, mixed)))).toEqual(mine(CONFIG))
-  })
-
   it('a entrada da base apagada depois não é recriada', () => {
     const s = of('delete')
     expect(cfg(s, later(s.config, j => void delete j.bases[BASE]))).toEqual({ kind: 'kept', reason: 'edited' })
@@ -540,6 +577,23 @@ describe('.vaultwright: fora da entrada da chave', () => {
     expect(r).toEqual({ version: 2, properties: general.properties, bases: {}, x: 1 })
     const colored = written(cfg(s, later(s.config, j => void (j.properties[name].colors.y = 'blue'))))
     expect(colored.properties[name]).toEqual({ colors: { x: 'red', y: 'blue' } })
+  })
+
+  it('rename: o nome antigo que ainda tem o campo geral não é coberto; sem ele, o valor atual vai junto', async () => {
+    const s = await run({ kind: 'rename', key: 'jogos', to: 'games' }, files)
+    const both = written(cfg(s, later(s.config, j => {
+      j.properties.games.colors.y = 'blue'
+      j.properties.games.relation = 'Outra'
+    })))
+    expect(both.properties).toEqual({ ...general.properties, games: { relation: 'Outra', colors: { x: 'red', y: 'blue' } } })
+    const edit = later(s.config, j => {
+      j.properties.games.relation = 'Outra'
+      j.properties.games.readonly = true
+      delete j.properties.jogos
+    })
+    const r = cfg(s, edit)
+    expect(written(r).properties).toEqual({ jogos: { relation: 'Outra' }, games: { readonly: true } })
+    expect(cfg(s, { ...s.config, current: (r as { bytes: Buffer }).bytes })).toEqual({ kind: 'same' })
   })
 
   it('a entrada que casava pelo nome do arquivo fica no caminho de hoje', async () => {
@@ -572,7 +626,7 @@ describe('chaves do vault e bytes', () => {
       const s = await run(op, files)
       for (const [sides, undo] of [[s.types, (x: FileSides) => undoTypes(x, s.plan)], [s.config, (x: FileSides) => cfg(s, x)]] as const) {
         expect(sides.after!.equals(sides.before!)).toBe(false)
-        expect(text(undo({ ...sides, mixed: true }))).toBe(sides.before!.toString('utf8'))
+        expect(text(undo(touched(sides)))).toBe(sides.before!.toString('utf8'))
       }
     }
   })
@@ -580,24 +634,24 @@ describe('chaves do vault e bytes', () => {
   it('renomear só a caixa volta à grafia antiga', async () => {
     const s = await run({ kind: 'rename', key: 'status', to: 'Status' })
     expect(mine(parse(s.config.after)).order).toContain('Status')
-    expect(text(cfg(s, { ...s.config, mixed: true }))).toBe(s.config.before!.toString('utf8'))
-    expect(undoTypes({ ...s.types, mixed: true }, s.plan)).toEqual({ kind: 'same' })
-    const base = { ...s.base, mixed: true }
-    expect(text(undoBaseFile(base, s.plan))).toBe(MY_BASE)
-    expect(undoBaseFile({ ...base, current: Buffer.from(MY_BASE + '# fim\n') }, s.plan)).toEqual({ kind: 'same' })
+    expect(text(cfg(s, touched(s.config)))).toBe(s.config.before!.toString('utf8'))
+    expect(undoTypes(touched(s.types), s.plan)).toEqual({ kind: 'same' })
+    const base = (t: string) => ({ ...s.base, current: Buffer.from(t + '# fim\n') })
+    expect(text(undoBaseFile(base(s.base.after!.toString('utf8')), s.plan))).toBe(MY_BASE + '# fim\n')
+    expect(undoBaseFile(base(MY_BASE), s.plan)).toEqual({ kind: 'same' })
   })
 
   it('o texto cru da chave fica quando só o valor dela volta', async () => {
     const types = '{\n  "types": {\n    "a\\u00e7": "text"\n  }\n}\n'
     const s = await run({ kind: 'retype', key: 'a\u00e7', format: 'number' }, { types, notes: { 'Games/A.md': note('a\u00e7: 1\n') } })
-    expect(text(undoTypes({ ...s.types, mixed: true }, s.plan))).toBe(types)
+    expect(text(undoTypes(touched(s.types), s.plan))).toBe(types)
   })
 
   it('BOM, CRLF, recuo, escapes e ausência de quebra final ficam', async () => {
     const raw = (x: unknown) => BOM + JSON.stringify(x, null, '\t').replace(/\n/g, '\r\n').replace('de fora', 'de \\u0066ora\\/')
     const s = await run(OPS.delete, { types: raw(TYPES), config: raw(ALONE) })
-    expect(text(undoTypes({ ...s.types, mixed: true }, s.plan))).toBe(raw(TYPES))
-    expect(text(cfg(s, { ...s.config, mixed: true }))).toBe(raw(ALONE))
+    expect(text(undoTypes(touched(s.types), s.plan))).toBe(raw(TYPES))
+    expect(text(cfg(s, touched(s.config)))).toBe(raw(ALONE))
   })
 })
 
@@ -620,20 +674,106 @@ describe('.base', () => {
     expect(undoBaseFile(edited(s.base, '      - estado\n', ''), s.plan)).toEqual({ kind: 'kept', reason: 'edited' })
   })
 
-  it('excluir com o arquivo mudado (ou mixed): fica', () => {
+  it('excluir com o arquivo mudado: fica', () => {
     const s = of('delete')
     expect(undoBaseFile(edited(s.base, 'name: Tabela', 'name: Outra'), s.plan)).toEqual({ kind: 'kept', reason: 'edited' })
-    expect(undoBaseFile({ ...s.base, mixed: true }, s.plan)).toEqual({ kind: 'kept', reason: 'edited' })
   })
 
   it('os tipos que não mexem no .base nunca o mudam', () => {
     const s = of('create')
-    const mixed = { ...edited(s.base, 'name: Tabela', 'name: Outra'), mixed: true }
-    expect(undoBaseFile({ ...mixed, after: mixed.current }, s.plan)).toEqual({ kind: 'same' })
+    const outside = edited(s.base, 'name: Tabela', 'name: Outra')
+    expect(undoBaseFile({ ...outside, after: outside.current }, s.plan)).toEqual({ kind: 'same' })
+  })
+
+  it('excluir uma chave que o arquivo nunca citou: nada saiu dele, então nada a avisar', async () => {
+    const s = await run(OPS.delete, { base: baseText('Games', 'file.name', 'rating') })
+    const outside = edited(s.base, 'name: Tabela', 'name: Outra')
+    for (const sides of [outside, { ...outside, after: outside.current }, { ...outside, current: null, after: outside.current }]) {
+      expect(undoBaseFile(sides, s.plan)).toEqual({ kind: 'same' })
+    }
   })
 
   it('YAML quebrado: ilegível', () => {
     const s = of('rename')
     expect(undoBaseFile({ ...s.base, current: Buffer.from('views: [\n') }, s.plan)).toEqual({ kind: 'kept', reason: 'unreadable' })
+  })
+})
+
+// ─── Combinações geradas ──────────────────────────────────────────────────────
+
+// Cada operação, em algumas formas do `.vaultwright`, com uma edição alheia depois: o desfazer tem de
+// dar o arquivo de antes com a mesma edição, e repetir não muda nada.
+describe('operação + edição alheia + desfazer = antes + edição', () => {
+  const options = CONFIG.bases[BASE].properties.status.options
+  const GENERAL: Record<string, Json> = {
+    none: {},
+    select: { status: { select: ['todo', 'doing'], colors: { todo: 'blue', solta: 'pink' } } },
+    colors: { status: { colors: { doing: 'pink' }, relation: 'Games' } },
+  }
+  const ENTRY: Record<string, Json> = {
+    full: { order: ['rating', 'status', 'x'], properties: { rating: { format: 'number' }, status: { format: 'select', options, visibility: 'hide-empty' } } },
+    bare: { order: ['rating', 'status'], properties: { status: { format: 'select' } } },
+    undeclared: { order: ['rating'], properties: { rating: {} } },
+    noProps: { order: ['status', 'rating'] },
+  }
+  const SHAPES = [['none', 'full'], ['select', 'bare'], ['colors', 'undeclared'], ['select', 'noProps'], ['colors', 'absent']]
+  const RUNS: PropertyOp[] = [
+    { kind: 'create', key: 'nota', format: 'select' },
+    { kind: 'rename', key: 'status', to: 'estado' },
+    { kind: 'rename', key: 'status', to: 'Status' },
+    { kind: 'duplicate', key: 'status' },
+    { kind: 'retype', key: 'status', format: 'multi-select' },
+    { kind: 'retype', key: 'rating', format: 'select' },
+    { kind: 'delete', key: 'status' },
+    { kind: 'rename-option', key: 'status', option: 'doing', to: 'fazendo' },
+    { kind: 'delete-option', key: 'status', option: 'doing' },
+  ]
+  // Devolve false quando a edição não cabe no arquivo.
+  const setting = (j: Json, key: string) => j.bases?.[BASE]?.properties?.[key]
+  const option = (j: Json, key: string, name: string) => setting(j, key)?.options?.find((o: Json) => o.name === name)
+  const EDITS: Record<string, (j: Json, key: string) => boolean> = {
+    topo: j => ((j.novo = [1]), true),
+    'outra base': j => {
+      j.bases ??= {}
+      j.bases[OTHER] = { order: [], properties: { status: { visibility: 'hide' } } }
+      return true
+    },
+    'outra chave': j => !!mineOf(j)?.properties && ((mineOf(j).properties.zed = { visibility: 'hide' }), true),
+    order: j => !!mineOf(j)?.order?.length && (mineOf(j).order.push('zed'), true),
+    visibilidade: (j, k) => !!setting(j, k) && ((setting(j, k).visibility = 'hide'), true),
+    'opção nova': (j, k) => !!setting(j, k)?.options && (setting(j, k).options.push({ name: 'nova', color: 'pink' }), true),
+    'cor de opção': (j, k) => !!option(j, k, 'todo') && ((option(j, k, 'todo').color = 'orange'), true),
+  }
+  const mineOf = (j: Json) => j.bases?.[BASE]
+  // Sem o que o app lê igual: a versão, os objetos vazios e a ordem dos campos (do `toEqual`).
+  const normal = (j: Json): Json => {
+    const bases = Object.entries((j.bases ?? {}) as Record<string, Json>)
+      .map(([k, e]) => [k, { ...e, order: e.order ?? [], properties: e.properties ?? {} }] as const)
+      .filter(([, e]) => e.order.length > 0 || Object.keys(e.properties).length > 0)
+    return { ...j, version: 2, properties: j.properties ?? {}, bases: Object.fromEntries(bases) }
+  }
+
+  it.each(SHAPES)('geral %s, entrada %s', async (general, entry) => {
+    const config = { version: entry === 'absent' ? 1 : 2, properties: GENERAL[general], ...(entry === 'absent' ? {} : { bases: { [BASE]: ENTRY[entry] } }) }
+    let checked = 0
+    for (const op of RUNS) {
+      // Sem opções na base nem `select` geral, a chave não é de seleção: a operação se recusa.
+      if ('option' in op && entry !== 'full' && general !== 'select') continue
+      const s = await run(op, { config: pretty(config) })
+      for (const [name, edit] of Object.entries(EDITS)) {
+        const want = parse(s.config.before)
+        const now = parse(s.config.after)
+        if (!edit(want, op.key) || !edit(now, op.kind === 'rename' ? op.to : op.key)) continue
+        const r = cfg(s, { ...s.config, current: Buffer.from(pretty(now)) })
+        const label = `${op.kind} ${op.key}, ${name}`
+        // `same`: a operação não tinha o que mudar nesta forma do arquivo.
+        const bytes = r.kind === 'write' ? r.bytes : Buffer.from(pretty(now))
+        expect(['write', 'same'], label).toContain(r.kind)
+        expect(normal(parse(bytes)), label).toEqual(normal(want))
+        expect(cfg(s, { ...s.config, current: bytes }), label).toMatchObject({ kind: 'same' })
+        checked++
+      }
+    }
+    expect(checked).toBeGreaterThan(10)
   })
 })
