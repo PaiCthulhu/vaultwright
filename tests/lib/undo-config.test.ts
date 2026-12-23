@@ -517,7 +517,9 @@ describe('.vaultwright: a própria chave editada depois', () => {
       ? { kind, key: 'plataforma', option, to: 'tabuleiro' }
       : { kind: 'delete-option', key: 'plataforma', option })
     expect(mine(written(cfg(s, later(s.config, j => void (j.x = 1))))).properties).toEqual(mine(CONFIG).properties)
-    const r = written(cfg(s, later(s.config, j => void mine(j).properties.plataforma.options.push({ name: 'nova' }))))
+    const undone = cfg(s, later(s.config, j => void mine(j).properties.plataforma.options.push({ name: 'nova' })))
+    expect(undone).toHaveProperty('partial', true)
+    const r = written(undone)
     expect(new Set(mine(r).properties.plataforma.options.map((o: Json) => o.name))).toEqual(new Set(['pc', 'mesa', 'nova']))
     expect(mine(r).properties.plataforma.options).toContainEqual({ name: 'mesa' })
     expect(mine(r).properties.plataforma.options).toContainEqual({ name: 'pc', color: 'blue' })
