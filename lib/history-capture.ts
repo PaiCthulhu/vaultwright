@@ -62,6 +62,9 @@ function stateOf(vaultPath: string): VaultState {
 
 const isPaused = (state: VaultState): boolean => performance.now() < state.pausedUntil
 
+/** O histórico do vault falhou há pouco: quem pode passar sem ele não deve esperar por ele de novo. */
+export const isHistoryPaused = (vaultPath: string): boolean => isPaused(stateOf(vaultPath))
+
 // Um aviso por pausa. Uma página corrompida não pausa: falha na hora, sem espera, e as outras notas
 // seguem boas; só o aviso se repete no máximo uma vez por `PAUSE_MS`. Do erro sai só a mensagem do
 // `HistoryUnavailable` ou o código: a causa, e a mensagem de um erro do sistema, trazem caminho da

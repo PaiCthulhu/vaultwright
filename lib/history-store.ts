@@ -193,7 +193,9 @@ function guarded<T>(fn: () => T): T {
 
 const DIR = '.vaultwright'
 const FILE = 'history.db'
-const IGNORE_LINE = `${FILE}*`
+// Também as cópias que uma ferramenta de sincronização deixa ao lado (`history (1).db`). Cobre a linha
+// `history.db*`, que um `.gitignore` mais antigo tem no lugar desta.
+const IGNORE_LINE = 'history*.db*'
 
 export const historyFile = (vaultPath: string): string => path.join(vaultPath, DIR, FILE)
 

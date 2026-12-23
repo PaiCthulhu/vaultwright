@@ -94,7 +94,9 @@ export function operationHistory(
         h.beginOperation({ id, base, op, plan, username, startedAt })
       })
       // Retomada sem registro: o que as outras rodadas gravaram não foi todo anotado.
-      if (!ok || (resumed && (!known || !pending.history))) await lose()
+      // Nem o que falta na lista do histórico e a pendência tem como gravado.
+      const unlisted = pending.written.length > (pending.history?.written.length ?? 0)
+      if (!ok || (resumed && (!known || !pending.history || unlisted))) await lose()
     },
 
     wrote(note) {

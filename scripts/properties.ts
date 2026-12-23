@@ -179,10 +179,13 @@ function printRemainingUndo(out: Out, p: OpPreview): void {
 // `AAAA-MM-DD HH:mm`, na hora local.
 const when = (at: number): string => new Date(at).toLocaleString('sv-SE').slice(0, 16)
 
-// `busy`: a operação do vault que ainda não terminou, e que recusaria o `undo`.
-function printOperation(out: Out, o: OperationRecord, busy: string | null): void {
+// `busy`: a operação do vault que ainda não terminou, e que recusaria o `undo`. `endless`: `o` ficou em
+// andamento no histórico, e não é a que ainda pode terminar.
+function printOperation(out: Out, o: OperationRecord, busy: string | null, endless: boolean): void {
   const can = busy ? `dá para desfazer depois que a operação ${busy} terminar` : 'dá para desfazer'
-  const undo = o.state === 'undone' ? 'já desfeita' : o.undoable ? can : 'não dá para desfazer agora'
+  const undo = o.state === 'undone' ? 'já desfeita'
+    : endless ? 'o fim dela não foi registrado, e não dá para desfazer'
+      : o.undoable ? can : 'não dá para desfazer agora'
   out(`${o.id}  ${when(o.startedAt)}  ${o.username}  ${opText(o.op)} em ${o.base}: ${o.notes} notas, ${undo}`)
 }
 
@@ -275,7 +278,9 @@ async function runCommand(
     const list = operationRecords(vault).filter(o => typeof base !== 'string' || fold(o.base) === fold(base))
     const current = getOperation(vault.slug)
     const busy = current.state === 'incomplete' ? 'parada' : current.state === 'running' ? 'em andamento' : null
-    for (const o of list) printOperation(out, o, busy)
+    // Uma pendência sem identidade pode ser de qualquer uma.
+    const endless = (o: OperationRecord) => o.state === 'running' && (!busy || (current.id !== undefined && current.id !== o.id))
+    for (const o of list) printOperation(out, o, busy, endless(o))
     if (list.length === 0) out('Nenhuma operação no histórico.')
     else if (!vault.manageProperties) out(`${refusalText('disabled')}: nada se desfaz sem ela.`)
     if (busy) {

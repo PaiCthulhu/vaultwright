@@ -39,7 +39,7 @@ vi.mock('@/lib/history-store', async importActual => {
 
 import Database from 'better-sqlite3'
 import { closeHistory, historyFile, readHistory, withHistory, HistoryUnavailable } from '@/lib/history-store'
-import { sweepVault } from '@/lib/history-sweep'
+import { SETTLE_MS, sweepVault } from '@/lib/history-sweep'
 import {
   abandonOperation, continueOperation, getOperation, opHooks, operationDone, parsePlan, previewContinue, startOperation,
   type OpStatus, type PropertyOp,
@@ -336,6 +336,23 @@ describe('nota apagada, renomeada ou fora de vista', () => {
     move('Games/N2.md', 'Games/Outro.md')
     expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 3, deleted: 0, failing: 0 })
     expect(await undo(id)).toMatchObject({ state: 'done', back: 3, deleted: 0 })
+    expect(v.read('Games/Outro.md')).toBe(orig)
+  })
+
+  it('renomeada por fora entre duas operações: o histórico segue inteiro, e as duas se desfazem', async () => {
+    await later()
+    const orig = v.read('Games/N2.md')
+    const first = await run(RENAME)
+    move('Games/N2.md', 'Games/Outro.md')
+    // A que mudou de lugar há pouco espera outra varredura.
+    await new Promise(r => setTimeout(r, SETTLE_MS + 100))
+    const second = await run(CREATE)
+    const sources = (p: string) => readHistory(v.dir, h => h.versions(p, { limit: 99 }).versions.map(x => x.source))
+    expect(sources('Games/Outro')).toEqual(['operation', 'external', 'operation', 'baseline'])
+    expect(sources('Games/N2')).toEqual([])
+    await undo(second)
+    expect(await previewUndo(v.vault, first)).toMatchObject({ whole: 3, kept: 0, deleted: 0 })
+    expect(await undo(first)).toMatchObject({ state: 'done', back: 3, kept: 0, deleted: 0 })
     expect(v.read('Games/Outro.md')).toBe(orig)
   })
 

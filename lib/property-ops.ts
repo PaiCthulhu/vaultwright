@@ -93,7 +93,10 @@ import {
   type UndoneFile,
 } from '@/lib/property-pending'
 import { MAX_EDIT_ATTEMPTS, readPropertyConfig } from '@/lib/property-store'
-import { captured, flushCaptures } from '@/lib/history-capture'
+import { reasonOf } from '@/lib/error-reason'
+import { captured, flushCaptures, isHistoryPaused } from '@/lib/history-capture'
+import { historyFile } from '@/lib/history-store'
+import { sweepVault } from '@/lib/history-sweep'
 import { CONFIG_FILE, TYPES_FILE, newRecord, operationHistory, type OnReplace, type OperationHistory } from '@/lib/operation-history'
 import { scannedVaultFile } from '@/lib/pending-page'
 import { UndoSettingsChanged, abandonUndo, loadUndo, previewContinueUndo, runUndo, type Undoing } from '@/lib/property-undo'
@@ -2220,6 +2223,18 @@ async function runContext(
   return { config, ig, allBases: all.includes(base) ? all : [...all, base], plan }
 }
 
+// Uma nota que mudou de lugar por fora leva o histórico junto antes de a operação gravar nela: depois, o
+// caminho novo já teria um histórico seu, e o que veio antes ficaria no antigo. Só mexe no histórico, e
+// a operação não depende dela. Sem banco não há o que levar.
+async function followMoved(vault: VaultConfig): Promise<void> {
+  if (!fs.existsSync(historyFile(vault.path)) || isHistoryPaused(vault.path)) return
+  try {
+    await sweepVault(vault)
+  } catch (e) {
+    console.warn(`[history] ${JSON.stringify(vault.slug)}: varredura antes da operação: ${reasonOf(e)}`)
+  }
+}
+
 // A análise que vale, feita com a pendência já criada, e o que ela decide; recusa ou perda maior que
 // a confirmada lança. A perda só se conta nas operações que podem perder valor.
 async function prepareStart(vault: VaultConfig, base: string, op: PropertyOp, confirmedLost: number) {
@@ -2308,7 +2323,10 @@ export function startOperation(
     if (busy) throw new OperationRefused(busy.code)
     await opHooks.beforePending(basePath)
     const pending = newPending({ base: basePath, op: { ...op } as unknown as Record<string, unknown>, plan: {}, username: opts.username })
-    const ready = await prepared(vault, slot, pending, () => prepareStart(vault, base, op, opts.confirmedLost), r => {
+    const ready = await prepared(vault, slot, pending, async () => {
+      await followMoved(vault)
+      return prepareStart(vault, base, op, opts.confirmedLost)
+    }, r => {
       pending.base = r.base
       pending.plan = { ...r.plan } as unknown as Record<string, unknown>
       pending.notes = [...r.notes]

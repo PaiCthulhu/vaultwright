@@ -192,6 +192,29 @@ describe('operação comum', () => {
     expect(operations()).toEqual([])
   })
 
+  it('a varredura do começo que falha não impede a operação nem muda o que ela conta', async () => {
+    await later()
+    db.fails = () => db.calls === 1
+    db.calls = 0
+    const s = await start()
+    expect(s).toMatchObject({ state: 'done', written: 3, failures: [] })
+    expect(v.read('Games/N1.md')).toContain('nota: 1')
+    expect(only().complete).toBe(true)
+    expect(vi.mocked(console.warn).mock.calls).toEqual([[expect.stringMatching(/^\[history\] "v": .*SQLITE_BUSY$/)]])
+  })
+
+  it('sem histórico no vault, ou com ele em pausa, não há varredura antes', async () => {
+    const swept = () => readHistory(v.dir, h => h.live().map(n => n.path))
+    v.write('Fora.md', 'nota fora da base\n')
+    await start()
+    expect(swept()).not.toContain('Fora')
+    db.fails = () => true
+    await captured(v.dir, 'Games/N1', Buffer.from('a'), Buffer.from('b'), { source: 'app' }, async () => false)
+    db.fails = () => false
+    await start({ kind: 'create', key: 'nova', format: 'number' })
+    expect(swept()).not.toContain('Fora')
+  })
+
   it('nota que mudou de caixa no disco depois do início: completa', async ctx => {
     if (!fs.existsSync(path.join(v.dir, 'games/n2.MD'))) ctx.skip()
     opHooks.beforeNote = p => {
@@ -540,6 +563,14 @@ describe('pendência', () => {
   it('com id e sem o campo: legível, e a operação nunca sai completa', async () => {
     await crash('Games/N2')
     editPending(p => delete p.history)
+    expect((await resume()).state).toBe('done')
+    await later()
+    expect(only()).toMatchObject({ state: 'done', complete: false })
+  })
+
+  it('mais notas gravadas do que as registradas: nunca completa', async () => {
+    await crash('Games/N3', 'beforeNote')
+    editPending(p => (p.history as { written: string[] }).written.pop())
     expect((await resume()).state).toBe('done')
     await later()
     expect(only()).toMatchObject({ state: 'done', complete: false })

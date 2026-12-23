@@ -518,10 +518,21 @@ function fileResult(file: OperationFile, { undo, inNotes }: FilePlan, side: Stor
 
 // ─── Prévia ───────────────────────────────────────────────────────────────────
 
+// As que não estão mais no lugar, uma pergunta ao disco por nota: podem ser milhares.
+async function goneNotes<T extends { path: string }>(vaultPath: string, notes: Iterable<T>): Promise<T[]> {
+  const pause = slicer()
+  const gone: T[] = []
+  for (const n of notes) {
+    await pause()
+    if (isGone(vaultPath, n.path)) gone.push(n)
+  }
+  return gone
+}
+
 // Onde está cada nota que sumiu do lugar sem a varredura ter visto: a prévia não grava no histórico,
 // então faz só a conta dela. Devolve o caminho novo; a que não está em lugar nenhum fica de fora.
 async function movedNotes(vault: VaultConfig, pairs: readonly OperationNote[]): Promise<{ gone: Set<string>; moved: Map<string, string> }> {
-  const gone = new Set(pairs.filter(n => !n.deleted && isGone(vault.path, n.path)).map(n => n.path))
+  const gone = new Set((await goneNotes(vault.path, pairs.filter(n => !n.deleted))).map(n => n.path))
   const moved = new Map<string, string>()
   if (gone.size === 0) return { gone, moved }
   const live = stored(vault.path, h => h.live())
@@ -532,7 +543,8 @@ async function movedNotes(vault: VaultConfig, pairs: readonly OperationNote[]): 
     const bytes = await readBytes(f.absolutePath)
     if (bytes) appeared.push({ path: f.relativePath, hash: hashOf(bytes) })
   }
-  const missing = live.filter(n => gone.has(n.path) || isGone(vault.path, n.path))
+  const left = new Set((await goneNotes(vault.path, live.filter(n => !gone.has(n.path)))).map(n => n.path))
+  const missing = live.filter(n => gone.has(n.path) || left.has(n.path))
   for (const [to, from] of pairRenames(missing, appeared)) moved.set(from.path, to.path)
   return { gone, moved }
 }
@@ -741,7 +753,7 @@ async function sweptNotes(vault: VaultConfig, load: () => OperationNote[]): Prom
   needHistory(vault)
   await sweepVault(vault)
   const notes = load()
-  if (!notes.some(n => !n.deleted && isGone(vault.path, n.path))) return notes
+  if ((await goneNotes(vault.path, notes.filter(n => !n.deleted))).length === 0) return notes
   await sleep(SETTLE_MS + 500)
   await sweepVault(vault)
   return load()

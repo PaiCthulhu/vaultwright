@@ -14,7 +14,7 @@ const vaults = new Map<string, VaultConfig>()
 vi.mock('@/lib/vault-config', () => ({ getVaultBySlug: (slug: string) => vaults.get(slug) }))
 
 import { main } from '@/scripts/properties'
-import { closeHistory, historyFile } from '@/lib/history-store'
+import { closeHistory, historyFile, withHistory } from '@/lib/history-store'
 import { opHooks, operationDone, startOperation } from '@/lib/property-ops'
 import { listOperations } from '@/lib/property-undo'
 import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from '../lib/property-ops-fixture'
@@ -390,6 +390,26 @@ describe('scripts/properties.ts', () => {
       expect(await cli('operations', '--vault', 'v', '--base', 'Notes/Other.base')).toBe(0)
       expect(output()).toBe('Nenhuma operação no histórico.')
       expect(tree(root)).toEqual(before)
+    })
+
+    it('operação sem fim registrado: diz isso, e não que dá para esperar', async () => {
+      await cli(...RENAME)
+      const { id, op, plan, startedAt } = listOperations(v.vault)[0]
+      withHistory(v.dir, h => h.beginOperation({ id: 'sem-fim', base: BASE, op, plan, username: 'ana', startedAt }))
+      lines = []
+      expect(await cli('operations', '--vault', 'v')).toBe(0)
+      expect(lines.find(l => l.startsWith('sem-fim'))).toMatch(/: 0 notas, o fim dela não foi registrado, e não dá para desfazer$/)
+      expect(lines.find(l => l.startsWith(id))).toMatch(/dá para desfazer$/)
+      // A que está parada ainda pode terminar.
+      const file = path.join(root, 'data', 'v', 'pending-operation.json')
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, JSON.stringify({
+        version: 1, id: 'sem-fim', base: BASE, op, plan, username: 'ana', notes: [], remaining: [], failures: [], written: [],
+        configDone: false, owner: 'outro', stamp: 0, startedAt,
+      }))
+      lines = []
+      expect(await cli('operations', '--vault', 'v')).toBe(0)
+      expect(lines.find(l => l.startsWith('sem-fim'))).toContain('não dá para desfazer agora')
     })
 
     it('undo sem --yes mostra a prévia e não grava; com --yes desfaz, com um build só', async () => {

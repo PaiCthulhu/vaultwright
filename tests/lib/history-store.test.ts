@@ -444,12 +444,13 @@ describe('arquivo', () => {
   })
 
   it.each([
-    ['criado', null, 'history.db*\n.gitignore\n'],
-    ['ganha a linha que falta', 'outra\n', 'outra\nhistory.db*\n'],
-    ['sem quebra no fim', 'outra', 'outra\nhistory.db*\n'],
-    ['CRLF', 'outra\r\n', 'outra\r\nhistory.db*\r\n'],
-    ['linha parecida não conta', '#history.db*\n', '#history.db*\nhistory.db*\n'],
-    ['já tem a linha', 'history.db*\r\noutra', 'history.db*\r\noutra'],
+    ['criado', null, 'history*.db*\n.gitignore\n'],
+    ['ganha a linha que falta', 'outra\n', 'outra\nhistory*.db*\n'],
+    ['sem quebra no fim', 'outra', 'outra\nhistory*.db*\n'],
+    ['CRLF', 'outra\r\n', 'outra\r\nhistory*.db*\r\n'],
+    ['linha parecida não conta', '#history*.db*\n', '#history*.db*\nhistory*.db*\n'],
+    ['já tem a linha', 'history*.db*\r\noutra', 'history*.db*\r\noutra'],
+    ['de antes, só com a linha antiga', 'history.db*\n.gitignore\n!minha\n', 'history.db*\n.gitignore\n!minha\nhistory*.db*\n'],
   ])('.gitignore: %s', (_name, before, after) => {
     const file = path.join(dir(), '.gitignore')
     if (before !== null) {
@@ -466,7 +467,7 @@ describe('arquivo', () => {
     const file = path.join(dir(), '.gitignore')
     fs.unlinkSync(file)
     write(h => h.live())
-    expect(fs.readFileSync(file, 'utf8')).toBe('history.db*\n.gitignore\n')
+    expect(fs.readFileSync(file, 'utf8')).toBe('history*.db*\n.gitignore\n')
   })
 
   it('.gitignore como link para fora do vault: recusado, sem criar o banco', () => {

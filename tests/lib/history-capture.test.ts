@@ -741,7 +741,8 @@ describe('operação em massa', () => {
     await start()
     expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
     for (const p of NOTES) expect(v.read(`${p}.md`)).not.toContain('status')
-    expect(historyWarnings()).toHaveLength(1)
+    // Um da varredura de antes, e um só da operação.
+    expect(historyWarnings()).toHaveLength(2)
   })
 
   it('banco preso: uma tentativa para a operação inteira', async () => {
