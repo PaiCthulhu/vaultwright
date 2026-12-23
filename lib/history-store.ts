@@ -522,7 +522,56 @@ function transact<T>(db: Database.Database, fn: () => T): T {
 export function withHistory<T>(vaultPath: string, fn: (h: HistoryDb) => T): T {
   const open = () => connect(writableFile(vaultPath), 'write')
   // Aberto para gravar, `connect` nunca devolve null.
-  return withConnection(keyOf('write', vaultPath), open, db => transact(db, () => fn(apiOf(db)))) as T
+  return withConnection(keyOf('write', vaultPath), open, db => {
+    try {
+      return transact(db, () => fn(apiOf(db)))
+    } finally {
+      if (!db.inTransaction) dropOrphans(db)
+    }
+  }) as T
+}
+
+// ─── Conteúdos sem dono ───────────────────────────────────────────────────────
+
+// Os hashes que a transação em curso pode ter deixado sem dono, por conexão.
+const orphans = new WeakMap<Database.Database, Set<string>>()
+
+function orphansOf(db: Database.Database): Set<string> {
+  let hashes = orphans.get(db)
+  if (!hashes) orphans.set(db, (hashes = new Set()))
+  return hashes
+}
+
+// Os hashes de `operation_notes` e o `before_hash` das intenções são sempre de alguma versão.
+const DROP_ORPHAN = `
+  DELETE FROM blobs WHERE hash = @hash
+     AND NOT EXISTS (SELECT 1 FROM versions WHERE hash = @hash)
+     AND NOT EXISTS (SELECT 1 FROM intents WHERE hash = @hash)
+     AND NOT EXISTS (SELECT 1 FROM operation_files WHERE @hash IN (before_hash, after_hash))`
+
+// Só depois do commit, cada um na sua transação: apagar um conteúdo numa página corrompida faz o
+// SQLite recusar tudo o que vier depois na mesma transação, o commit também, mesmo com um savepoint.
+// O que não se apaga fica no banco, sem mal nenhum, e por isso não há erro que saia daqui, nem se
+// espera por uma trava. Se a transação se desfez, os conteúdos ainda têm dono, e o DELETE os deixa.
+function dropOrphans(db: Database.Database): void {
+  const hashes = [...orphansOf(db)]
+  if (hashes.length === 0) return
+  orphansOf(db).clear()
+  try {
+    db.pragma('busy_timeout = 0')
+    const drop = db.prepare<[{ hash: string }]>(DROP_ORPHAN)
+    for (const hash of hashes) {
+      try {
+        drop.run({ hash })
+      } catch {
+        // Fica.
+      }
+    }
+  } catch {
+    // Idem.
+  } finally {
+    db.pragma(`busy_timeout = ${BUSY_MS}`)
+  }
 }
 
 /**
@@ -631,13 +680,6 @@ function createApi(db: Database.Database): HistoryDb {
     'INSERT INTO blobs (hash, data) VALUES (?, ?) ON CONFLICT (hash) DO UPDATE SET data = excluded.data',
   )
   const blob = db.prepare<[string], { data: Buffer }>('SELECT data FROM blobs WHERE hash = ?')
-  // Os hashes de `operation_notes` e o `before_hash` das intenções são sempre de alguma versão.
-  const dropOrphanBlob = lazy<[{ hash: string }]>(
-    `DELETE FROM blobs WHERE hash = @hash
-       AND NOT EXISTS (SELECT 1 FROM versions WHERE hash = @hash)
-       AND NOT EXISTS (SELECT 1 FROM intents WHERE hash = @hash)
-       AND NOT EXISTS (SELECT 1 FROM operation_files WHERE @hash IN (before_hash, after_hash))`,
-  )
   const addIntent = lazy<[Omit<IntentRow, 'id'> & { openedAt: number }]>(
     `INSERT INTO intents (path, hash, source, username, operation_id, opened_at, before_hash, before_version, opened_path)
      VALUES (@path, @hash, @source, @username, @operationId, @openedAt, @beforeHash, @beforeVersion, @openedPath)`,
@@ -783,7 +825,7 @@ function createApi(db: Database.Database): HistoryDb {
 
   const discard = (intent: IntentRow): void => {
     dropIntent.run(intent.id)
-    dropOrphanBlob().run({ hash: intent.hash })
+    orphansOf(db).add(intent.hash)
   }
 
   const wasMaybeWritten = ({ path: p, hash, beforeHash, beforeVersion }: IntentRow): boolean =>
@@ -856,7 +898,7 @@ function createApi(db: Database.Database): HistoryDb {
     const row = fileOf().get(id, file)
     if (side === 'after') {
       putFileAfter().run(id, file, p, bytes && saveBlob(bytes))
-      if (row?.after) dropOrphanBlob().run({ hash: row.after })
+      if (row?.after) orphansOf(db).add(row.after)
       // Um depois novo sem o antes da rodada dele: não se sabe se alguém mexeu no meio.
       if (row?.hasAfter && !row.reopened) markLost().run(id)
       return

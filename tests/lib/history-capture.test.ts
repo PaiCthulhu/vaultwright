@@ -9,14 +9,19 @@ vi.mock('@/lib/rebuild', async importActual => ({
   runRebuild: (): Promise<RebuildResult> => Promise.resolve({ ok: true, output: '' }),
 }))
 
-// O banco de verdade, contando as transações; `failing` faz todas falharem.
-const db = vi.hoisted(() => ({ calls: 0, failing: false, code: 'SQLITE_BUSY' }))
+// O banco de verdade, contando as transações; `failing` faz todas falharem, e `stuck`, todo cancelamento
+// cair numa página corrompida.
+const db = vi.hoisted(() => ({ calls: 0, failing: false, stuck: false, code: 'SQLITE_BUSY' }))
 vi.mock('@/lib/history-store', async importActual => {
   const actual = await importActual<typeof import('@/lib/history-store')>()
   const withHistory: typeof actual.withHistory = (vaultPath, fn) => {
     db.calls++
     if (db.failing) throw new actual.HistoryUnavailable({ code: db.code })
-    return actual.withHistory(vaultPath, fn)
+    if (!db.stuck) return actual.withHistory(vaultPath, fn)
+    const cancelIntent = () => {
+      throw new actual.HistoryUnavailable({ code: 'SQLITE_CORRUPT' })
+    }
+    return actual.withHistory(vaultPath, h => fn({ ...h, cancelIntent }))
   }
   return { ...actual, withHistory }
 })
@@ -84,6 +89,7 @@ let clock: number
 
 beforeEach(() => {
   db.failing = false
+  db.stuck = false
   db.code = 'SQLITE_BUSY'
   forgetOpsState()
   root = makeRoot()
@@ -293,18 +299,9 @@ describe('página corrompida do banco', () => {
     expect(historyWarnings()[0]).not.toContain(root)
   })
 
-  // A troca que não aconteceu apaga o conteúdo anunciado, que se estragou no meio.
-  const cancelBroken = async (close: 'now' | 'later') => {
-    const big = randomBytes(40_000)
-    const write = async () => {
-      breakPages(v.dir, big)
-      return false
-    }
-    expect(await captured(v.dir, 'Notes/Big', b('0'), big, APP, write, close)).toBe(false)
-  }
-
   it.each(['now', 'later'] as const)('versão que não se fecha (%s): sai da lista com um aviso, e a edição seguinte entra', async close => {
-    await cancelBroken(close)
+    db.stuck = true
+    expect(await captured(v.dir, 'Notes/Other', b('0'), b('1'), APP, async () => false, close)).toBe(false)
     expect(await captured(v.dir, NOTE, b('a'), b('b'), APP, async () => true)).toBe(true)
     expect(history()).toEqual([external('a'), app('b')])
     expect(historyWarnings()).toEqual([expect.stringContaining('SQLITE_CORRUPT')])
@@ -316,7 +313,6 @@ describe('página corrompida do banco', () => {
 
   it('as outras da lista se fecham; uma trava no meio guarda as que faltam', async () => {
     const other = 'Notes/Other'
-    const big = randomBytes(40_000)
     // A trava do banco deixa as três por fechar.
     const blocked = (p: string, after: Buffer, wrote: boolean) =>
       captured(v.dir, p, b('a'), after, APP, async () => {
@@ -329,9 +325,9 @@ describe('página corrompida do banco', () => {
     }
     const actual = await vi.importActual<typeof import('@/lib/history-store')>('@/lib/history-store')
     const ids = actual.withHistory(v.dir, h => [
-      h.openIntent('Notes/Big', b('0'), big, APP), h.openIntent(NOTE, b('a'), b('b'), APP),
+      h.openIntent('Notes/Stuck', b('0'), b('1'), APP), h.openIntent(NOTE, b('a'), b('b'), APP),
     ])
-    breakPages(v.dir, big)
+    db.stuck = true
     await blocked(other, b('c'), true)
     const state = (globalThis as unknown as Record<symbol, Map<string, { unclosed: { intent: number; wrote: boolean }[] }>>)[
       Symbol.for('vault-viewer.history-capture')

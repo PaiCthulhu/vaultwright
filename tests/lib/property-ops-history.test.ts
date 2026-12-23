@@ -12,14 +12,19 @@ vi.mock('@/lib/rebuild', async importActual => ({
   runRebuild: (): Promise<RebuildResult> => Promise.resolve({ ok: true, output: '' }),
 }))
 
-// O banco de verdade, que falha com `code` quando `fails` diz: `calls` conta as tentativas.
-const db = vi.hoisted(() => ({ calls: 0, code: 'SQLITE_BUSY', fails: (): boolean => false }))
+// O banco de verdade, que falha com `code` quando `fails` diz: `calls` conta as tentativas. `stuck`: todo
+// cancelamento cai numa página corrompida.
+const db = vi.hoisted(() => ({ calls: 0, stuck: false, code: 'SQLITE_BUSY', fails: (): boolean => false }))
 vi.mock('@/lib/history-store', async importActual => {
   const actual = await importActual<typeof import('@/lib/history-store')>()
   const withHistory: typeof actual.withHistory = (vaultPath, fn) => {
     db.calls++
     if (db.fails()) throw new actual.HistoryUnavailable({ code: db.code })
-    return actual.withHistory(vaultPath, fn)
+    if (!db.stuck) return actual.withHistory(vaultPath, fn)
+    const cancelIntent = () => {
+      throw new actual.HistoryUnavailable({ code: 'SQLITE_CORRUPT' })
+    }
+    return actual.withHistory(vaultPath, h => fn({ ...h, cancelIntent }))
   }
   return { ...actual, withHistory }
 })
@@ -64,6 +69,7 @@ afterEach(() => {
   db.calls = 0
   db.code = 'SQLITE_BUSY'
   db.fails = () => false
+  db.stuck = false
   opHooks.beforeNote = () => {}
   opHooks.afterNote = () => {}
   opHooks.beforeCommit = () => {}
@@ -307,7 +313,20 @@ describe('histórico com defeito', () => {
     expect(only()).toMatchObject({ state: 'done', complete: false })
   })
 
-  it('versão que não se fecha por página corrompida: as outras notas têm par, e nunca completa', async () => {
+  it('versão que não se fecha: as outras notas têm par, e nunca completa', async () => {
+    db.stuck = true
+    opHooks.beforeCommit = p => {
+      if (p !== 'Games/N2') return
+      opHooks.beforeCommit = () => {}
+      v.write('Games/N2.md', note('rating: 20\n'))
+    }
+    expect(await start()).toMatchObject({ state: 'done', written: 3, failures: [] })
+    await later()
+    expect(only()).toMatchObject({ state: 'done', complete: false })
+    expect(Object.keys(pairs()!)).toEqual(expect.arrayContaining(['Games/N1', 'Games/N3']))
+  })
+
+  it('o conteúdo de uma tentativa cancelada se corrompe: a operação sai completa', async () => {
     const body = randomBytes(40_000).toString('base64')
     v.write('Games/N2.md', note('rating: 2\n', body))
     opHooks.beforeCommit = p => {
@@ -319,8 +338,8 @@ describe('histórico com defeito', () => {
     }
     expect(await start()).toMatchObject({ state: 'done', written: 3, failures: [] })
     expect(v.read('Games/N2.md')).toContain('nota: 20')
-    expect(only()).toMatchObject({ state: 'done', complete: false })
-    expect(Object.keys(pairs()!)).toEqual(expect.arrayContaining(['Games/N1', 'Games/N3']))
+    expect(only()).toMatchObject({ state: 'done', complete: true })
+    expect(Object.keys(pairs()!).sort()).toEqual(['Games/N1', 'Games/N2', 'Games/N3'])
     expect(files('after')).toEqual(configOf(tree(v.dir)))
   })
 

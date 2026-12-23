@@ -17,6 +17,7 @@ import {
   type HistoryVersion,
   type OperationFile,
 } from '@/lib/history-store'
+import { breakPages } from './history-corrupt'
 
 const NOTE = 'Notes/My Note'
 const EXT = { source: 'external' } as const
@@ -64,6 +65,67 @@ afterEach(() => {
   vi.useRealTimers()
   closeHistory()
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+})
+
+describe('conteúdo que se corrompeu', () => {
+  const freePages = () => sql<{ freelist_count: number }>('PRAGMA freelist_count')[0].freelist_count
+
+  it('cancelIntent fecha a intenção, e o resto da transação vale', () => {
+    const big = randomBytes(40_000)
+    const id = write(h => h.openIntent('Notes/Big', b('a'), big, APP))
+    breakPages(vault, big)
+    const free = freePages()
+    write(h => {
+      h.cancelIntent(id)
+      h.record(NOTE, b('b'), EXT)
+    })
+    expect(sql('SELECT id FROM intents')).toEqual([])
+    expect(texts()).toEqual(['b'])
+    // O conteúdo fica inteiro onde estava: nenhuma página dele foi solta para outro usar.
+    expect(sql('SELECT hash FROM blobs')).toHaveLength(3)
+    expect(freePages()).toBe(free)
+  })
+
+  it('cancelamento desfeito com a transação: a intenção e o conteúdo dela ficam', () => {
+    const id = write(h => h.openIntent(NOTE, b('a'), b('b'), APP))
+    expect(() => write(h => {
+      h.cancelIntent(id)
+      throw new Error('desfaz')
+    })).toThrow('desfaz')
+    write(h => h.confirmIntent(id))
+    expect(texts()).toEqual(['a', 'b'])
+  })
+
+  it('com o banco preso por outro logo depois do commit, o conteúdo sem dono fica, sem erro nem espera', () => {
+    const id = write(h => h.openIntent(NOTE, b('a'), b('b'), APP))
+    const other = new Database(historyFile(vault), { timeout: 0 })
+    const exec = Database.prototype.pragma
+    // O outro processo pega a trava entre o commit e a limpeza.
+    const spy = vi.spyOn(Database.prototype, 'pragma').mockImplementation(function (this: Database.Database, source, options) {
+      if (source === 'busy_timeout = 0') other.exec('BEGIN IMMEDIATE')
+      return exec.call(this, source, options)
+    })
+    const start = performance.now()
+    write(h => h.cancelIntent(id))
+    expect(performance.now() - start).toBeLessThan(2000)
+    spy.mockRestore()
+    other.exec('ROLLBACK')
+    other.close()
+    expect(sql('SELECT id FROM intents')).toEqual([])
+    expect(sql('SELECT hash FROM blobs')).toHaveLength(2)
+    expect(sql('PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }])
+  })
+
+  it('dropStaleIntents fecha a corrompida e as outras', () => {
+    const big = randomBytes(40_000)
+    write(h => {
+      h.openIntent('Notes/Big', b('a'), big, APP)
+      h.openIntent(NOTE, b('a'), b('b'), APP)
+    })
+    breakPages(vault, big)
+    write(h => h.dropStaleIntents(Date.now() + 1000))
+    expect(sql('SELECT id FROM intents')).toEqual([])
+  })
 })
 
 describe('record e content', () => {
