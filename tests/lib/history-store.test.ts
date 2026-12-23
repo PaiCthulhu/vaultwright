@@ -98,6 +98,26 @@ describe('record e content', () => {
     expect(write(h => h.live()).map(n => n.path).sort()).toEqual(['__proto__', 'constructor'])
   })
 
+  it('erro ao conferir um conteúdo já guardado sai como veio; só o estragado se regrava', () => {
+    write(h => h.record(NOTE, b('a'), EXT))
+    closeHistory()
+    const prepare = Database.prototype.prepare
+    const spy = vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (this: Database.Database, q: string) {
+      const statement = prepare.call(this, q)
+      if (q === 'SELECT data FROM blobs WHERE hash = ?') {
+        statement.get = () => { throw Object.assign(new Error(root), { code: 'SQLITE_IOERR_READ' }) }
+      }
+      return statement
+    } as never)
+    try {
+      expect(unavailable(() => write(h => h.openIntent(NOTE, b('a'), b('b'), APP))).message).toContain('SQLITE_IOERR_READ')
+    } finally {
+      spy.mockRestore()
+      closeHistory()
+    }
+    expect(texts()).toEqual(['a'])
+  })
+
   it('content de um hash que não existe: HistoryUnavailable', () => {
     unavailable(() => write(h => h.content('nada')))
   })

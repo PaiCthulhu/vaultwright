@@ -257,6 +257,11 @@ export function versionChanges(
   return out
 }
 
+/** O título que a versão `bytes` da nota `path` (sem `.md`) mostra. */
+export function versionTitle(vault: VaultConfig, path: string, bytes: Buffer): string {
+  return resolveTitle(readNote(bytes)?.frontmatter ?? {}, path.slice(path.lastIndexOf('/') + 1), vault.titleProperty)
+}
+
 // ─── Render ───────────────────────────────────────────────────────────────────
 
 /**

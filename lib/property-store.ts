@@ -71,7 +71,7 @@ import { MALFORMED_REREAD_MS, updateVaultwright } from '@/lib/vaultwright-store'
 import { findKey, nfc } from '@/lib/nfc'
 import { baseView, type BaseView } from '@/builder/vaultwright'
 import { CONFIG_UNREADABLE, IMAGE_VALUE_ERROR, PropertyError, TYPE_CHANGE_ERROR } from '@/lib/property-messages'
-import { codeOf, markWrote, overLocks, replaceFileIfUnchanged, vaultLinkResolver, withVaultLock } from '@/lib/vault-write'
+import { codeOf, markWrote, overLocks, readBytes, replaceFileIfUnchanged, vaultLinkResolver, withVaultLock } from '@/lib/vault-write'
 
 // A primeira tentativa mais até 3 refeitas, quando a nota muda entre a leitura e a troca.
 export const MAX_EDIT_ATTEMPTS = 4
@@ -202,17 +202,6 @@ function renderContext(vault: VaultConfig, ig: VaultIgnore, config: PropertyConf
     renderWikilinks: s => (resolver ??= vaultLinkResolver(vault.path, ig)).replaceWikilinksEscaped(s, vault.slug),
     resolveImage: p => (images ??= new ImageHandler(vault.path, vault.slug, scanImages(vault.path, ig))).resolve(p),
     config,
-  }
-}
-
-// Bytes da nota; `null` se ela sumiu. Insiste enquanto o Windows segura o arquivo (antivírus,
-// indexador, o Obsidian salvando), como a troca faz.
-async function readBytes(abs: string): Promise<Buffer | null> {
-  try {
-    return await overLocks(() => fsp.readFile(abs))
-  } catch (e) {
-    if (codeOf(e) === 'ENOENT') return null
-    throw e
   }
 }
 

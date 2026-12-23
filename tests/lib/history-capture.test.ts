@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { randomBytes } from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import type { RebuildResult } from '@/lib/rebuild'
@@ -9,12 +10,12 @@ vi.mock('@/lib/rebuild', async importActual => ({
 }))
 
 // O banco de verdade, contando as transações; `failing` faz todas falharem.
-const db = vi.hoisted(() => ({ calls: 0, failing: false }))
+const db = vi.hoisted(() => ({ calls: 0, failing: false, code: 'SQLITE_BUSY' }))
 vi.mock('@/lib/history-store', async importActual => {
   const actual = await importActual<typeof import('@/lib/history-store')>()
   const withHistory: typeof actual.withHistory = (vaultPath, fn) => {
     db.calls++
-    if (db.failing) throw new actual.HistoryUnavailable({ code: 'SQLITE_BUSY' })
+    if (db.failing) throw new actual.HistoryUnavailable({ code: db.code })
     return actual.withHistory(vaultPath, fn)
   }
   return { ...actual, withHistory }
@@ -25,6 +26,7 @@ import { NotHistoryNote, PAUSE_MS, captured, capturedStrict, flushCaptures, isHi
 import { HistoryUnavailable, closeHistory, historyFile, withHistory, type VersionMeta } from '@/lib/history-store'
 import { continueOperation, opHooks, operationDone, startOperation } from '@/lib/property-ops'
 import { editProperty, propertyHooks } from '@/lib/property-store'
+import { breakPages } from './history-corrupt'
 import { agePending, forgetOpsState, makeRoot, makeVault, note as noteText, removeRoot, type TestVault } from './property-ops-fixture'
 
 const note = (text: string, path = 'Notes/My Note') => isHistoryNote(path, Buffer.from(text, 'utf8'))
@@ -82,6 +84,7 @@ let clock: number
 
 beforeEach(() => {
   db.failing = false
+  db.code = 'SQLITE_BUSY'
   forgetOpsState()
   root = makeRoot()
   vi.spyOn(process, 'cwd').mockReturnValue(root)
@@ -275,6 +278,53 @@ describe('pausa depois de uma falha', () => {
     expect(history()).toEqual([external('a'), app('b')])
     await captured(v.dir, NOTE, b('b'), b('c'), APP, async () => true)
     expect(history()).toHaveLength(3)
+  })
+})
+
+describe('página corrompida do banco', () => {
+  it('a edição da nota afetada não pausa: a de outra, logo depois, sai com o usuário', async () => {
+    const big = randomBytes(40_000)
+    await captured(v.dir, 'Notes/Big', null, big, APP, async () => true)
+    breakPages(v.dir, big)
+    expect(await captured(v.dir, 'Notes/Big', big, b('x'), APP, async () => true)).toBe(true)
+    expect(await captured(v.dir, NOTE, b('a'), b('b'), APP, async () => true)).toBe(true)
+    expect(history()).toEqual([external('a'), app('b')])
+    expect(historyWarnings()).toEqual([expect.stringContaining('SQLITE_CORRUPT')])
+    expect(historyWarnings()[0]).not.toContain(root)
+  })
+
+  it('banco em que toda nota falha: tenta cada uma, com um aviso por vault a cada 30 s', async () => {
+    const attempt = (dir = v.dir) => captured(dir, NOTE, b('a'), b('b'), APP, async () => true)
+    db.failing = true
+    db.code = 'SQLITE_CORRUPT'
+    db.calls = 0
+    for (let i = 0; i < 5; i++) expect(await attempt()).toBe(true)
+    expect(db.calls).toBe(5)
+    expect(historyWarnings()).toHaveLength(1)
+    // Uma captura que dá certo no meio não libera outro aviso.
+    db.failing = false
+    await attempt()
+    db.failing = true
+    clock += PAUSE_MS - 1
+    await attempt()
+    expect(historyWarnings()).toHaveLength(1)
+    clock += 1
+    await attempt()
+    expect(historyWarnings()).toHaveLength(2)
+    await attempt(makeVault(root, 'w').dir)
+    expect(historyWarnings()).toHaveLength(3)
+  })
+
+  it('uma trava depois dela ainda pausa, e avisa', async () => {
+    const attempt = () => captured(v.dir, NOTE, b('a'), b('b'), APP, async () => true)
+    db.failing = true
+    db.code = 'SQLITE_CORRUPT'
+    await attempt()
+    db.code = 'SQLITE_BUSY'
+    db.calls = 0
+    for (let i = 0; i < 3; i++) await attempt()
+    expect(db.calls).toBe(1)
+    expect(historyWarnings()).toHaveLength(2)
   })
 })
 

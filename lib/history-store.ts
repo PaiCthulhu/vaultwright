@@ -81,10 +81,14 @@ export interface HistoryDb {
   version(id: number): HistoryVersion | null
   /** A versão anterior da mesma nota. */
   previous(v: HistoryVersion): HistoryVersion | null
+  /** Lança `DamagedContent` se o conteúdo não estiver inteiro. */
   content(hash: string): Buffer
   /** As notas apagadas, a mais recente primeiro. `versionId` = a última com conteúdo. */
   deleted(): { path: string; at: number; versionId: number }[]
 }
+
+/** O hash com que o conteúdo é guardado. */
+export const hashOf = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
 
 /** O histórico não pôde ser aberto, lido ou gravado. A mensagem não traz caminho; a causa pode trazer. */
 export class HistoryUnavailable extends Error {
@@ -94,6 +98,20 @@ export class HistoryUnavailable extends Error {
     super(`histórico indisponível: ${detail}`, { cause })
     this.name = 'HistoryUnavailable'
   }
+}
+
+/** Só este conteúdo não se lê (sumiu, ou não é o que o hash diz): o resto do histórico segue valendo. */
+export class DamagedContent extends HistoryUnavailable {
+  constructor() {
+    super(new Refused('conteúdo danificado'))
+    this.name = 'DamagedContent'
+  }
+}
+
+/** O banco tem uma página estragada: insistir não adianta, mas o que está nas outras segue bom. */
+export function isCorrupt(e: unknown): boolean {
+  const { code } = ((e instanceof HistoryUnavailable ? e.cause : e) ?? {}) as { code?: unknown }
+  return typeof code === 'string' && code.startsWith('SQLITE_CORRUPT')
 }
 
 // Recusa do próprio módulo: a mensagem é nossa, então pode ir para o log.
@@ -447,8 +465,9 @@ function createApi(db: Database.Database): HistoryDb {
     `INSERT INTO versions (note_id, path, hash, at, source, username, operation_id)
      VALUES (@noteId, @path, @hash, @at, @source, @username, @operationId)`,
   )
-  const hasBlob = db.prepare<[string]>('SELECT 1 FROM blobs WHERE hash = ?')
-  const addBlob = db.prepare<[string, Buffer]>('INSERT INTO blobs (hash, data) VALUES (?, ?)')
+  const putBlob = db.prepare<[string, Buffer]>(
+    'INSERT INTO blobs (hash, data) VALUES (?, ?) ON CONFLICT (hash) DO UPDATE SET data = excluded.data',
+  )
   const blob = db.prepare<[string], { data: Buffer }>('SELECT data FROM blobs WHERE hash = ?')
   const dropOrphanBlob = db.prepare<[{ hash: string }]>(
     `DELETE FROM blobs WHERE hash = @hash
@@ -483,9 +502,27 @@ function createApi(db: Database.Database): HistoryDb {
     return (note && lastOf.get(note.id)) ?? null
   }
 
+  // O hash já estar no banco não basta: se o conteúdo dele se estragou, este é o momento em que há
+  // como consertá-lo, e quem guarda o estado atual conta com ele inteiro.
+  const isStored = (hash: string, bytes: Buffer): boolean => {
+    let row: { data: Buffer } | undefined
+    try {
+      row = blob.get(hash)
+    } catch (e) {
+      if (isCorrupt(e)) return false // regravar decide: se nem isso der, a gravação falha
+      throw e
+    }
+    if (!row) return false
+    try {
+      return inflateSync(row.data).equals(bytes)
+    } catch {
+      return false
+    }
+  }
+
   const saveBlob = (bytes: Buffer): string => {
-    const hash = createHash('sha256').update(bytes).digest('hex')
-    if (!hasBlob.get(hash)) addBlob.run(hash, deflateSync(bytes))
+    const hash = hashOf(bytes)
+    if (!isStored(hash, bytes)) putBlob.run(hash, deflateSync(bytes))
     return hash
   }
 
@@ -623,9 +660,23 @@ function createApi(db: Database.Database): HistoryDb {
 
     content: hash =>
       guarded(() => {
-        const row = blob.get(hash)
-        if (!row) throw new Refused('conteúdo ausente do banco')
-        return inflateSync(row.data)
+        let row: { data: Buffer } | undefined
+        try {
+          row = blob.get(hash)
+        } catch (e) {
+          // Uma página estragada só com este conteúdo; se for o banco todo, as outras leituras falham.
+          if (isCorrupt(e)) throw new DamagedContent()
+          throw e
+        }
+        if (!row) throw new DamagedContent()
+        let bytes: Buffer
+        try {
+          bytes = inflateSync(row.data)
+        } catch {
+          throw new DamagedContent()
+        }
+        if (hashOf(bytes) !== hash) throw new DamagedContent()
+        return bytes
       }),
 
     deleted: () => guarded(() => deletedNotes.all()),
