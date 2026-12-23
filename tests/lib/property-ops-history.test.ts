@@ -419,6 +419,50 @@ describe('arquivos de configuração', () => {
   })
 })
 
+describe('a troca da nota chega ao disco e mesmo assim dá erro', () => {
+  const failAfterRename = (code: string, then = () => {}) => {
+    const rename = fsp.rename
+    let once = true
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      await rename(from, to)
+      if (!once || !String(to).endsWith('N2.md')) return
+      once = false
+      then()
+      throw Object.assign(new Error('rede'), { code })
+    })
+  }
+
+  // Com EBUSY a troca se tenta de novo, vê a nota mudada, e a operação a acha pronta.
+  it.each([['EIO', 'incomplete'], ['ENOENT', 'incomplete'], ['EBUSY', 'done']])('%s: a nota tem par', async (code, first) => {
+    const before = tree(v.dir)
+    failAfterRename(code)
+    expect((await start()).state).toBe(first)
+    if (first === 'incomplete') expect((await resume()).state).toBe('done')
+    expect(only()).toMatchObject({ state: 'done', complete: true })
+    expect(pairs()!['Games/N2']).toEqual([before['Games/N2.md'], tree(v.dir)['Games/N2.md']])
+  })
+
+  it.each([
+    ['Continuar', resume],
+    ['Abandonar', () => abandonOperation(v.vault)],
+  ])('e a nota não se lê: %s, com ela de volta, põe o par', async (_name, finish) => {
+    const before = tree(v.dir)
+    const read = fsp.readFile
+    let blocked = false
+    vi.spyOn(fsp, 'readFile').mockImplementation(((file: string, ...rest: unknown[]) =>
+      blocked && String(file).endsWith('N2.md')
+        ? Promise.reject(Object.assign(new Error('rede'), { code: 'EIO' }))
+        : read(file, ...(rest as []))) as typeof fsp.readFile)
+    failAfterRename('EIO', () => (blocked = true))
+    expect((await start()).state).toBe('incomplete')
+    expect(readHistory(v.dir, h => h.openIntents(only().id))).toEqual(['Games/N2'])
+    blocked = false
+    expect((await finish()).state).toBe('done')
+    expect(only().complete).toBe(true)
+    expect(pairs()!['Games/N2']).toEqual([before['Games/N2.md'], tree(v.dir)['Games/N2.md']])
+  })
+})
+
 // Uma cópia do disco logo depois de cada transação do histórico é uma queda ali: `check` roda com cada
 // uma já retomada por outro processo.
 describe('queda logo depois de cada transação', () => {

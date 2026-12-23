@@ -7,7 +7,7 @@ import { extractFrontmatter, frontmatterTooHeavy } from '@/builder/frontmatter'
 import { isCommentNote, isInCommentsFolder } from '@/builder/note-family'
 import { HistoryUnavailable, isCorrupt, withHistory, type HistoryDb, type VersionMeta } from '@/lib/history-store'
 import { sameKey } from '@/lib/nfc'
-import { codeOf } from '@/lib/vault-write'
+import { codeOf, readBytes } from '@/lib/vault-write'
 
 /**
  * A nota (`path` sem `.md`) entra no histórico? Fica fora tudo o que está em `_comments/` e o
@@ -194,23 +194,43 @@ function open(
   })
 }
 
+// A nota tem no disco os bytes `after`? `null` = não se sabe (não se lê). A que sumiu, ou que se
+// alcança por um link (a pasta trocada no meio da escrita), não tem.
+async function hasOnDisk(vaultPath: string, note: string, after: Buffer): Promise<boolean | null> {
+  try {
+    const root = fs.realpathSync.native(vaultPath)
+    const file = nodePath.join(root, ...`${note}.md`.split('/'))
+    const bytes = await readBytes(file)
+    if (!bytes?.equals(after)) return false
+    const real = fs.realpathSync.native(file)
+    return sameKey(nodePath.relative(root, real).split(nodePath.sep).join('/'), `${note}.md`)
+  } catch {
+    return null
+  }
+}
+
 // Escreve e anota o resultado para fechar a intenção. Se fechar falhar, a escrita vale como foi.
-async function writeNoted(state: VaultState, intent: number, write: () => Promise<boolean>): Promise<boolean> {
+// Uma escrita que falha pode ter chegado ao disco (a rede cai depois da troca): quem diz é o disco.
+// Sem conseguir lê-lo, a intenção fica aberta no banco, para a varredura decidir.
+async function writeNoted(
+  vaultPath: string, state: VaultState, note: string, after: Buffer, intent: number, write: () => Promise<boolean>,
+): Promise<boolean> {
   let wrote = false
   try {
     wrote = await write()
     return wrote
   } finally {
-    state.unclosed.push({ intent, wrote })
+    const landed = wrote || (await hasOnDisk(vaultPath, note, after))
+    if (landed !== null) state.unclosed.push({ intent, wrote: landed })
   }
 }
 
 /**
  * Envolve a troca de uma nota: guarda `before` (null = o arquivo não existe) e `after` como
  * versões. `path` é o caminho canônico no disco, sem `.md`; `write` só faz a troca e devolve se
- * trocou (`false`, ou um erro, cancela a versão). O histórico nunca impede a escrita nem muda o
- * resultado: a falha dele é um aviso no log, e por `PAUSE_MS` as escritas do vault passam sem ele
- * (menos numa página corrompida do banco, que só atinge a nota).
+ * trocou (com `false`, ou um erro, a versão só vale se o conteúdo chegou ao disco). O histórico nunca
+ * impede a escrita nem muda o resultado: a falha dele é um aviso no log, e por `PAUSE_MS` as escritas
+ * do vault passam sem ele (menos numa página corrompida do banco, que só atinge a nota).
  *
  * `close: 'later'` deixa a versão por confirmar até a captura seguinte do vault, na mesma
  * transação: numa operação em massa são metade dos commits. Quem usa chama `flushCaptures` no fim.
@@ -241,7 +261,7 @@ export async function captured(
     return write()
   }
   try {
-    return await writeNoted(state, intent, write)
+    return await writeNoted(vaultPath, state, path, after, intent, write)
   } finally {
     if (close === 'now') flushCaptures(vaultPath)
   }
@@ -264,7 +284,7 @@ export async function capturedStrict(
   const state = stateOf(vaultPath)
   const intent = open(vaultPath, state, path, before, after, meta)
   try {
-    return await writeNoted(state, intent, write)
+    return await writeNoted(vaultPath, state, path, after, intent, write)
   } finally {
     closeAll(vaultPath, state)
   }

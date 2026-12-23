@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { randomBytes } from 'crypto'
 import fs from 'fs'
+import fsp from 'fs/promises'
 import path from 'path'
+import Database from 'better-sqlite3'
 import type { RebuildResult } from '@/lib/rebuild'
 
 vi.mock('@/lib/rebuild', async importActual => ({
@@ -225,6 +227,82 @@ describe.each([
       return false
     })).toBe(false)
     expect(historyWarnings()).toHaveLength(1)
+  })
+})
+
+// Numa pasta de rede ou sincronizada, a troca pode chegar ao disco e a resposta, não.
+describe.each([
+  ['captured', captured],
+  ['capturedStrict', capturedStrict],
+])('%s: a escrita que falha confere o disco', (_name, wrap) => {
+  const intents = () => {
+    closeHistory()
+    const raw = new Database(historyFile(v.dir), { readonly: true })
+    try {
+      return raw.prepare('SELECT path FROM intents').all()
+    } finally {
+      raw.close()
+    }
+  }
+  const broken = (code: string) => Object.assign(new Error('rede'), { code })
+  /** `put` grava (ou não) e a escrita termina com `result`. */
+  const attempt = (put: () => void, result: Error | false) =>
+    wrap(v.dir, NOTE, b('a'), b('b'), APP, async () => {
+      put()
+      if (result) throw result
+      return false
+    })
+
+  beforeEach(() => v.write(`${NOTE}.md`, 'a'))
+
+  it.each(['EIO', 'ENOENT', 'EBUSY'])('%s com o conteúdo novo no disco: o erro sai como veio, e a versão entra', async code => {
+    const error = broken(code)
+    await expect(attempt(() => v.write(`${NOTE}.md`, 'b'), error)).rejects.toBe(error)
+    expect(history()).toEqual([external('a'), app('b')])
+    expect(intents()).toEqual([])
+  })
+
+  it('false com o conteúdo novo no disco: devolve false, e a versão entra', async () => {
+    expect(await attempt(() => v.write(`${NOTE}.md`, 'b'), false)).toBe(false)
+    expect(history()).toEqual([external('a'), app('b')])
+  })
+
+  it.each([
+    ['com o de antes', () => {}],
+    ['com o de outro programa', () => v.write(`${NOTE}.md`, 'c')],
+    ['que sumiu', () => fs.rmSync(path.join(v.dir, `${NOTE}.md`))],
+  ])('disco %s: cancela', async (_disk, put) => {
+    await expect(attempt(put, broken('EIO'))).rejects.toThrow('rede')
+    expect(history()).toEqual([external('a')])
+    expect(intents()).toEqual([])
+  })
+
+  it('o arquivo que está no lugar por um link não é a nota: cancela', async () => {
+    const away = path.join(root, 'fora')
+    await expect(attempt(() => {
+      fs.renameSync(path.join(v.dir, 'Notes'), away)
+      fs.symlinkSync(away, path.join(v.dir, 'Notes'), 'junction')
+      fs.writeFileSync(path.join(away, 'My Note.md'), 'b')
+    }, broken('EIO'))).rejects.toThrow('rede')
+    expect(history()).toEqual([external('a')])
+    expect(intents()).toEqual([])
+  })
+
+  it('nota que não se lê: nem confirma nem cancela, e quem a vê depois decide', async () => {
+    const error = broken('EIO')
+    const spy = vi.spyOn(fsp, 'readFile').mockRejectedValue(broken('EIO'))
+    await expect(attempt(() => v.write(`${NOTE}.md`, 'b'), error)).rejects.toBe(error)
+    spy.mockRestore()
+    expect(history()).toEqual([external('a')])
+    expect(intents()).toEqual([{ path: NOTE }])
+    withHistory(v.dir, h => h.record(NOTE, b('b'), { source: 'external' }))
+    expect(history()).toEqual([external('a'), app('b')])
+  })
+
+  it('escrita que deu certo não relê a nota', async () => {
+    const spy = vi.spyOn(fsp, 'readFile')
+    await wrap(v.dir, NOTE, b('a'), b('b'), APP, async () => true)
+    expect(spy).not.toHaveBeenCalled()
   })
 })
 
@@ -514,6 +592,17 @@ describe('editProperty', () => {
     expect(history(N)).toEqual([external(seeded(1)), app(first)])
     await edit('late', 'done')
     expect(history(N)).toEqual([external(seeded(1)), app(first), app(v.read(`${N}.md`))])
+  })
+
+  it.each(['EIO', 'ENOENT'])('a troca chega ao disco com %s: a edição dá o erro, e a versão entra com quem editou', async code => {
+    const rename = fsp.rename
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      await rename(from, to)
+      if (String(to).endsWith('N1.md')) throw Object.assign(new Error('rede'), { code })
+    })
+    await expect(edit('done')).rejects.toMatchObject({ code })
+    expect(v.read(`${N}.md`)).toContain('status: "done"')
+    expect(history(N)).toEqual([external(seeded(1)), app(v.read(`${N}.md`))])
   })
 
   it('valor igual não gera versão', async () => {
