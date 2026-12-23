@@ -321,13 +321,22 @@ export function addsNothing(current: Buffer, written: Buffer, plan: UndoPlan): b
   if (from.length !== 1 || to.length !== 1) return false
   const marks = readKeyMarks(next.text, to[0])
   if (marks === null || marks.comment || marks.tag) return false
-  const [now, then] = [itemsOf(is.data[from[0]]), itemsOf(next.data[to[0]])].map((items) => items.map(itemKey))
+  const [now, then] = [itemKeys(is, from[0]), itemKeys(next, to[0])]
   return now.length === then.length && now.every((t, i) => t !== null && t === then[i])
 }
 
-// Um inteiro que o número arredonda não se compara.
-function itemKey(item: unknown): string | null {
-  return typeof item === 'number' && Number.isInteger(item) && !Number.isSafeInteger(item) ? null : optionText(item)
+// O texto de cada item, para comparar. null = não se compara: o arquivo diz de uma data ou de um número
+// mais do que a tela mostra (segundos, fuso, casas que se arredondam), ou não se sabe como está escrito
+// (lista em flow).
+function itemKeys(note: Note, key: string): (string | null)[] {
+  return itemsOf(note.data[key]).map((item, i) => {
+    const shown = optionText(item)
+    if (typeof item !== 'number' && !(item instanceof Date)) return shown
+    const written = readItemText(note.text, key, i)
+    // `7.50` é 7.5.
+    const plain = typeof item === 'number' && written?.includes('.') ? written.replace(/\.?0+$/, '') : written
+    return plain === shown ? shown : null
+  })
 }
 
 // ─── A nota ───────────────────────────────────────────────────────────────────
