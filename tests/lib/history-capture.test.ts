@@ -616,13 +616,13 @@ describe('editProperty', () => {
     expect(history(N)).toEqual([external(seeded(1)), app(first), app(v.read(`${N}.md`))])
   })
 
-  it.each(['EIO', 'ENOENT'])('a troca chega ao disco com %s: a edição dá o erro, e a versão entra com quem editou', async code => {
+  it.each(['EIO', 'ENOENT'])('a troca chega ao disco com %s: a edição vale, e a versão entra com quem editou', async code => {
     const rename = fsp.rename
     vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
       await rename(from, to)
       if (String(to).endsWith('N1.md')) throw Object.assign(new Error('rede'), { code })
     })
-    await expect(edit('done')).rejects.toMatchObject({ code })
+    expect(await edit('done')).toMatchObject({ wrote: true, property: { value: 'done' } })
     expect(v.read(`${N}.md`)).toContain('status: "done"')
     expect(history(N)).toEqual([external(seeded(1)), app(v.read(`${N}.md`))])
   })
