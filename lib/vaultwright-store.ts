@@ -301,6 +301,12 @@ export function layoutOf(text: string): { indent: string; eol: string; finalEol:
   return { indent, eol: text.includes('\r\n') ? '\r\n' : '\n', finalEol: text.endsWith('\n') }
 }
 
+/** O texto da árvore com o BOM, o recuo, a quebra de linha e a quebra final do arquivo lido. */
+export function serializeLike(snap: { bytes: Buffer | null; text: string; bom: boolean }, root: JObject): string {
+  const layout = snap.bytes ? layoutOf(snap.text) : { indent: '  ', eol: '\n', finalEol: true }
+  return (snap.bom ? BOM : '') + serialize(root, layout.indent, layout.eol) + (layout.finalEol ? layout.eol : '')
+}
+
 // ─── Leitura ──────────────────────────────────────────────────────────────────
 
 interface Snapshot {
@@ -321,7 +327,8 @@ const sha1 = (b: Buffer): string => createHash('sha1').update(b).digest('hex')
 export const decodeUtf8 = (b: Buffer): string => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b)
 export const BOM = '\uFEFF'
 
-function parseSnapshot(bytes: Buffer): Snapshot | null {
+/** O arquivo interpretado, ou `null` quando o build (ou o parser com ordem) não o lê. */
+export function parseSnapshot(bytes: Buffer): Snapshot | null {
   let decoded: string
   try {
     decoded = decodeUtf8(bytes)
@@ -423,7 +430,7 @@ type GeneralConfig = Pick<VaultwrightConfig, 'select' | 'colors'> | null
 /** Uma opção como a semente a grava. */
 export type SeedOption = { name: string; color?: ChipColor }
 
-const optionJ = (o: SeedOption): JValue =>
+export const optionJ = (o: SeedOption): JValue =>
   jObject([['name', jString(o.name)], ...(o.color ? [['color', jString(o.color)] as [string, JValue]] : [])])
 
 function generalSeed(config: GeneralConfig, key: string): SeedOption[] | undefined {
@@ -502,18 +509,18 @@ export function optionList(config: GeneralConfig, view: BaseView, key: string, u
 }
 
 // O nome de uma opção da árvore, aparado e em NFC (undefined quando não tem nome de texto).
-function optionName(o: JValue): string | undefined {
+export function optionName(o: JValue): string | undefined {
   const n = isObject(o) ? getField(o, 'name') : undefined
   return n?.kind === 'string' ? nfc(n.value.trim()) : undefined
 }
 
 // Troca (ou acrescenta) um campo de um objeto da árvore, no mesmo lugar.
-function setField(o: JObject, key: string, value: JValue): void {
+export function setField(o: JObject, key: string, value: JValue): void {
   const at = o.entries.findIndex(([k]) => k === key)
   if (at < 0) o.entries.push([key, value])
   else o.entries[at] = [key, value]
 }
-function dropField(o: JObject, key: string): void {
+export function dropField(o: JObject, key: string): void {
   const at = o.entries.findIndex(([k]) => k === key)
   if (at >= 0) o.entries.splice(at, 1)
 }
@@ -1033,8 +1040,7 @@ class Draft implements MutableBase {
   }
 
   serialize(): string {
-    const layout = this.snap.bytes ? layoutOf(this.snap.text) : { indent: '  ', eol: '\n', finalEol: true }
-    return (this.snap.bom ? BOM : '') + serialize(this.root, layout.indent, layout.eol) + (layout.finalEol ? layout.eol : '')
+    return serializeLike(this.snap, this.root)
   }
 }
 

@@ -28,9 +28,8 @@ import {
   isObject,
   jObject,
   jString,
-  layoutOf,
   parseOrdered,
-  serialize,
+  serializeLike,
   type JEntry,
   type JObject,
   type JValue,
@@ -73,7 +72,7 @@ interface Snapshot {
 
 // O arquivo interpretado, ou o motivo de não se ler. `types` ausente passa (é criado na
 // primeira mudança); presente, tem de ser um objeto que o `parseObsidianTypes` do build lê.
-function parseSnapshot(bytes: Buffer): Snapshot | string {
+export function parseSnapshot(bytes: Buffer): Snapshot | string {
   let decoded: string
   try {
     decoded = decodeUtf8(bytes)
@@ -232,8 +231,7 @@ class Draft implements MutableTypes {
   }
 
   serialize(): string {
-    const layout = this.snap.bytes ? layoutOf(this.snap.text) : { indent: '  ', eol: '\n', finalEol: true }
-    return (this.snap.bom ? BOM : '') + serialize(this.root, layout.indent, layout.eol) + (layout.finalEol ? layout.eol : '')
+    return serializeLike(this.snap, this.root)
   }
 }
 
