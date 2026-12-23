@@ -3,6 +3,7 @@
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
+import { randomBytes } from 'crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RebuildResult } from '@/lib/rebuild'
 
@@ -29,6 +30,7 @@ import { sweepVault } from '@/lib/history-sweep'
 import { obsidianTypesHooks } from '@/lib/obsidian-types'
 import { abandonOperation, continueOperation, getOperation, opHooks, operationDone, startOperation, type OpStatus, type PropertyOp } from '@/lib/property-ops'
 import { readPending } from '@/lib/property-pending'
+import { breakPages } from './history-corrupt'
 import { agePending, forgetOpsState, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from './property-ops-fixture'
 
 // Cada operação faz dezenas de transações no histórico.
@@ -289,19 +291,37 @@ describe('histórico com defeito', () => {
 
   // As transações: começo, uma por nota, o fecho da última, arquivos antes, arquivos depois, fim.
   it.each([
-    [1, 'começo'],
-    [2, 'primeira nota'],
-    [4, 'última nota'],
-    [6, 'arquivos antes'],
-    [7, 'arquivos depois'],
-  ])('só a transação %i (%s) falha, sem pausa: nunca completa', async at => {
+    ['começo', [1], 8],
+    ['primeira nota', [2], 8],
+    // Com a nota anterior por fechar: ela se fecha à parte (a 5), e a abertura se tenta de novo.
+    ['última nota', [4, 6], 9],
+    ['arquivos antes', [6], 8],
+    ['arquivos depois', [7], 8],
+  ])('só o registro de %s falha, sem pausa: nunca completa', async (_name, at, total) => {
     let n = 0
     db.code = 'SQLITE_CORRUPT'
-    db.fails = () => ++n === at
+    db.fails = () => at.includes(++n)
     expect((await start()).state).toBe('done')
-    expect(n).toBe(8)
+    expect(n).toBe(total)
     await later()
     expect(only()).toMatchObject({ state: 'done', complete: false })
+  })
+
+  it('versão que não se fecha por página corrompida: as outras notas têm par, e nunca completa', async () => {
+    const body = randomBytes(40_000).toString('base64')
+    v.write('Games/N2.md', note('rating: 2\n', body))
+    opHooks.beforeCommit = p => {
+      if (p !== 'Games/N2') return
+      opHooks.beforeCommit = () => {}
+      // Outro programa muda a nota: a primeira tentativa se cancela, com o conteúdo dela estragado.
+      v.write('Games/N2.md', note('rating: 20\n'))
+      breakPages(v.dir, Buffer.from(note('nota: 2\n', body)))
+    }
+    expect(await start()).toMatchObject({ state: 'done', written: 3, failures: [] })
+    expect(v.read('Games/N2.md')).toContain('nota: 20')
+    expect(only()).toMatchObject({ state: 'done', complete: false })
+    expect(Object.keys(pairs()!)).toEqual(expect.arrayContaining(['Games/N1', 'Games/N3']))
+    expect(files('after')).toEqual(configOf(tree(v.dir)))
   })
 
   it('escrita sem o histórico, e a queda logo depois: a perda sobrevive à varredura e ao Continuar', async () => {

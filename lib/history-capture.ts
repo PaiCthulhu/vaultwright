@@ -82,16 +82,44 @@ function failed(state: VaultState, e: unknown): void {
   if (!warned) console.warn(`[history] ${e.message}; nova tentativa só daqui a ${PAUSE_MS / 1000} s`)
 }
 
-// Uma transação que antes de tudo fecha o que ficou aberto. Se ela falha, a lista fica como
-// estava. Fechar uma intenção que a varredura já fechou não faz nada.
-function settled<T>(vaultPath: string, state: VaultState, fn: (h: HistoryDb) => T): T {
-  const result = withHistory(vaultPath, h => {
-    for (const { intent, wrote } of state.unclosed) {
-      if (wrote) h.confirmIntent(intent)
-      else h.cancelIntent(intent)
+type Unclosed = VaultState['unclosed'][number]
+
+function closeIntent(h: HistoryDb, { intent, wrote }: Unclosed): void {
+  if (wrote) h.confirmIntent(intent)
+  else h.cancelIntent(intent)
+}
+
+// Uma por transação: a que cai numa página corrompida nunca se fecharia, e sai da lista. A linha dela
+// segue aberta no banco, para a varredura decidir. Outra falha lança, e as que faltam ficam na lista.
+function closeEach(vaultPath: string, state: VaultState): void {
+  while (state.unclosed.length > 0) {
+    try {
+      withHistory(vaultPath, h => closeIntent(h, state.unclosed[0]))
+    } catch (e) {
+      if (!isCorrupt(e)) throw e
+      failed(state, e)
     }
-    return fn(h)
-  })
+    state.unclosed = state.unclosed.slice(1)
+  }
+}
+
+// Uma transação que antes de tudo fecha o que ficou aberto. Se ela falha, a lista fica como
+// estava, menos numa página corrompida: aí a lista se fecha à parte, e `fn` roda de novo, sozinha.
+// Fechar uma intenção que a varredura já fechou não faz nada.
+function settled<T>(vaultPath: string, state: VaultState, fn: (h: HistoryDb) => T): T {
+  const attempt = () =>
+    withHistory(vaultPath, h => {
+      for (const u of state.unclosed) closeIntent(h, u)
+      return fn(h)
+    })
+  let result: T
+  try {
+    result = attempt()
+  } catch (e) {
+    if (!isCorrupt(e) || state.unclosed.length === 0) throw e
+    closeEach(vaultPath, state)
+    result = attempt()
+  }
   state.unclosed = []
   state.pausedUntil = 0
   return result

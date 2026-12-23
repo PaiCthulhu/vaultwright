@@ -293,6 +293,66 @@ describe('página corrompida do banco', () => {
     expect(historyWarnings()[0]).not.toContain(root)
   })
 
+  // A troca que não aconteceu apaga o conteúdo anunciado, que se estragou no meio.
+  const cancelBroken = async (close: 'now' | 'later') => {
+    const big = randomBytes(40_000)
+    const write = async () => {
+      breakPages(v.dir, big)
+      return false
+    }
+    expect(await captured(v.dir, 'Notes/Big', b('0'), big, APP, write, close)).toBe(false)
+  }
+
+  it.each(['now', 'later'] as const)('versão que não se fecha (%s): sai da lista com um aviso, e a edição seguinte entra', async close => {
+    await cancelBroken(close)
+    expect(await captured(v.dir, NOTE, b('a'), b('b'), APP, async () => true)).toBe(true)
+    expect(history()).toEqual([external('a'), app('b')])
+    expect(historyWarnings()).toEqual([expect.stringContaining('SQLITE_CORRUPT')])
+    // Não volta a ser tentada: a captura seguinte custa a abertura e o fecho.
+    db.calls = 0
+    await captured(v.dir, NOTE, b('b'), b('c'), APP, async () => true)
+    expect(db.calls).toBe(2)
+  })
+
+  it('as outras da lista se fecham; uma trava no meio guarda as que faltam', async () => {
+    const other = 'Notes/Other'
+    const big = randomBytes(40_000)
+    // A trava do banco deixa as três por fechar.
+    const blocked = (p: string, after: Buffer, wrote: boolean) =>
+      captured(v.dir, p, b('a'), after, APP, async () => {
+        db.failing = true
+        return wrote
+      })
+    const reopen = () => {
+      db.failing = false
+      clock += PAUSE_MS
+    }
+    const actual = await vi.importActual<typeof import('@/lib/history-store')>('@/lib/history-store')
+    const ids = actual.withHistory(v.dir, h => [
+      h.openIntent('Notes/Big', b('0'), big, APP), h.openIntent(NOTE, b('a'), b('b'), APP),
+    ])
+    breakPages(v.dir, big)
+    await blocked(other, b('c'), true)
+    const state = (globalThis as unknown as Record<symbol, Map<string, { unclosed: { intent: number; wrote: boolean }[] }>>)[
+      Symbol.for('vault-viewer.history-capture')
+    ].get(path.resolve(v.dir))!
+    state.unclosed.unshift({ intent: ids[0], wrote: false }, { intent: ids[1], wrote: true })
+    reopen()
+    // Falham a transação de todas e, já uma a uma, a terceira: a corrompida e a boa saíram da lista.
+    let n = 0
+    const at = db.calls
+    vi.spyOn(db, 'failing', 'get').mockImplementation(() => db.calls - at === 4 && ++n > 0)
+    flushCaptures(v.dir)
+    expect(n).toBe(1)
+    expect(state.unclosed).toHaveLength(1)
+    expect(history()).toEqual([external('a'), app('b')])
+    expect(history(other)).toEqual([external('a')])
+    clock += PAUSE_MS + 1
+    flushCaptures(v.dir)
+    expect(state.unclosed).toEqual([])
+    expect(history(other)).toEqual([external('a'), app('c')])
+  })
+
   it('banco em que toda nota falha: tenta cada uma, com um aviso por vault a cada 30 s', async () => {
     const attempt = (dir = v.dir) => captured(dir, NOTE, b('a'), b('b'), APP, async () => true)
     db.failing = true
