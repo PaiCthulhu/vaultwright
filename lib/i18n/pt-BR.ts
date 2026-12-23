@@ -300,6 +300,7 @@ export const ptBR: Record<string, string> = {
   'propertyOps.undo.reason.unsafe': 'não dá para voltar com segurança',
   'propertyOps.undo.reason.hidden': 'o app não vê mais esta nota',
   'propertyOps.undo.reason.other': 'fica como está',
+  'propertyOps.undo.file.will.back': 'volta inteiro',
   'propertyOps.undo.file.will.fields': 'volta só o que a operação mudou',
   'propertyOps.undo.file.will.kept': 'fica como está',
   'propertyOps.undo.file.did.back': 'voltou inteiro',

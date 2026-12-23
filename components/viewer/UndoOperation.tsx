@@ -135,11 +135,12 @@ function NoteList({ text, notes, total }: { text: string; notes: readonly KeptNo
 
 function UndoCounts({ p }: { p: UndoPreviewReply }) {
   const { t } = useI18n()
-  // O que volta inteiro não precisa de linha: é o que se espera de cada arquivo.
-  const files = p.files.filter(f => f.result === 'kept' || f.result === 'fields' || f.partial)
+  // O arquivo que volta inteiro só tem linha quando nenhuma nota volta: aí é ele o que muda.
+  const noNotes = p.whole + p.keys === 0
+  const files = p.files.filter(f => f.result === 'kept' || f.result === 'fields' || f.partial || (noNotes && f.result === 'back'))
   return (
     <ul className="vault-prop-op-counts">
-      {p.whole + p.keys === 0 ? <li>{t(KEY + 'none')}</li> : null}
+      {noNotes ? <li>{t(KEY + 'none')}</li> : null}
       {p.whole > 0 ? <li>{counted(t, 'whole', p.whole)}</li> : null}
       {p.keys > 0 ? <li>{counted(t, 'keys', p.keys)}</li> : null}
       {p.kept > 0 ? <NoteList text={counted(t, 'keep', p.kept)} notes={p.keptNotes} total={p.kept} /> : null}

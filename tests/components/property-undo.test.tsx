@@ -176,7 +176,8 @@ describe('a prévia', () => {
   it('sem nada fora do comum: uma linha só; nenhuma nota que volte também é dito', async () => {
     expect(lines(await previewed())).toEqual(['3 notas voltam inteiras'])
     cleanup()
-    expect(lines(await previewed({ ...PREVIEW, whole: 0, files: [] }))).toEqual(['Nenhuma nota volta'])
+    // Só a configuração muda (trocar o tipo sem converter nada): é ela que se diz que volta.
+    expect(lines(await previewed({ ...PREVIEW, whole: 0 }))).toEqual(['Nenhuma nota volta', '.obsidian/types.json: volta inteiro'])
   })
 
   it('a lista das que ficam vem recolhida, com motivo, limite e "e mais N"', async () => {

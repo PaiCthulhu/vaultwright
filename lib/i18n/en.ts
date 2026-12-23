@@ -301,6 +301,7 @@ export const en: Record<string, string> = {
   'propertyOps.undo.reason.unsafe': "it can't go back safely",
   'propertyOps.undo.reason.hidden': 'the app no longer sees this note',
   'propertyOps.undo.reason.other': 'it stays as it is',
+  'propertyOps.undo.file.will.back': 'goes back whole',
   'propertyOps.undo.file.will.fields': 'only what the operation changed goes back',
   'propertyOps.undo.file.will.kept': 'stays as it is',
   'propertyOps.undo.file.did.back': 'went back whole',
