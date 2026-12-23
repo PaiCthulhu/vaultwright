@@ -8,8 +8,20 @@ vi.mock('@/lib/rebuild', async importActual => ({
   runRebuild: (): Promise<RebuildResult> => Promise.resolve({ ok: true, output: '' }),
 }))
 
+// O banco de verdade, contando as transações; `failing` faz todas falharem.
+const db = vi.hoisted(() => ({ calls: 0, failing: false }))
+vi.mock('@/lib/history-store', async importActual => {
+  const actual = await importActual<typeof import('@/lib/history-store')>()
+  const withHistory: typeof actual.withHistory = (vaultPath, fn) => {
+    db.calls++
+    if (db.failing) throw new actual.HistoryUnavailable({ code: 'SQLITE_BUSY' })
+    return actual.withHistory(vaultPath, fn)
+  }
+  return { ...actual, withHistory }
+})
+
 import { buildVault } from '@/builder/pipeline'
-import { captured, capturedStrict, isHistoryNote } from '@/lib/history-capture'
+import { NotHistoryNote, PAUSE_MS, captured, capturedStrict, flushCaptures, isHistoryNote } from '@/lib/history-capture'
 import { HistoryUnavailable, closeHistory, historyFile, withHistory, type VersionMeta } from '@/lib/history-store'
 import { continueOperation, opHooks, operationDone, startOperation } from '@/lib/property-ops'
 import { editProperty, propertyHooks } from '@/lib/property-store'
@@ -58,12 +70,18 @@ const b = (s: string) => Buffer.from(s, 'utf8')
 let root: string
 let v: TestVault
 let warn: ReturnType<typeof vi.spyOn>
+// Quanto o relógio da pausa andou além do de verdade.
+let clock: number
 
 beforeEach(() => {
+  db.failing = false
   forgetOpsState()
   root = makeRoot()
   vi.spyOn(process, 'cwd').mockReturnValue(root)
   vi.spyOn(console, 'log').mockImplementation(() => {})
+  clock = 0
+  const now = performance.now()
+  vi.spyOn(performance, 'now').mockImplementation(() => now + clock)
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   v = makeVault(root, 'v')
 })
@@ -113,6 +131,41 @@ describe.each([
   it('gravou: antes como external, depois com a origem de quem escreveu', async () => {
     expect(await wrap(v.dir, NOTE, b('a'), b('b'), APP, async () => true)).toBe(true)
     expect(history()).toEqual([external('a'), app('b')])
+  })
+
+  it('sem arquivo antes (nota apagada que volta): a marca de apagada e o conteúdo', async () => {
+    withHistory(v.dir, h => h.record(NOTE, b('a'), { source: 'external' }))
+    await wrap(v.dir, NOTE, null, b('a'), APP, async () => true)
+    expect(history()).toEqual([external('a'), { ...external(''), text: null }, app('a')])
+  })
+
+  it('confirmação que falhou é refeita antes da captura seguinte, na ordem do que aconteceu', async () => {
+    await wrap(v.dir, NOTE, b('a'), b('b'), APP, async () => (db.failing = true))
+    db.failing = false
+    clock += PAUSE_MS
+    await wrap(v.dir, NOTE, b('c'), b('d'), APP, async () => true)
+    expect(history()).toEqual([external('a'), app('b'), external('c'), app('d')])
+  })
+
+  it('cancelamento que falhou é refeito na captura seguinte', async () => {
+    await wrap(v.dir, NOTE, b('a'), b('b'), APP, async () => !(db.failing = true))
+    db.failing = false
+    clock += PAUSE_MS
+    await wrap(v.dir, 'Notes/Other', b('x'), b('y'), APP, async () => true)
+    withHistory(v.dir, h => h.record(NOTE, b('b'), { source: 'external' }))
+    expect(history()).toEqual([external('a'), external('b')])
+  })
+
+  it('a varredura já fechou a intenção: refazer a confirmação não muda nada', async () => {
+    await wrap(v.dir, NOTE, b('a'), b('b'), APP, async () => (db.failing = true))
+    db.failing = false
+    clock += PAUSE_MS
+    withHistory(v.dir, h => {
+      h.record(NOTE, b('b'), { source: 'external' })
+      h.record(NOTE, b('c'), { source: 'external' })
+    })
+    await wrap(v.dir, NOTE, b('c'), b('d'), APP, async () => true)
+    expect(history()).toEqual([external('a'), app('b'), external('c'), app('d')])
   })
 
   it('não gravou: devolve false, e a intenção cancelada não dá origem a um conteúdo igual', async () => {
@@ -177,6 +230,129 @@ describe('histórico que não abre', () => {
   })
 })
 
+describe('pausa depois de uma falha', () => {
+  const attempt = (wrap = captured, dir = v.dir) => wrap(dir, NOTE, b('a'), b('b'), APP, async () => true)
+
+  it('captured não tenta de novo naquele vault por 30 s, e avisa uma vez por pausa', async () => {
+    db.failing = true
+    db.calls = 0
+    for (let i = 0; i < 5; i++) expect(await attempt()).toBe(true)
+    expect(db.calls).toBe(1)
+    expect(historyWarnings()).toHaveLength(1)
+    clock += PAUSE_MS - 1
+    await attempt()
+    expect(db.calls).toBe(1)
+    clock += 1
+    await attempt()
+    expect(db.calls).toBe(2)
+    expect(historyWarnings()).toHaveLength(2)
+  })
+
+  it('outro vault não pausa', async () => {
+    db.failing = true
+    await attempt()
+    db.failing = false
+    const other = makeVault(root, 'w')
+    await attempt(captured, other.dir)
+    expect(withHistory(other.dir, h => h.last(NOTE))?.source).toBe('app')
+  })
+
+  it('capturedStrict ignora a pausa; se deu certo, ela acaba', async () => {
+    db.failing = true
+    await attempt()
+    db.calls = 0
+    await expect(attempt(capturedStrict)).rejects.toBeInstanceOf(HistoryUnavailable)
+    expect(db.calls).toBe(1)
+    db.failing = false
+    await attempt(capturedStrict)
+    expect(history()).toEqual([external('a'), app('b')])
+    await captured(v.dir, NOTE, b('b'), b('c'), APP, async () => true)
+    expect(history()).toHaveLength(3)
+  })
+})
+
+describe('fechar depois', () => {
+  const later = (p: string, before: string, after: string, write: () => Promise<boolean>) =>
+    captured(v.dir, p, b(before), b(after), APP, write, 'later')
+
+  it('a captura seguinte fecha a anterior na mesma transação, e flushCaptures fecha a última', async () => {
+    db.calls = 0
+    await later('A', 'a', 'b', async () => true)
+    await later('B', 'a', 'b', async () => false)
+    await later('B', 'x', 'y', async () => true)
+    expect(db.calls).toBe(3)
+    flushCaptures(v.dir)
+    flushCaptures(v.dir)
+    expect(db.calls).toBe(4)
+    expect(history('A')).toEqual([external('a'), app('b')])
+    expect(history('B')).toEqual([external('a'), external('x'), app('y')])
+  })
+
+  it('a transação que falha não perde o que ia fechar', async () => {
+    await later('A', 'a', 'b', async () => true)
+    db.failing = true
+    flushCaptures(v.dir)
+    expect(historyWarnings()).toHaveLength(1)
+    db.failing = false
+    clock += PAUSE_MS
+    flushCaptures(v.dir)
+    expect(history('A')).toEqual([external('a'), app('b')])
+  })
+})
+
+describe('nota que só mudou de grafia antes da escrita', () => {
+  const NEW = 'Notes/my note'
+  const seedOld = (...paths: string[]) => {
+    for (const p of paths) withHistory(v.dir, h => h.record(p, b('a'), { source: 'baseline' }))
+  }
+  const write = (p: string) => captured(v.dir, p, b('a'), b('b'), APP, async () => true)
+
+  it.each([
+    ['caixa', NOTE, NEW],
+    ['acento', 'Notes/A\u00e7\u00e3o', 'Notes/Ac\u0327a\u0303o'],
+  ])('%s: o histórico segue com a nota', async (_name, from, to) => {
+    seedOld(from)
+    v.write(`${to}.md`, 'a')
+    await write(to)
+    expect(history(to).map(x => [x.text, x.source])).toEqual([['a', 'baseline'], ['a', 'external'], ['b', 'app']])
+    expect(history(from)).toEqual([])
+  })
+
+  it('escrita anterior sem confirmação: a origem dela segue com a nota', async () => {
+    await captured(v.dir, NOTE, b('0'), b('a'), APP, async () => true, 'later')
+    // Outro processo: a intenção só existe no banco.
+    delete (globalThis as Record<symbol, unknown>)[Symbol.for('vault-viewer.history-capture')]
+    v.write(`${NEW}.md`, 'a')
+    await write(NEW)
+    expect(history(NEW)).toEqual([external('0'), external('0'), app('a'), app('b')])
+  })
+
+  it('a grafia antiga ainda existe no disco: são duas notas', async () => {
+    seedOld(NOTE)
+    v.write(`${NOTE}.md`, 'a')
+    // O disco com a grafia antiga: num que não diferencia caixa, `NEW` abre o mesmo arquivo.
+    await write(NEW)
+    expect(history(NOTE)).toHaveLength(1)
+    expect(history(NEW)).toEqual([external('a'), app('b')])
+  })
+
+  it('duas grafias antigas sumidas: na dúvida, nenhuma continua', async () => {
+    seedOld(NOTE, 'notes/My Note')
+    v.write(`${NEW}.md`, 'a')
+    await write(NEW)
+    expect(history(NEW)).toHaveLength(2)
+    expect(history(NOTE)).toHaveLength(1)
+  })
+
+  it('caminho que já tem histórico não recebe o de outra grafia', async () => {
+    seedOld(NOTE, NEW)
+    v.write(`${NEW}.md`, 'a')
+    await write(NEW)
+    expect(history(NEW).map(x => x.source)).toEqual(['baseline', 'app'])
+    expect(history(NOTE)).toHaveLength(1)
+  })
+})
+
 describe('comentário', () => {
   const COMMENT = b('---\nnote_type: comment\nparent: "[[Mother]]"\n---\noi')
 
@@ -189,9 +365,15 @@ describe('comentário', () => {
     expect(historyWarnings()).toEqual([])
   })
 
-  it('capturedStrict recusa: o estado atual não ficaria guardado', async () => {
+  it.each([
+    ['antes', COMMENT, b('b')],
+    ['depois', b('a'), COMMENT],
+    ['depois, sem arquivo antes', null, COMMENT],
+  ])('%s: capturedStrict recusa com um erro próprio, que não é o de banco indisponível', async (_name, before, after) => {
     const write = vi.fn(async () => true)
-    await expect(capturedStrict(v.dir, NOTE, COMMENT, b('b'), APP, write)).rejects.toBeInstanceOf(HistoryUnavailable)
+    const refused = capturedStrict(v.dir, NOTE, before, after, APP, write)
+    await expect(refused).rejects.toBeInstanceOf(NotHistoryNote)
+    await expect(refused).rejects.not.toBeInstanceOf(HistoryUnavailable)
     expect(write).not.toHaveBeenCalled()
   })
 })
@@ -335,6 +517,37 @@ describe('operação em massa', () => {
     await start()
     expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
     for (const p of NOTES) expect(v.read(`${p}.md`)).not.toContain('status')
-    expect(historyWarnings()).toHaveLength(3)
+    expect(historyWarnings()).toHaveLength(1)
+  })
+
+  it('banco preso: uma tentativa para a operação inteira', async () => {
+    db.failing = true
+    db.calls = 0
+    await start()
+    expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
+    expect(db.calls).toBe(1)
+  })
+
+  it('N notas gravadas custam N + 1 transações', async () => {
+    db.calls = 0
+    await start()
+    await operationDone('v')
+    expect(db.calls).toBe(NOTES.length + 1)
+  })
+
+  it('a rodada que lança também fecha a última nota gravada', async () => {
+    await interrupted()
+    expect(history(NOTES[0]).map(x => x.source)).toEqual(['external', 'operation'])
+  })
+
+  it('nota que não se grava não deixa a anterior aberta', async () => {
+    v.write(`${NOTES[1]}.md`, noteText('rating: 2\n'))
+    let seen: unknown[] = []
+    opHooks.beforeNote = p => {
+      if (p === NOTES[2]) seen = history(NOTES[0]).map(x => x.source)
+    }
+    await start()
+    await operationDone('v')
+    expect(seen).toEqual(['external', 'operation'])
   })
 })

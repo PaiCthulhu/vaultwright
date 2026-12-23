@@ -68,8 +68,8 @@ export interface HistoryDb {
   /** Marca a nota como apagada. Sem histórico, ou já apagada, não faz nada. */
   markDeleted(path: string, at?: number): void
   /**
-   * A nota mudou de caminho: o histórico segue com ela, e a mudança vira uma versão. `false`
-   * (nada muda) = `to` já tem histórico, ou `from` não é uma nota viva.
+   * A nota mudou de caminho: o histórico segue com ela, com as intenções abertas, e a mudança
+   * vira uma versão. `false` (nada muda) = `to` já tem histórico, ou `from` não é uma nota viva.
    */
   rename(from: string, to: string, at?: number): boolean
   /** As notas não apagadas, com o hash da última versão. */
@@ -464,6 +464,7 @@ function createApi(db: Database.Database): HistoryDb {
     `${INTENT} WHERE path = ? AND hash = ? ORDER BY id DESC LIMIT 1`,
   )
   const staleIntents = db.prepare<[number], IntentRow>(`${INTENT} WHERE opened_at < ?`)
+  const moveIntents = db.prepare<[string, string]>('UPDATE intents SET path = ? WHERE path = ?')
   const dropIntent = db.prepare<[number]>('DELETE FROM intents WHERE id = ?')
   const dropIntentsFor = db.prepare<[string, string]>('DELETE FROM intents WHERE path = ? AND hash = ?')
   const liveNotes = db.prepare<[], { noteId: number; path: string; hash: string; mtimeMs: number | null; ctimeMs: number; size: number }>(
@@ -586,6 +587,7 @@ function createApi(db: Database.Database): HistoryDb {
         const hash = note && lastOf.get(note.id)?.hash
         if (!hash || noteByPath.get(to)) return false
         moveNote.run(to, note.id)
+        moveIntents.run(to, from)
         insert({ id: note.id, path: to }, hash, at, EXTERNAL)
         return true
       }),

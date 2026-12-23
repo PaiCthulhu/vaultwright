@@ -52,7 +52,7 @@ import { PATCH } from '@/app/api/vault/[slug]/properties/route'
 import { buildVault } from '@/builder/pipeline'
 import { MAX_EDIT_ATTEMPTS, propertyHooks } from '@/lib/property-store'
 import { afterPropertyWrite } from '@/lib/property-api'
-import { withHistory } from '@/lib/history-store'
+import { historyFile, withHistory } from '@/lib/history-store'
 import { resetWriteLimit } from '@/lib/write-limit'
 import { isHistoryFile, removeRoot } from '../lib/property-ops-fixture'
 
@@ -90,13 +90,13 @@ const noteFile = (p = NOTE) => path.join(vaultDir, `${p}.md`)
 const read = (p = NOTE) => fs.readFileSync(noteFile(p), 'utf-8')
 const bytes = (p = NOTE) => fs.readFileSync(noteFile(p))
 
-// Todos os arquivos dentro do vault, menos os do histórico (caminho relativo com `/`), para provar
-// onde se escreveu.
+// Todos os arquivos dentro do vault (caminho relativo com `/`), para provar onde se escreveu.
 function allFiles(dir = vaultDir, rel = ''): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>
     e.isDirectory() ? allFiles(path.join(dir, e.name), `${rel}${e.name}/`) : [`${rel}${e.name}`],
-  ).filter(f => !isHistoryFile(f))
+  )
 }
+// O histórico entra: uma edição recusada também não grava nada nele.
 const snapshot = () => allFiles().sort().map(f => [f, fs.readFileSync(path.join(vaultDir, f), 'latin1')])
 
 async function build() {
@@ -162,6 +162,7 @@ describe('quem pode', () => {
     const before = snapshot()
     expect((await edit('status', 'novo', 'ok')).status).toBe(status)
     expect(snapshot()).toEqual(before)
+    expect(fs.existsSync(historyFile(vaultDir))).toBe(false)
     expect(runRebuild).not.toHaveBeenCalled()
     expect(writeLogs()).toEqual([])
   }
@@ -358,7 +359,7 @@ describe('caminho', () => {
     const res = await patch({ path: 'notas/minha nota', key: 'status', value: 'novo', expected: 'ok' })
     expect(res.status).toBe(200)
     expect(read()).toBe(NOTE_TEXT.replace('status: ok\n', 'status: "novo"\n'))
-    expect(allFiles().sort()).toEqual(before)
+    expect(allFiles().filter(f => !isHistoryFile(f)).sort()).toEqual(before)
     expect(runRebuild).toHaveBeenCalledWith('v', { first: [NOTE] })
     expect(writeLogs()).toEqual(['[properties] "ana" "v" "Notas/Minha Nota" "status"'])
   })
@@ -968,7 +969,7 @@ describe('sucesso', () => {
   it('só a nota muda no vault: nada de temporário nem de _comments/', async () => {
     const before = snapshot().filter(([f]) => f !== `${NOTE}.md`)
     expect((await edit('genres', ['c'], ['a', 'b'])).status).toBe(200)
-    expect(snapshot().filter(([f]) => f !== `${NOTE}.md`)).toEqual(before)
+    expect(snapshot().filter(([f]) => f !== `${NOTE}.md` && !isHistoryFile(f))).toEqual(before)
     expect(read()).toBe(NOTE_TEXT.replace('genres:\n  - a\n  - b\n', 'genres:\n  - "c"\n'))
   })
 
