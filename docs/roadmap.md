@@ -50,9 +50,8 @@ None of these exists yet. They are the reason the rest is being built, and each 
 
 ### Properties
 
-- **Editing a single note's properties.** Adding, renaming and deleting a property in a note that belongs to no base, Obsidian-style, touching only that note.
 - **More property types.** Status (a select with fixed groups), the file's created and last edited times, and the Notion types that need more than a value in the frontmatter (formulas, rollups, people, files).
-- **Creating a base from the interface.** Today a base is a `.base` file written in Obsidian; the app only manages the properties of the bases it finds.
+- **Creating a base from the interface.** Today a base is a `.base` file written in Obsidian; the app only manages the properties of the bases it finds. It matters more because properties are managed only in bases, as in Notion: a note in no base shows and edits the values it has, but the app doesn't add, rename or delete its properties. To give such notes more, put them in a base.
 - **Relation in the type menu.** A relation is configured by hand in `.vaultwright/properties.json` (it needs a folder); the type menu lists it but can't pick it yet.
 - **Rewriting what reads a property.** Renaming or deleting a property updates the base's columns and sorting, but never its formulas and view filters, nor the Dataview queries of the vault; the preview only warns about the first two.
 - **History and restore.** A record of the structure operations, with a way to undo one. Today an operation is confirmed with its losses counted, and what it removes is gone.
