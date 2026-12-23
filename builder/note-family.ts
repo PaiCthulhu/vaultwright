@@ -90,6 +90,11 @@ export function noteFamilyFields(fm: Record<string, unknown>): FamilyFields {
   return { noteType, parent: parentRef(fm.parent), order, tabLabel: label || null }
 }
 
+// Comentário válido: `note_type: comment` com `parent`, resolva ele ou não.
+export function isCommentNote(fm: Record<string, unknown>): boolean {
+  return noteFamilyFields(fm).noteType === 'comment' && hasParentValue(fm.parent)
+}
+
 // Ordem das abas depois da mãe: `order` crescente, sem `order` no fim; empate por
 // título e depois por caminho.
 function compareTabs(
@@ -132,8 +137,7 @@ export function resolveFamilies(notes: FamilyNote[]): NoteFamilies {
   const noPage = new Set<string>()
   const comments = new Set<string>()
   for (const n of notes) {
-    const f = fields.get(n.path)!
-    if (f.noteType === 'comment' && hasParentValue(n.frontmatter.parent)) {
+    if (isCommentNote(n.frontmatter)) {
       comments.add(n.path)
       hidden.add(n.path)
       noPage.add(n.path)

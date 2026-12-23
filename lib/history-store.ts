@@ -1,0 +1,609 @@
+// Histórico de versões das notas: um SQLite por vault, em `.vaultwright/history.db`. É cópia
+// do passado, nunca a fonte: se sumir, nenhuma nota se perde.
+//   - Tudo é síncrono, e comparar com a última versão e gravar ficam na mesma transação
+//     `immediate`: o servidor e o script `properties.ts` escrevem no mesmo arquivo, e nenhum
+//     dos dois pode decidir com base num estado que o outro já mudou.
+//   - Sem WAL e com a conexão fechada quando ociosa: não sobram `-wal`/`-shm` ao lado, e uma
+//     pasta sincronizada copia um banco inteiro.
+//   - O caminho de uma nota (sem `.md`, com `/`) é comparado exato, inclusive a caixa e a
+//     forma do acento: num disco que diferencia caixa, `P/M` e `P/m` são duas notas. Quem sabe
+//     que a nota só mudou de grafia chama `rename`.
+//   - A ordem das versões é a do `id`, não a da data: o relógio pode voltar.
+import { createHash } from 'crypto'
+import fs from 'fs'
+import path from 'path'
+import { deflateSync, inflateSync } from 'zlib'
+import Database from 'better-sqlite3'
+
+export type VersionSource = 'baseline' | 'app' | 'external' | 'operation' | 'restore' | 'undo'
+
+export interface VersionMeta {
+  source: VersionSource
+  username?: string
+  operationId?: string
+}
+
+export interface HistoryVersion {
+  id: number
+  noteId: number
+  /** Caminho sem `.md`, na época. */
+  path: string
+  /** sha256 dos bytes; null = a nota foi apagada. */
+  hash: string | null
+  at: number
+  source: VersionSource
+  username: string | null
+  operationId: string | null
+}
+
+export interface NoteStat {
+  mtimeMs: number
+  ctimeMs: number
+  size: number
+}
+
+export interface LiveNote {
+  noteId: number
+  path: string
+  hash: string
+  stat: NoteStat | null
+}
+
+export interface HistoryDb {
+  /** A última versão da nota, inclusive a marca de apagada. */
+  last(path: string): HistoryVersion | null
+  /** Guarda os bytes como versão nova; `null` = iguais aos da última. */
+  record(path: string, bytes: Buffer, meta: VersionMeta, at?: number): HistoryVersion | null
+  /**
+   * Antes de uma escrita do app: guarda `before` (se ainda não é a última versão) e anota o que
+   * vai ser gravado. `before` null = o arquivo não existe. Devolve o número da intenção.
+   */
+  openIntent(path: string, before: Buffer | null, after: Buffer, meta: VersionMeta): number
+  /** A escrita aconteceu: a intenção vira versão. Já fechada, não faz nada. */
+  confirmIntent(id: number): void
+  /** A escrita não aconteceu. */
+  cancelIntent(id: number): void
+  /** Descarta as intenções abertas antes de `olderThan` (ms epoch). */
+  dropStaleIntents(olderThan: number): void
+  /** Marca a nota como apagada. Sem histórico, ou já apagada, não faz nada. */
+  markDeleted(path: string, at?: number): void
+  /**
+   * A nota mudou de caminho: o histórico segue com ela, e a mudança vira uma versão. `false`
+   * (nada muda) = `to` já tem histórico, ou `from` não é uma nota viva.
+   */
+  rename(from: string, to: string, at?: number): boolean
+  /** As notas não apagadas, com o hash da última versão. */
+  live(): LiveNote[]
+  /** O stat do arquivo com o conteúdo da última versão. Uma versão nova o apaga. */
+  setStat(path: string, stat: NoteStat): void
+  /** Da mais nova para a mais velha. `next` é o `before` da página seguinte. */
+  versions(path: string, opts: { limit: number; before?: number }): { versions: HistoryVersion[]; next: number | null }
+  version(id: number): HistoryVersion | null
+  /** A versão anterior da mesma nota. */
+  previous(v: HistoryVersion): HistoryVersion | null
+  content(hash: string): Buffer
+  /** As notas apagadas, a mais recente primeiro. `versionId` = a última com conteúdo. */
+  deleted(): { path: string; at: number; versionId: number }[]
+}
+
+/** O histórico não pôde ser aberto, lido ou gravado. A mensagem não traz caminho; a causa pode trazer. */
+export class HistoryUnavailable extends Error {
+  constructor(cause: unknown) {
+    const code = (cause as { code?: unknown } | null | undefined)?.code
+    const detail = typeof code === 'string' ? code : cause instanceof Refused ? cause.message : 'erro inesperado'
+    super(`histórico indisponível: ${detail}`, { cause })
+    this.name = 'HistoryUnavailable'
+  }
+}
+
+// Recusa do próprio módulo: a mensagem é nossa, então pode ir para o log.
+class Refused extends Error {}
+
+function guarded<T>(fn: () => T): T {
+  try {
+    return fn()
+  } catch (e) {
+    throw e instanceof HistoryUnavailable ? e : new HistoryUnavailable(e)
+  }
+}
+
+// ─── Caminhos ─────────────────────────────────────────────────────────────────
+
+const DIR = '.vaultwright'
+const FILE = 'history.db'
+const IGNORE_LINE = `${FILE}*`
+
+export const historyFile = (vaultPath: string): string => path.join(vaultPath, DIR, FILE)
+
+const isMissing = (e: unknown): boolean => (e as NodeJS.ErrnoException).code === 'ENOENT'
+
+function exists(file: string): boolean {
+  try {
+    fs.lstatSync(file)
+    return true
+  } catch (e) {
+    if (isMissing(e)) return false
+    throw e
+  }
+}
+
+// O caminho canônico de `file`, que tem de estar dentro de `realRoot` (e não ser ele: um
+// `.vaultwright` que aponta para a raiz poria o `.gitignore` nela). Um link que não resolve
+// lança: o SQLite criaria o arquivo no destino dele.
+function realInside(realRoot: string, file: string): string {
+  const real = fs.realpathSync.native(file)
+  const rel = path.relative(realRoot, real)
+  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Refused('o caminho sai do vault')
+  }
+  return real
+}
+
+// O caminho canônico do banco, ou null se ele não existe. Não cria nada.
+function existingFile(vaultPath: string): string | null {
+  const dir = path.join(vaultPath, DIR)
+  if (!exists(dir)) return null
+  const realRoot = fs.realpathSync.native(vaultPath)
+  const file = path.join(realInside(realRoot, dir), FILE)
+  return exists(file) ? realInside(realRoot, file) : null
+}
+
+// Prepara a pasta de um banco novo. O `.gitignore` vem antes do banco, para o git do vault
+// nunca chegar a vê-lo; se ele não puder ser gravado, o banco não nasce.
+function prepareNewFile(vaultPath: string): string {
+  const realRoot = fs.realpathSync.native(vaultPath)
+  const dir = path.join(vaultPath, DIR)
+  try {
+    fs.mkdirSync(dir)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+  }
+  const realDir = realInside(realRoot, dir)
+  const ignore = path.join(realDir, '.gitignore')
+  if (exists(ignore)) realInside(realRoot, ignore)
+  ignoreHistory(ignore)
+  return path.join(realDir, FILE)
+}
+
+function ignoreHistory(file: string): void {
+  try {
+    fs.writeFileSync(file, `${IGNORE_LINE}\n.gitignore\n`, { flag: 'wx' })
+    return
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+  }
+  const text = fs.readFileSync(file, 'utf8')
+  if (text.replace(/^\uFEFF/, '').split(/\r?\n/).some(line => line.trimEnd() === IGNORE_LINE)) return
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  fs.appendFileSync(file, `${text === '' || text.endsWith('\n') ? '' : eol}${IGNORE_LINE}${eol}`)
+}
+
+// ─── Schema ───────────────────────────────────────────────────────────────────
+
+const SCHEMA_VERSION = 1
+
+// `AUTOINCREMENT` nas intenções: fechar uma apaga a linha, e um número reusado faria a
+// confirmação atrasada de uma cair em outra.
+const SCHEMA = `
+  CREATE TABLE blobs (
+    hash TEXT PRIMARY KEY,
+    data BLOB NOT NULL
+  );
+
+  CREATE TABLE notes (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    path     TEXT NOT NULL UNIQUE,
+    mtime_ms REAL,
+    ctime_ms REAL,
+    size     INTEGER
+  );
+
+  CREATE TABLE versions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    note_id      INTEGER NOT NULL REFERENCES notes(id),
+    path         TEXT NOT NULL,
+    hash         TEXT REFERENCES blobs(hash),
+    at           INTEGER NOT NULL,
+    source       TEXT NOT NULL,
+    username     TEXT,
+    operation_id TEXT
+  );
+  CREATE INDEX versions_note ON versions (note_id, id);
+  CREATE INDEX versions_hash ON versions (hash);
+
+  CREATE TABLE intents (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    path         TEXT NOT NULL,
+    hash         TEXT NOT NULL REFERENCES blobs(hash),
+    source       TEXT NOT NULL,
+    username     TEXT,
+    operation_id TEXT,
+    opened_at    INTEGER NOT NULL
+  );
+`
+
+// `false` = banco ainda vazio (outro processo o está criando, ou caiu antes do schema).
+// Um banco com tabelas e sem a nossa versão é de outro programa: não se toca.
+function hasSchema(db: Database.Database): boolean {
+  const version = db.pragma('user_version', { simple: true })
+  if (version === SCHEMA_VERSION) return true
+  if (version !== 0) throw new Refused('versão desconhecida do banco')
+  if (db.prepare('SELECT 1 FROM sqlite_master').get()) throw new Refused('banco de outro programa')
+  return false
+}
+
+// ─── Conexões ─────────────────────────────────────────────────────────────────
+
+const IDLE_MS = 5000
+const BUSY_MS = 5000
+
+interface Connection {
+  db: Database.Database
+  timer: NodeJS.Timeout | undefined
+  // Chamadas em andamento: uma pode acontecer dentro de outra.
+  depth: number
+}
+
+// Em `globalThis` pelo mesmo motivo do estado do build (`lib/rebuild.ts`): uma variável de
+// módulo pode existir em mais de uma cópia no mesmo processo. Só a conexão fica aqui: a classe
+// do erro é de cada cópia do módulo, e o `instanceof` falharia se os métodos também ficassem.
+const CACHE_KEY = Symbol.for('vault-viewer.history')
+type GlobalWithCache = typeof globalThis & { [CACHE_KEY]?: Map<string, Connection> }
+const connections = (): Map<string, Connection> =>
+  ((globalThis as GlobalWithCache)[CACHE_KEY] ??= new Map<string, Connection>())
+
+type Mode = 'write' | 'read'
+const keyOf = (mode: Mode, vaultPath: string): string => `${mode}:${path.resolve(vaultPath)}`
+
+function connect(file: string, mode: Mode): Database.Database | null {
+  const readonly = mode === 'read'
+  const db = new Database(file, { readonly, fileMustExist: readonly, timeout: BUSY_MS })
+  try {
+    let ready = hasSchema(db)
+    if (!readonly) {
+      db.pragma('journal_mode = DELETE')
+      db.pragma('foreign_keys = ON')
+      // Confere de novo já com a trava: dois processos podem criar o banco ao mesmo tempo.
+      if (!ready) {
+        db.transaction(() => {
+          if (hasSchema(db)) return
+          db.exec(SCHEMA)
+          db.pragma(`user_version = ${SCHEMA_VERSION}`)
+        }).immediate()
+        ready = true
+      }
+    }
+    if (ready) return db
+  } catch (e) {
+    closeQuietly(db)
+    throw e
+  }
+  closeQuietly(db)
+  return null
+}
+
+function closeQuietly(db: Database.Database): void {
+  try {
+    db.close()
+  } catch {
+    /* nada a fazer: quem chamou já tem o resultado, ou o erro original */
+  }
+}
+
+function drop(key: string): void {
+  const c = connections().get(key)
+  if (!c) return
+  connections().delete(key)
+  clearTimeout(c.timer)
+  closeQuietly(c.db)
+}
+
+function withConnection<T>(key: string, open: () => Database.Database | null, fn: (db: Database.Database) => T): T | null {
+  let c = connections().get(key)
+  if (!c) {
+    const db = guarded(open)
+    if (!db) return null
+    c = { db, timer: undefined, depth: 0 }
+    connections().set(key, c)
+  }
+  clearTimeout(c.timer)
+  c.depth++
+  let failed = false
+  try {
+    return fn(c.db)
+  } catch (e) {
+    // Depois de um erro do banco a próxima chamada abre de novo: o arquivo pode ter sido
+    // trocado ou ter saído do lugar.
+    failed = e instanceof HistoryUnavailable
+    throw e
+  } finally {
+    c.depth--
+    if (c.depth === 0) {
+      if (failed) {
+        drop(key)
+      } else {
+        c.timer = setTimeout(() => drop(key), IDLE_MS)
+        c.timer.unref()
+      }
+    }
+  }
+}
+
+// Uma transação que já nasce com a trava de escrita. O erro de `fn` sai como veio; o de abrir
+// ou fechar a transação, como `HistoryUnavailable`.
+function transact<T>(db: Database.Database, fn: () => T): T {
+  let own: { error: unknown } | undefined
+  try {
+    return db.transaction(() => {
+      try {
+        return fn()
+      } catch (error) {
+        own = { error }
+        throw error
+      }
+    }).immediate()
+  } catch (e) {
+    if (own && own.error === e) throw e
+    throw new HistoryUnavailable(e)
+  }
+}
+
+/**
+ * Roda `fn` com o histórico aberto para gravar, criando o banco se faltar. Síncrono: `h` não
+ * vale depois que `fn` volta. A chamada inteira é uma transação: gravar 20 notas numa chamada
+ * custa um commit, não 20, e nada muda no banco entre uma leitura e a gravação que depende
+ * dela. Se `fn` lança, nada do que ela gravou fica; um erro que ela mesma pega desfaz só o
+ * método que falhou. Erro do banco sai como `HistoryUnavailable`; o de `fn`, como veio.
+ */
+export function withHistory<T>(vaultPath: string, fn: (h: HistoryDb) => T): T {
+  const open = () => connect(existingFile(vaultPath) ?? prepareNewFile(vaultPath), 'write')
+  // Aberto para gravar, `connect` nunca devolve null.
+  return withConnection(keyOf('write', vaultPath), open, db => transact(db, () => fn(apiOf(db)))) as T
+}
+
+/**
+ * Como `withHistory`, só para ler: não cria nem grava nada. `null` = o vault não tem histórico.
+ * Se um processo caiu no meio de um commit, o journal que sobrou só pode ser desfeito por quem
+ * grava: até o próximo `withHistory` (a varredura, no máximo), a leitura é `HistoryUnavailable`.
+ */
+export function readHistory<T>(vaultPath: string, fn: (h: HistoryDb) => T): T | null {
+  const open = () => {
+    const file = existingFile(vaultPath)
+    return file === null ? null : connect(file, 'read')
+  }
+  return withConnection(keyOf('read', vaultPath), open, db => fn(apiOf(db)))
+}
+
+/** Fecha as conexões do vault, ou todas. */
+export function closeHistory(vaultPath?: string): void {
+  const keys = vaultPath === undefined ? [...connections().keys()] : [keyOf('write', vaultPath), keyOf('read', vaultPath)]
+  for (const key of keys) drop(key)
+}
+
+// ─── Consultas ────────────────────────────────────────────────────────────────
+
+interface NoteRow {
+  id: number
+  path: string
+}
+
+interface IntentRow {
+  id: number
+  path: string
+  hash: string
+  source: VersionSource
+  username: string | null
+  operationId: string | null
+}
+
+type Meta = Pick<HistoryVersion, 'source' | 'username' | 'operationId'>
+
+const EXTERNAL: Meta = { source: 'external', username: null, operationId: null }
+
+const apis = new WeakMap<Database.Database, HistoryDb>()
+
+function apiOf(db: Database.Database): HistoryDb {
+  let api = apis.get(db)
+  if (!api) {
+    api = guarded(() => createApi(db))
+    apis.set(db, api)
+  }
+  return api
+}
+
+function createApi(db: Database.Database): HistoryDb {
+  const VERSION = `SELECT id, note_id AS noteId, path, hash, at, source, username, operation_id AS operationId FROM versions`
+  const INTENT = `SELECT id, path, hash, source, username, operation_id AS operationId FROM intents`
+  const LAST_ID = 'SELECT MAX(id) FROM versions WHERE note_id = n.id'
+
+  const noteByPath = db.prepare<[string], NoteRow>('SELECT id, path FROM notes WHERE path = ?')
+  const addNote = db.prepare<[string], NoteRow>('INSERT INTO notes (path) VALUES (?) RETURNING id, path')
+  const moveNote = db.prepare<[string, number]>('UPDATE notes SET path = ? WHERE id = ?')
+  const putStat = db.prepare<[number | null, number | null, number | null, number]>(
+    'UPDATE notes SET mtime_ms = ?, ctime_ms = ?, size = ? WHERE id = ?',
+  )
+  const lastOf = db.prepare<[number], HistoryVersion>(`${VERSION} WHERE note_id = ? ORDER BY id DESC LIMIT 1`)
+  const before = db.prepare<[number, number, number], HistoryVersion>(
+    `${VERSION} WHERE note_id = ? AND id < ? ORDER BY id DESC LIMIT ?`,
+  )
+  const versionById = db.prepare<[number], HistoryVersion>(`${VERSION} WHERE id = ?`)
+  const addVersion = db.prepare(
+    `INSERT INTO versions (note_id, path, hash, at, source, username, operation_id)
+     VALUES (@noteId, @path, @hash, @at, @source, @username, @operationId)`,
+  )
+  const hasBlob = db.prepare<[string]>('SELECT 1 FROM blobs WHERE hash = ?')
+  const addBlob = db.prepare<[string, Buffer]>('INSERT INTO blobs (hash, data) VALUES (?, ?)')
+  const blob = db.prepare<[string], { data: Buffer }>('SELECT data FROM blobs WHERE hash = ?')
+  const dropOrphanBlob = db.prepare<[{ hash: string }]>(
+    `DELETE FROM blobs WHERE hash = @hash
+       AND NOT EXISTS (SELECT 1 FROM versions WHERE hash = @hash)
+       AND NOT EXISTS (SELECT 1 FROM intents WHERE hash = @hash)`,
+  )
+  const addIntent = db.prepare(
+    `INSERT INTO intents (path, hash, source, username, operation_id, opened_at)
+     VALUES (@path, @hash, @source, @username, @operationId, @openedAt)`,
+  )
+  const intentById = db.prepare<[number], IntentRow>(`${INTENT} WHERE id = ?`)
+  const intentFor = db.prepare<[string, string], IntentRow>(
+    `${INTENT} WHERE path = ? AND hash = ? ORDER BY id DESC LIMIT 1`,
+  )
+  const staleIntents = db.prepare<[number], IntentRow>(`${INTENT} WHERE opened_at < ?`)
+  const dropIntent = db.prepare<[number]>('DELETE FROM intents WHERE id = ?')
+  const dropIntentsFor = db.prepare<[string, string]>('DELETE FROM intents WHERE path = ? AND hash = ?')
+  const liveNotes = db.prepare<[], { noteId: number; path: string; hash: string; mtimeMs: number | null; ctimeMs: number; size: number }>(
+    `SELECT n.id AS noteId, n.path, v.hash, n.mtime_ms AS mtimeMs, n.ctime_ms AS ctimeMs, n.size
+       FROM notes n JOIN versions v ON v.id = (${LAST_ID})
+      WHERE v.hash IS NOT NULL ORDER BY n.id`,
+  )
+  const deletedNotes = db.prepare<[], { path: string; at: number; versionId: number }>(
+    `SELECT n.path, v.at, (SELECT MAX(id) FROM versions WHERE note_id = n.id AND hash IS NOT NULL) AS versionId
+       FROM notes n JOIN versions v ON v.id = (${LAST_ID})
+      WHERE v.hash IS NULL ORDER BY v.id DESC`,
+  )
+
+  const last = (p: string): HistoryVersion | null => {
+    const note = noteByPath.get(p)
+    return (note && lastOf.get(note.id)) ?? null
+  }
+
+  const saveBlob = (bytes: Buffer): string => {
+    const hash = createHash('sha256').update(bytes).digest('hex')
+    if (!hasBlob.get(hash)) addBlob.run(hash, deflateSync(bytes))
+    return hash
+  }
+
+  const metaOf = (m: VersionMeta): Meta => ({
+    source: m.source,
+    username: m.username ?? null,
+    operationId: m.operationId ?? null,
+  })
+
+  // As funções daqui até `writes` rodam sempre dentro de uma transação.
+
+  // O stat guardado era do conteúdo anterior: sem ele, a varredura relê o arquivo. É o que
+  // corrige sozinho uma confirmação que chega depois de outra edição já vista.
+  const insert = (note: NoteRow, hash: string | null, at: number, meta: Meta): HistoryVersion => {
+    putStat.run(null, null, null, note.id)
+    const { source, username, operationId } = meta
+    const row = { noteId: note.id, path: note.path, hash, at: Math.trunc(at), source, username, operationId }
+    return { id: Number(addVersion.run(row).lastInsertRowid), ...row }
+  }
+
+  const append = (p: string, hash: string, at: number, meta: Meta): HistoryVersion | null => {
+    if (last(p)?.hash === hash) return null
+    return insert(noteByPath.get(p) ?? addNote.get(p)!, hash, at, meta)
+  }
+
+  // Um conteúdo visto no disco sem se saber quem o gravou. Se uma escrita do app o anunciou e
+  // ainda não confirmou (o processo caiu, ou é outro processo), a versão é dela. Duas intenções
+  // iguais: vale a mais nova, e as duas se fecham.
+  const observe = (p: string, bytes: Buffer, at: number, meta: Meta): HistoryVersion | null => {
+    const hash = saveBlob(bytes)
+    const intent = intentFor.get(p, hash)
+    const v = append(p, hash, at, intent ?? meta)
+    if (v && intent) dropIntentsFor.run(p, hash)
+    return v
+  }
+
+  const markDeleted = (p: string, at: number): void => {
+    const note = noteByPath.get(p)
+    if (note && lastOf.get(note.id)?.hash) insert(note, null, at, EXTERNAL)
+  }
+
+  const discard = (intent: IntentRow): void => {
+    dropIntent.run(intent.id)
+    dropOrphanBlob.run({ hash: intent.hash })
+  }
+
+  // Dentro do `withHistory` é um savepoint da transação dele: um método entra inteiro ou não entra.
+  const writes = <T>(fn: () => T): T => guarded(() => transact(db, fn))
+
+  return {
+    last: p => guarded(() => last(p)),
+
+    record: (p, bytes, meta, at = Date.now()) =>
+      writes(() => {
+        // `baseline` também é a varredura olhando o disco, só que pela primeira vez.
+        if (meta.source === 'external' || meta.source === 'baseline') return observe(p, bytes, at, metaOf(meta))
+        return append(p, saveBlob(bytes), at, metaOf(meta))
+      }),
+
+    openIntent: (p, beforeBytes, after, meta) =>
+      writes(() => {
+        const now = Date.now()
+        if (beforeBytes) observe(p, beforeBytes, now, EXTERNAL)
+        else markDeleted(p, now)
+        const row = { path: p, hash: saveBlob(after), openedAt: now, ...metaOf(meta) }
+        return Number(addIntent.run(row).lastInsertRowid)
+      }),
+
+    confirmIntent: id =>
+      writes(() => {
+        const intent = intentById.get(id)
+        if (!intent) return
+        append(intent.path, intent.hash, Date.now(), intent)
+        dropIntent.run(id)
+      }),
+
+    cancelIntent: id =>
+      writes(() => {
+        const intent = intentById.get(id)
+        if (intent) discard(intent)
+      }),
+
+    dropStaleIntents: olderThan =>
+      writes(() => {
+        for (const intent of staleIntents.all(olderThan)) discard(intent)
+      }),
+
+    markDeleted: (p, at = Date.now()) => writes(() => markDeleted(p, at)),
+
+    rename: (from, to, at = Date.now()) =>
+      writes(() => {
+        const note = noteByPath.get(from)
+        const hash = note && lastOf.get(note.id)?.hash
+        if (!hash || noteByPath.get(to)) return false
+        moveNote.run(to, note.id)
+        insert({ id: note.id, path: to }, hash, at, EXTERNAL)
+        return true
+      }),
+
+    live: () =>
+      guarded(() =>
+        liveNotes.all().map(({ noteId, path: p, hash, mtimeMs, ctimeMs, size }) => ({
+          noteId,
+          path: p,
+          hash,
+          stat: mtimeMs === null ? null : { mtimeMs, ctimeMs, size },
+        })),
+      ),
+
+    setStat: (p, stat) =>
+      writes(() => {
+        const note = noteByPath.get(p)
+        if (note) putStat.run(stat.mtimeMs, stat.ctimeMs, stat.size, note.id)
+      }),
+
+    versions: (p, { limit, before: from = Number.MAX_SAFE_INTEGER }) =>
+      guarded(() => {
+        const note = noteByPath.get(p)
+        // Uma a mais que a página: diz se existe a seguinte.
+        const rows = note ? before.all(note.id, from, limit + 1) : []
+        const page = rows.slice(0, limit)
+        return { versions: page, next: rows.length > limit ? page[page.length - 1].id : null }
+      }),
+
+    version: id => guarded(() => versionById.get(id) ?? null),
+
+    previous: v => guarded(() => before.get(v.noteId, v.id, 1) ?? null),
+
+    content: hash =>
+      guarded(() => {
+        const row = blob.get(hash)
+        if (!row) throw new Refused('conteúdo ausente do banco')
+        return inflateSync(row.data)
+      }),
+
+    deleted: () => guarded(() => deletedNotes.all()),
+  }
+}
