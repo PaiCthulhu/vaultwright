@@ -389,7 +389,7 @@ export const ptBR: Record<string, string> = {
   'history.differs': 'diferente do outro lado',
   'history.deletedEmpty': 'Nenhuma nota apagada. Uma apagada fora do app aparece aqui depois da próxima leitura do vault.',
   'history.noCurrent': 'Esta nota não está mais no vault.',
-  'history.raw': 'As propriedades desta nota não podem ser lidas. Este é o texto dela.',
+  'history.raw': 'Não dá para mostrar esta versão da nota formatada. Este é o texto dela.',
   'history.restore': 'Restaurar esta versão',
   'history.recover': 'Recuperar a nota',
   'history.undoOperation': 'Desfazer a operação…',

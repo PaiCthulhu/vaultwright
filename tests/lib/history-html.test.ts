@@ -97,6 +97,42 @@ describe('inertHtml', () => {
     })
   })
 
+  // Cada leitura do HTML come a primeira quebra de linha destes blocos.
+  describe('as linhas em branco no começo de um bloco', () => {
+    it.each(['pre', 'textarea', 'listing'])('<%s> fica com todas, e o resto formatado', tag => {
+      const html = `<p><b>a</b></p><${tag}>${'\n'.repeat(9)}x</${tag}>`
+      const out = dom(html)
+      expect(out.querySelector(tag)!.textContent).toBe('\n'.repeat(8) + 'x')
+      expect(out.querySelector('b')).not.toBeNull()
+    })
+
+    it.each([
+      ['o que vinha antes delas saiu', '<pre><script>x</script>\n\n\n\n\n\nx</pre>'],
+      ['num elemento do SVG, que não perde a quebra', '<svg><textarea>\n\nx</textarea></svg>'],
+      ['dentro de um elemento do bloco', '<pre><b>\n\nx</b></pre>'],
+    ])('%s', (_, html) => {
+      const want = document.createElement('div')
+      want.innerHTML = html
+      const out = dom(html + '<i>fim</i>')
+      expect(out.querySelector('i')).not.toBeNull()
+      expect(out.textContent!.replace('fim', '')).toBe(want.textContent!.replace(/^x\n/, '\n'))
+    })
+
+    it('um `<template>`, que nada mostra, sai', () => {
+      const out = dom(`<b>a</b><template><pre>${'\n'.repeat(9)}x</pre></template>`)
+      expect(out.innerHTML).toBe('<b>a</b>')
+    })
+
+    it('não abrem caminho para o que só aparece na segunda leitura', () => {
+      const trick = '<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;img src=1 name=createElement onerror=x()&gt;"></table></mtext></math>'
+      for (const html of [`<pre>${'\n'.repeat(9)}${trick}</pre>`, `<pre>${'\n'.repeat(9)}</pre>${trick}`, trick.replace('<style>', '<style><pre>\n\n\n')]) {
+        expect(dom(html).querySelector('[onerror], [name]')).toBeNull()
+        const once = inertHtml(html, k => k)
+        expect(inertHtml(once, k => k)).toBe(once)
+      }
+    })
+  })
+
   it('mídia não toca sozinha', () => {
     expect(dom('<video src="x" autoplay></video>').innerHTML).toBe('<video src="x" inert=""></video>')
   })
