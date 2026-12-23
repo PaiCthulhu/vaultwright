@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { spawn } from 'child_process'
-import { randomBytes } from 'crypto'
+import { createHash, randomBytes } from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { setImmediate as tick } from 'timers/promises'
+import { deflateSync } from 'zlib'
 import Database from 'better-sqlite3'
 import {
   HistoryUnavailable,
@@ -14,6 +15,7 @@ import {
   withHistory,
   type HistoryDb,
   type HistoryVersion,
+  type OperationFile,
 } from '@/lib/history-store'
 
 const NOTE = 'Notes/My Note'
@@ -21,6 +23,7 @@ const EXT = { source: 'external' } as const
 const APP = { source: 'app', username: 'ana' } as const
 const STAT = { mtimeMs: 1700000000000.123, ctimeMs: 1700000000001.5, size: 7 }
 const b = (s: string) => Buffer.from(s, 'utf8')
+const sha = (s: string) => createHash('sha256').update(b(s)).digest('hex')
 
 let root: string
 let vault: string
@@ -544,6 +547,618 @@ describe('conexão', () => {
   })
 })
 
+const op = (operationId: string) => ({ source: 'operation', username: 'ana', operationId }) as const
+const FILES: OperationFile[] = ['base', 'types', 'config']
+const begin = (id: string, base = 'Bases/A.base') =>
+  write(h => h.beginOperation({ id, base, op: { kind: 'delete', key: 'status' }, plan: { kind: 'delete', key: 'status' }, username: 'ana', startedAt: 1000 }))
+const putFiles = (id: string, files = FILES) =>
+  write(h => {
+    for (const f of files) {
+      h.putOperationFile(id, f, 'before', `${f}.x`, b(`${f} antes`))
+      h.putOperationFile(id, f, 'after', `${f}.x`, b(`${f} depois`))
+    }
+  })
+// Uma nota gravada pela operação, do anúncio à confirmação.
+const run = (id: string, note: string, before: string, after: string) =>
+  write(h => h.confirmIntent(h.openIntent(note, b(before), b(after), op(id))))
+const pairs = (id: string) =>
+  write(h => h.operationNotes(id).map(n => [n.path, h.content(n.before).toString(), h.content(n.after).toString()]))
+const finish = (id: string, written: string[] = [], opts: { lost?: boolean; at?: number } = {}) =>
+  write(h => h.finishOperation(id, 'done', { written, ...opts }))
+const isComplete = (id: string) => write(h => h.operation(id))!.complete
+const fileText = (id: string, file: OperationFile) =>
+  write(h => {
+    const f = h.operationFile(id, file)
+    const text = (hash: string | null) => (hash === null ? null : h.content(hash).toString())
+    return f && { ...f, before: text(f.before), after: text(f.after) }
+  })
+
+describe('operações: registro', () => {
+  it('guarda o que foi pedido, e registrar de novo não muda nada', () => {
+    const started = {
+      id: 'op-1', base: 'Bases/A.base', username: 'ana', startedAt: 1000,
+      op: JSON.parse('{"kind":"rename","key":"__proto__","__proto__":"x"}') as Record<string, unknown>,
+      plan: { kind: 'rename', key: '__proto__', to: 'constructor' },
+    }
+    write(h => h.beginOperation(started))
+    write(h => h.beginOperation({ ...started, base: 'Outra.base', username: 'bia', startedAt: 2000 }))
+    const got = write(h => h.operation('op-1'))!
+    expect(got).toMatchObject({ ...started, op: { kind: 'rename' }, finishedAt: null, state: 'running', complete: false })
+    expect(JSON.stringify(got.op)).toBe(JSON.stringify(started.op))
+    expect(write(h => h.operation('nada'))).toBeNull()
+  })
+
+  it('termina, e desfeita só muda de estado, para sempre', () => {
+    begin('op-1')
+    putFiles('op-1')
+    run('op-1', NOTE, 'a', 'b')
+    finish('op-1', [NOTE], { at: 5000 })
+    const done = write(h => h.operation('op-1'))
+    expect(done).toMatchObject({ state: 'done', finishedAt: 5000, complete: true })
+    write(h => h.finishOperation('op-1', 'undone'))
+    finish('op-1', ['Outra'], { at: 9500 })
+    expect(write(h => h.operation('op-1'))).toEqual({ ...done, state: 'undone' })
+    finish('nada')
+    expect(write(h => h.operations())).toHaveLength(1)
+  })
+
+  it('operations: da mais nova para a mais velha pela ordem de registro, por base e com limite', () => {
+    for (const [id, base] of [['1', 'A.base'], ['2', 'B.base'], ['3', 'A.base'], ['__proto__', 'a.base']]) begin(id, base)
+    const ids = (opts?: { base?: string; limit?: number }) => write(h => h.operations(opts)).map(o => o.id)
+    expect(ids()).toEqual(['__proto__', '3', '2', '1'])
+    expect(ids({ base: 'A.base' })).toEqual(['3', '1'])
+    expect(ids({ base: 'A.base', limit: 1 })).toEqual(['3'])
+    expect(ids({ limit: 2 })).toEqual(['__proto__', '3'])
+  })
+
+  it('readHistory lê tudo e não registra nada', () => {
+    begin('op-1')
+    putFiles('op-1')
+    run('op-1', NOTE, 'a', 'b')
+    closeHistory()
+    expect(readHistory(vault, h => [h.operations().length, h.operationNotes('op-1').length, h.operationFile('op-1', 'base')?.path]))
+      .toEqual([1, 1, 'base.x'])
+    unavailable(() => readHistory(vault, h => h.finishOperation('op-1', 'done', { written: [NOTE] })))
+    expect(write(h => h.operation('op-1'))!.state).toBe('running')
+  })
+})
+
+describe('operações: o par de cada nota', () => {
+  it('entra pela confirmação, e só com ela', () => {
+    const id = write(h => h.openIntent(NOTE, b('a'), b('b'), op('op-1')))
+    expect(pairs('op-1')).toEqual([])
+    write(h => h.confirmIntent(id))
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'b']])
+    expect(write(h => h.operationNotes('op-1'))[0]).toMatchObject({ noteId: all()[0].noteId, deleted: false })
+  })
+
+  it.each(['external', 'baseline'] as const)('entra pela varredura (%s), e a confirmação atrasada não o muda', source => {
+    const id = write(h => h.openIntent(NOTE, b('a'), b('b'), op('op-1')))
+    write(h => h.record(NOTE, b('b'), { source }))
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'b']])
+    write(h => h.record(NOTE, b('c'), EXT))
+    write(h => h.confirmIntent(id))
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'b']])
+  })
+
+  it('confirmação atrasada, com edição externa no meio: o antes é o da operação', () => {
+    const id = write(h => h.openIntent(NOTE, b('a'), b('b'), op('op-1')))
+    write(h => h.record(NOTE, b('c'), EXT))
+    write(h => h.confirmIntent(id))
+    expect(texts()).toEqual(['a', 'c', 'b'])
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'b']])
+  })
+
+  it('segunda gravação na mesma operação: o primeiro antes e o último depois', () => {
+    run('op-1', NOTE, 'a', 'b')
+    run('op-1', NOTE, 'por fora', 'c')
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'c']])
+  })
+
+  it('as duas gravações confirmadas fora de ordem dão o mesmo par', () => {
+    const first = write(h => h.openIntent(NOTE, b('a'), b('b'), op('op-1')))
+    write(h => h.record(NOTE, b('por fora'), EXT))
+    run('op-1', NOTE, 'por fora', 'c')
+    write(h => h.confirmIntent(first))
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'c']])
+  })
+
+  it('cancelada, de outra origem ou sem o arquivo de antes: nenhum par', () => {
+    write(h => h.cancelIntent(h.openIntent(NOTE, b('a'), b('b'), op('op-1'))))
+    write(h => h.confirmIntent(h.openIntent(NOTE, b('a'), b('c'), { ...op('op-1'), source: 'undo' })))
+    write(h => h.confirmIntent(h.openIntent('Nova', null, b('d'), op('op-1'))))
+    expect(pairs('op-1')).toEqual([])
+  })
+
+  it('cada operação tem os seus pares, e a nota __proto__ é uma nota comum', () => {
+    run('op-1', '__proto__', 'a', 'b')
+    run('op-2', '__proto__', 'b', 'c')
+    expect(pairs('op-1')).toEqual([['__proto__', 'a', 'b']])
+    expect(pairs('op-2')).toEqual([['__proto__', 'b', 'c']])
+  })
+
+  it('nota renomeada e depois apagada: o caminho de hoje e a marca', () => {
+    run('op-1', NOTE, 'a', 'b')
+    write(h => h.rename(NOTE, 'Notes/Outro'))
+    expect(write(h => h.operationNotes('op-1'))).toMatchObject([{ path: 'Notes/Outro', deleted: false }])
+    write(h => h.markDeleted('Notes/Outro'))
+    expect(write(h => h.operationNotes('op-1'))).toMatchObject([{ path: 'Notes/Outro', deleted: true }])
+    expect(pairs('op-1')).toEqual([['Notes/Outro', 'a', 'b']])
+  })
+
+  it('renomeada antes da confirmação: o par vai para a mesma nota', () => {
+    const id = write(h => h.openIntent(NOTE, b('a'), b('b'), op('op-1')))
+    write(h => h.rename(NOTE, 'Notes/Outro'))
+    write(h => h.confirmIntent(id))
+    expect(pairs('op-1')).toEqual([['Notes/Outro', 'a', 'b']])
+  })
+
+  const isMixed = () => write(h => h.operationNotes('op-1')).map(n => n.mixed)
+
+  it('gravada de novo a partir do que a operação deixou: não é mixed', () => {
+    run('op-1', NOTE, 'a', 'b')
+    expect(isMixed()).toEqual([false])
+    run('op-1', NOTE, 'b', 'c')
+    expect(isMixed()).toEqual([false])
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'c']])
+  })
+
+  it.each(['confirmação', 'varredura'])('editada por fora entre duas gravações, a segunda pela %s: mixed, e continua assim', how => {
+    run('op-1', NOTE, 'a', 'b')
+    write(h => {
+      const id = h.openIntent(NOTE, b('por fora'), b('c'), op('op-1'))
+      if (how === 'confirmação') h.confirmIntent(id)
+      else h.record(NOTE, b('c'), EXT)
+    })
+    expect(isMixed()).toEqual([true])
+    run('op-1', NOTE, 'c', 'd')
+    expect(isMixed()).toEqual([true])
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'd']])
+  })
+
+  it('a primeira gravação ficou sem decidir, e quem continuou gravou a partir de uma edição: vale o antes da primeira', () => {
+    // a → b e o processo caiu; alguém editou para x; Continuar gravou x → c.
+    write(h => h.openIntent(NOTE, b('a'), b('b'), op('op-1')))
+    run('op-1', NOTE, 'x', 'c')
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'c']])
+    expect(isMixed()).toEqual([true])
+  })
+
+  it('o mesmo, com a segunda fechada pela varredura e o mesmo depois', () => {
+    write(h => h.openIntent(NOTE, b('a'), b('b'), op('op-1')))
+    write(h => h.openIntent(NOTE, b('x'), b('b'), op('op-1')))
+    write(h => h.record(NOTE, b('b'), EXT))
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'b']])
+    expect(isMixed()).toEqual([true])
+    expect(sql('SELECT id FROM intents')).toEqual([])
+  })
+
+  it('duas sem decidir antes da que gravou: vale a mais velha', () => {
+    write(h => h.openIntent(NOTE, b('a'), b('b'), op('op-1')))
+    write(h => h.openIntent(NOTE, b('x'), b('c'), op('op-1')))
+    run('op-1', NOTE, 'x', 'd')
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'd']])
+    expect(isMixed()).toEqual([true])
+  })
+
+  it('caiu antes de gravar, e quem continuou partiu do mesmo antes: não é mixed, e nada fica por decidir', () => {
+    write(h => h.openIntent(NOTE, b('a'), b('b'), op('op-1')))
+    run('op-1', NOTE, 'a', 'c')
+    expect(pairs('op-1')).toEqual([[NOTE, 'a', 'c']])
+    expect(isMixed()).toEqual([false])
+    expect(sql('SELECT id FROM intents')).toEqual([])
+  })
+})
+
+describe('operações: arquivos e complete', () => {
+  it('guarda os dois lados, e null é o arquivo que não existe', () => {
+    write(h => {
+      h.putOperationFile('op-1', 'types', 'before', '.obsidian/types.json', null)
+      h.putOperationFile('op-1', 'types', 'after', '.obsidian/types.json', Buffer.alloc(0))
+    })
+    expect(fileText('op-1', 'types')).toEqual({ path: '.obsidian/types.json', before: null, after: '' })
+    expect(write(h => h.operationFile('op-1', 'base'))).toBeNull()
+  })
+
+  // As rodadas do arquivo de configuração de uma operação terminada, com o resto guardado.
+  const config = (...steps: ['before' | 'after', Buffer | null][]) => {
+    begin('op-1')
+    putFiles('op-1', ['base', 'types'])
+    write(h => {
+      for (const [side, bytes] of steps) h.putOperationFile('op-1', 'config', side, 'c', bytes)
+    })
+    finish('op-1')
+  }
+
+  it('outra rodada: vale o primeiro antes e o último depois', () => {
+    config(['before', b('a')], ['after', b('b')], ['before', b('b')], ['after', b('c')])
+    expect(fileText('op-1', 'config')).toEqual({ path: 'c', before: 'a', after: 'c' })
+    expect(isComplete('op-1')).toBe(true)
+    // O depois trocado não fica no banco sem dono.
+    expect(sql(`SELECT hash FROM blobs WHERE hash = '${sha('b')}'`)).toEqual([])
+  })
+
+  it.each([
+    ['editado', b('por fora')],
+    ['apagado', null],
+    ['de volta ao antes', b('a')],
+  ])('arquivo %s entre as rodadas: a operação nunca mais é complete', (_name, bytes) => {
+    config(['before', b('a')], ['after', b('b')], ['before', bytes], ['after', b('d')], ['before', b('d')], ['after', b('d')])
+    expect(fileText('op-1', 'config')).toEqual({ path: 'c', before: 'a', after: 'd' })
+    expect(isComplete('op-1')).toBe(false)
+  })
+
+  it.each([['a', true], ['b', false]])('a rodada caiu sem guardar o depois, e a seguinte achou "%s": complete %s', (found, complete) => {
+    config(['before', b('a')], ['before', b(found)], ['after', b('c')])
+    expect(fileText('op-1', 'config')).toEqual({ path: 'c', before: 'a', after: 'c' })
+    expect(isComplete('op-1')).toBe(complete)
+  })
+
+  it('a segunda rodada caiu entre o antes e o depois: o depois da primeira não vale mais como o final', () => {
+    config(['before', b('a')], ['after', b('b')])
+    expect(isComplete('op-1')).toBe(true)
+    const again = (side: 'before' | 'after', text: string) => write(h => h.putOperationFile('op-1', 'config', side, 'c', b(text)))
+    again('before', 'b')
+    expect(isComplete('op-1')).toBe(false)
+    // O hash antigo continua lá para a comparação da rodada seguinte.
+    again('before', 'b')
+    again('after', 'c')
+    expect(fileText('op-1', 'config')).toEqual({ path: 'c', before: 'a', after: 'c' })
+    expect(isComplete('op-1')).toBe(true)
+  })
+
+  it('um depois novo sem o antes da rodada dele: não é complete', () => {
+    config(['before', b('a')], ['after', b('b')], ['after', b('c')])
+    expect(isComplete('op-1')).toBe(false)
+  })
+
+  it('o antes que faltou não se completa com o da rodada seguinte', () => {
+    config(['after', b('b')], ['before', b('b')], ['after', b('b')])
+    expect(fileText('op-1', 'config')).toEqual({ path: 'c', before: null, after: 'b' })
+    expect(isComplete('op-1')).toBe(false)
+  })
+
+  it('cancelar uma intenção não tira o conteúdo que um arquivo usa', () => {
+    putFiles('op-1', ['base'])
+    write(h => h.cancelIntent(h.openIntent(NOTE, null, b('base antes'), APP)))
+    write(h => h.cancelIntent(h.openIntent(NOTE, null, b('base depois'), APP)))
+    expect(fileText('op-1', 'base')).toMatchObject({ before: 'base antes', after: 'base depois' })
+  })
+
+  it('complete: só terminada, com um par por nota gravada e os três arquivos inteiros', () => {
+    begin('op-1')
+    run('op-1', 'A', 'a', 'b')
+    run('op-1', 'A', 'b', 'c')
+    putFiles('op-1', ['base', 'types'])
+    write(h => h.putOperationFile('op-1', 'config', 'before', 'c', null))
+    finish('op-1', ['A', 'A'])
+    expect(isComplete('op-1')).toBe(false)
+    write(h => h.putOperationFile('op-1', 'config', 'after', 'c', null))
+    expect(isComplete('op-1')).toBe(true)
+    finish('op-1', ['A', 'B'])
+    expect(isComplete('op-1')).toBe(false)
+    run('op-1', 'B', 'a', 'b')
+    expect(isComplete('op-1')).toBe(true)
+    expect(write(h => h.operations())[0].complete).toBe(true)
+  })
+
+  it('em andamento não é complete, e uma abandonada pode ser', () => {
+    begin('op-1')
+    putFiles('op-1')
+    expect(isComplete('op-1')).toBe(false)
+    write(h => h.finishOperation('op-1', 'abandoned', { written: [] }))
+    expect(write(h => h.operation('op-1'))).toMatchObject({ state: 'abandoned', complete: true })
+  })
+
+  // Uma operação terminada, com os arquivos guardados e a nota A gravada.
+  const finished = () => {
+    begin('op-1')
+    putFiles('op-1')
+    run('op-1', 'A', 'a', 'b')
+    finish('op-1', ['A'])
+    expect(isComplete('op-1')).toBe(true)
+  }
+  const expire = () => write(h => h.dropStaleIntents(Date.now() + 1000))
+
+  it('escrita anunciada e ainda não decidida: não é complete, nem numa nota que já tem par', () => {
+    finished()
+    write(h => h.openIntent('B', b('a'), b('b'), op('op-1')))
+    expect(isComplete('op-1')).toBe(false)
+    write(h => h.record('B', b('b'), EXT))
+    expect(isComplete('op-1')).toBe(true)
+    const again = write(h => h.openIntent('A', b('b'), b('c'), op('op-1')))
+    expect(isComplete('op-1')).toBe(false)
+    write(h => h.cancelIntent(again))
+    expect(isComplete('op-1')).toBe(true)
+  })
+
+  it('intenção que expira sem nada gravado: continua complete, também com a nota renomeada', () => {
+    finished()
+    write(h => h.openIntent('B', b('a'), b('b2'), op('op-1')))
+    write(h => h.rename('B', 'C'))
+    expire()
+    expect(sql('SELECT id FROM intents')).toEqual([])
+    expect(isComplete('op-1')).toBe(true)
+  })
+
+  describe('escrita lenta: a intenção expira antes de a escrita terminar', () => {
+    // A nota A já tem par, e a segunda gravação dela demora mais que o prazo da varredura.
+    const slow = (before = 'b') => {
+      begin('op-1')
+      putFiles('op-1')
+      run('op-1', 'A', 'a', 'b')
+      const id = write(h => h.openIntent('A', b(before), b('c'), op('op-1')))
+      expire()
+      return id
+    }
+    const mixed = () => write(h => h.operationNotes('op-1')).map(n => n.mixed)
+
+    it.each([['b', false], ['x', true]])('a confirmação ainda grava a versão e o par, a partir de "%s": mixed %s', (before, isMixed) => {
+      const id = slow(before)
+      write(h => h.confirmIntent(id))
+      expect(write(h => h.last('A'))).toMatchObject({ hash: sha('c'), source: 'operation', operationId: 'op-1' })
+      expect(pairs('op-1')).toEqual([['A', 'a', 'c']])
+      expect(mixed()).toEqual([isMixed])
+      expect(sql('SELECT id FROM intents')).toEqual([])
+      finish('op-1', ['A'])
+      expect(isComplete('op-1')).toBe(true)
+    })
+
+    it('a varredura seguinte vê o conteúdo antes da confirmação: o par entra do mesmo jeito', () => {
+      const id = slow()
+      expire()
+      write(h => h.record('A', b('c'), EXT))
+      write(h => h.confirmIntent(id))
+      expect(pairs('op-1')).toEqual([['A', 'a', 'c']])
+      expect(texts('A')).toEqual(['a', 'b', 'c'])
+    })
+
+    it('sem escrita, cancelada ou não, a linha sai e a operação é complete', () => {
+      const id = slow()
+      expect(sql('SELECT id FROM intents')).toHaveLength(1)
+      write(h => h.cancelIntent(id))
+      expect(sql('SELECT id FROM intents')).toEqual([])
+      write(h => h.openIntent('A', b('b'), b('d'), op('op-1')))
+      expire()
+      finish('op-1', ['A'])
+      // Quem diz que nada foi gravado é a varredura seguinte.
+      expect(isComplete('op-1')).toBe(false)
+      expire()
+      expect(sql('SELECT id FROM intents')).toEqual([])
+      expect(isComplete('op-1')).toBe(true)
+      // Bem depois, o mesmo conteúdo escrito à mão é uma edição externa.
+      expect(write(h => h.record('A', b('d'), EXT))).toMatchObject({ source: 'external', operationId: null })
+      expect(pairs('op-1')).toEqual([['A', 'a', 'b']])
+    })
+
+    it.each([[true, 'antes'], [false, 'depois']])('a operação termina primeiro (expirou %s, %s do fim) e a varredura não vê a escrita: a confirmação tira o complete, e o cancelamento não', expiredFirst => {
+      begin('op-1')
+      putFiles('op-1')
+      run('op-1', 'A', 'a', 'b')
+      const open = () => write(h => h.openIntent('A', b('b'), b('c'), op('op-1')))
+      const [written, cancelled] = [open(), open()]
+      if (expiredFirst) expire()
+      finish('op-1', ['A'])
+      expect(isComplete('op-1')).toBe(false)
+      expire()
+      write(h => h.cancelIntent(cancelled))
+      write(h => h.confirmIntent(cancelled))
+      expect(isComplete('op-1')).toBe(true)
+      write(h => h.confirmIntent(written))
+      expect(isComplete('op-1')).toBe(false)
+    })
+
+    it('a nota mudou entre a expiração e o fim da operação: não é complete', () => {
+      slow()
+      write(h => h.record('A', b('x'), EXT))
+      finish('op-1', ['A'])
+      expire()
+      expect(sql('SELECT id FROM intents')).toEqual([])
+      expect(isComplete('op-1')).toBe(false)
+    })
+
+    it.each([['A', 'b', ['A', 'a', 'c']], ['B', 'a', ['B', 'a', 'c']]])('a escrita de %s termina e o processo cai: só é complete quando a varredura acha o par', (note, before, expected) => {
+      begin('op-1')
+      putFiles('op-1')
+      run('op-1', 'A', 'a', 'b')
+      write(h => h.openIntent(note, b(before), b('c'), op('op-1')))
+      expire()
+      // Quem continuou achou a nota pronta e terminou, antes de qualquer varredura.
+      finish('op-1', ['A'])
+      expect(isComplete('op-1')).toBe(false)
+      write(h => h.record(note, b('c'), EXT))
+      expire()
+      expect(isComplete('op-1')).toBe(true)
+      expect(pairs('op-1')).toContainEqual(expected)
+    })
+  })
+
+  it.each<[string, (h: HistoryDb) => void]>([
+    ['editada por fora', h => h.record('B', b('x'), EXT)],
+    ['editada por fora e de volta', h => {
+      h.record('B', b('x'), EXT)
+      h.record('B', b('a'), EXT)
+    }],
+    ['apagada', h => h.markDeleted('B')],
+    ['renomeada, vista como apagada mais nova', h => {
+      h.markDeleted('B')
+      h.record('C', b('b2'), EXT)
+    }],
+    ['renomeada, com outra igual à antiga no lugar', h => h.record('C', b('b2'), EXT)],
+  ])('gravou B e caiu, e a nota foi %s: a intenção expira e a operação nunca mais é complete', (_name, edit) => {
+    finished()
+    write(h => h.openIntent('B', b('a'), b('b2'), op('op-1')))
+    write(edit)
+    expect(isComplete('op-1')).toBe(false)
+    expire()
+    expect(sql('SELECT id FROM intents')).toEqual([])
+    expect(isComplete('op-1')).toBe(false)
+    finish('op-1', ['A'])
+    expect(isComplete('op-1')).toBe(false)
+  })
+
+  it.each([['x', false], ['a', true]])('outra operação, a partir de "%s", grava o mesmo depois e fecha a intenção: complete %s', (from, complete) => {
+    finished()
+    write(h => h.openIntent('B', b('a'), b('b2'), op('op-1')))
+    write(h => h.openIntent('B', b(from), b('b2'), op('op-2')))
+    write(h => h.record('B', b('b2'), EXT))
+    expect(sql('SELECT id FROM intents')).toEqual([])
+    expect(isComplete('op-1')).toBe(complete)
+    expect(pairs('op-2')).toEqual([['B', from, 'b2']])
+  })
+
+  it.each([
+    ['x', false, false],
+    ['a', false, true],
+    ['x', true, true],
+  ])('primeira gravação sem decidir, e quem continuou partiu de "%s" (já com par: %s): complete %s', (from, paired, complete) => {
+    begin('op-1')
+    putFiles('op-1')
+    if (paired) run('op-1', 'A', '0', 'a')
+    write(h => h.openIntent('A', b('a'), b('b'), op('op-1')))
+    run('op-1', 'A', from, 'c')
+    finish('op-1', ['A'])
+    expect(isComplete('op-1')).toBe(complete)
+    expect(write(h => h.operationNotes('op-1'))[0].mixed).toBe(from === 'x')
+  })
+
+  it('cada nota gravada precisa do seu par, por mais pares que haja', () => {
+    begin('op-1')
+    putFiles('op-1')
+    for (const n of ['A', 'B', 'C']) run('op-1', n, 'a', 'b')
+    // Pares que a operação não contou não atrapalham, e não cobrem a que falta.
+    finish('op-1', ['A'])
+    expect(isComplete('op-1')).toBe(true)
+    finish('op-1', ['A', '__proto__'])
+    expect(isComplete('op-1')).toBe(false)
+  })
+
+  it('o caminho que conta é o da hora da gravação, também numa nota gravada duas vezes', () => {
+    begin('op-1')
+    putFiles('op-1')
+    const id = write(h => h.openIntent('A', b('a'), b('b'), op('op-1')))
+    write(h => h.rename('A', 'B'))
+    write(h => h.confirmIntent(id))
+    run('op-1', 'B', 'b', 'c')
+    write(h => h.rename('B', 'C'))
+    finish('op-1', ['A', 'B'])
+    expect(isComplete('op-1')).toBe(true)
+    finish('op-1', ['C'])
+    expect(isComplete('op-1')).toBe(false)
+  })
+
+  it('lost não volta atrás, e vale mesmo sem a operação registrada', () => {
+    finish('op-1', [], { lost: true })
+    begin('op-1')
+    putFiles('op-1')
+    finish('op-1')
+    expect(isComplete('op-1')).toBe(false)
+  })
+
+  it('gravada sem o antes: não é complete', () => {
+    finished()
+    write(h => h.confirmIntent(h.openIntent('Nova', null, b('d'), op('op-1'))))
+    expect(isComplete('op-1')).toBe(false)
+  })
+})
+
+// O banco como a versão 1 o criava, com uma nota de duas versões e uma intenção de operação aberta.
+function createV1(at: string): void {
+  fs.mkdirSync(path.join(at, '.vaultwright'), { recursive: true })
+  const db = new Database(historyFile(at))
+  db.exec(`
+    CREATE TABLE blobs (hash TEXT PRIMARY KEY, data BLOB NOT NULL);
+    CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, mtime_ms REAL, ctime_ms REAL, size INTEGER);
+    CREATE TABLE versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, note_id INTEGER NOT NULL REFERENCES notes(id), path TEXT NOT NULL,
+      hash TEXT REFERENCES blobs(hash), at INTEGER NOT NULL, source TEXT NOT NULL, username TEXT, operation_id TEXT
+    );
+    CREATE INDEX versions_note ON versions (note_id, id);
+    CREATE INDEX versions_hash ON versions (hash);
+    CREATE TABLE intents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, hash TEXT NOT NULL REFERENCES blobs(hash),
+      source TEXT NOT NULL, username TEXT, operation_id TEXT, opened_at INTEGER NOT NULL
+    );
+    PRAGMA user_version = 1;
+  `)
+  const hashes = ['um', 'dois', 'três'].map(text => {
+    const hash = sha(text)
+    db.prepare('INSERT INTO blobs VALUES (?, ?)').run(hash, deflateSync(b(text)))
+    return hash
+  })
+  db.prepare('INSERT INTO notes VALUES (1, ?, ?, ?, ?)').run(NOTE, STAT.mtimeMs, STAT.ctimeMs, STAT.size)
+  const add = db.prepare("INSERT INTO versions (note_id, path, hash, at, source) VALUES (1, ?, ?, ?, 'external')")
+  add.run(NOTE, hashes[0], 1)
+  add.run(NOTE, hashes[1], 2)
+  db.prepare("INSERT INTO intents VALUES (7, ?, ?, 'operation', 'ana', 'velha', 3)").run(NOTE, hashes[2])
+  db.close()
+}
+
+describe('banco da versão 1', () => {
+  beforeEach(() => createV1(vault))
+
+  it('a primeira gravação o migra, com tudo o que ele tinha', () => {
+    expect(texts()).toEqual(['um', 'dois'])
+    expect(write(h => h.live())[0].stat).toEqual(STAT)
+    // A intenção antiga não sabe o antes: vira versão, sem par.
+    write(h => h.confirmIntent(7))
+    expect(all()[2]).toMatchObject({ source: 'operation', operationId: 'velha' })
+    expect(pairs('velha')).toEqual([])
+    begin('op-1')
+    run('op-1', NOTE, 'três', 'quatro')
+    run('op-1', NOTE, 'por fora', 'cinco')
+    expect(pairs('op-1')).toEqual([[NOTE, 'três', 'cinco']])
+    expect(write(h => h.operationNotes('op-1'))[0].mixed).toBe(true)
+    expect(sql('PRAGMA user_version')).toEqual([{ user_version: 2 }])
+    expect(sql('PRAGMA foreign_key_check')).toEqual([])
+  })
+
+  it('fica com o mesmo schema de um banco novo', () => {
+    const schema = () => sql<{ name: string }>('SELECT name FROM sqlite_master ORDER BY name').map(({ name }) => [name, sql(`PRAGMA table_info("${name}")`)])
+    write(h => h.live())
+    const migrated = schema()
+    fs.rmSync(historyFile(vault))
+    write(h => h.live())
+    expect(migrated).toEqual(schema())
+  })
+
+  it('readHistory o lê sem mudar o arquivo, e sem operações', () => {
+    const bytes = fs.readFileSync(historyFile(vault))
+    expect(readHistory(vault, h => h.versions(NOTE, { limit: 5 }).versions.map(v => h.content(v.hash!).toString()))).toEqual(['dois', 'um'])
+    expect(readHistory(vault, h => [h.operations(), h.operation('velha'), h.operationNotes('velha'), h.operationFile('velha', 'base')]))
+      .toEqual([[], null, [], null])
+    unavailable(() => readHistory(vault, h => h.beginOperation({ id: 'x', base: '', op: {}, plan: {}, username: '', startedAt: 0 })))
+    closeHistory()
+    expect(fs.readFileSync(historyFile(vault)).equals(bytes)).toBe(true)
+    expect(fs.readdirSync(dir())).toEqual(['history.db'])
+  })
+
+  it('uma leitura já aberta passa a ver as operações quando outro migra', () => {
+    expect(readHistory(vault, h => h.operations())).toEqual([])
+    const reader = connections()[0][1].db
+    begin('op-1')
+    expect(readHistory(vault, h => h.operations())).toHaveLength(1)
+    expect(connections().some(([, c]) => c.db === reader)).toBe(true)
+  })
+
+  it('a migração que falha no meio não deixa nada, e a seguinte passa', () => {
+    const outside = (statement: string) => {
+      closeHistory()
+      const db = new Database(historyFile(vault))
+      db.exec(statement)
+      db.close()
+    }
+    // A última tabela da migração já existe: as anteriores e a coluna nova chegam a ser criadas.
+    outside('CREATE TABLE operation_files (x)')
+    unavailable(() => write(h => h.live()))
+    expect(sql('PRAGMA user_version')).toEqual([{ user_version: 1 }])
+    expect(sql<{ name: string }>("SELECT name FROM sqlite_master WHERE name LIKE 'operation%'")).toEqual([{ name: 'operation_files' }])
+    expect(sql<{ name: string }>('PRAGMA table_info(intents)').map(c => c.name)).not.toContain('before_hash')
+    outside('DROP TABLE operation_files')
+    expect(texts()).toEqual(['um', 'dois'])
+  })
+})
+
 describe('dois processos', () => {
   async function child(...args: string[]) {
     const p = spawn(process.execPath, ['--import', 'tsx', path.join('tests', 'lib', 'history-store-writer.ts'), ...args], {
@@ -570,10 +1185,19 @@ describe('dois processos', () => {
     expect(got.filter(t => t!.startsWith('filho'))).toEqual(Array.from({ length: 50 }, (_, i) => `filho ${i}`))
   }, 60_000)
 
-  it.each(['criando', 'lendo'])('um cria o banco e o outro está %s na mesma hora: nenhum é recusado', async mode => {
+  it.each([
+    ['cria', 'criando'],
+    ['cria', 'lendo'],
+    ['migra', 'migrando'],
+    ['migra', 'lendo'],
+  ])('um %s o banco e o outro está %s na mesma hora: nenhum é recusado', async (action, mode) => {
     const ROUNDS = 60
     const STEP = 40
-    for (let i = 0; i < ROUNDS; i++) fs.mkdirSync(path.join(vault, String(i)))
+    for (let i = 0; i < ROUNDS; i++) {
+      const v = path.join(vault, String(i))
+      if (action === 'migra') createV1(v)
+      else fs.mkdirSync(v)
+    }
     const other = await child('criar', vault, String(ROUNDS), String(STEP))
     const start = Date.now() + 200
     await other.go(String(start))
@@ -582,8 +1206,9 @@ describe('dois processos', () => {
       const v = path.join(vault, String(i))
       while (Date.now() < start + i * STEP);
       try {
-        if (mode === 'criando') withHistory(v, h => h.live())
-        else while (Date.now() < start + (i + 1) * STEP) if (readHistory(v, h => h.live())) break
+        if (mode !== 'lendo') withHistory(v, h => h.live())
+        // Lê até ver o que o outro fez: o banco criado, ou migrado.
+        else while (Date.now() < start + (i + 1) * STEP) if (readHistory(v, h => h.live()) && userVersion(v) === 2) break
       } catch (e) {
         errors.push((e as Error).message)
       }
@@ -591,6 +1216,12 @@ describe('dois processos', () => {
     expect({ errors, other: await other.done }).toEqual({ errors: [], other: { code: 0, err: '' } })
   }, 60_000)
 })
+
+// Pela conexão de leitura que o store já tem aberta.
+function userVersion(at: string): unknown {
+  const c = connections().find(([key]) => key === `read:${path.resolve(at)}`)
+  return c?.[1].db.pragma('user_version', { simple: true })
+}
 
 function connections(): [string, { db: Database.Database; timer: unknown }][] {
   const cache = (globalThis as Record<symbol, unknown>)[Symbol.for('vault-viewer.history')]
