@@ -8,6 +8,11 @@
 // e texto cru do `lib/vaultwright-store.ts`). O que cada operação muda em cada arquivo está em
 // `applyConfig` (`lib/property-ops.ts`) e no `MutableBase`.
 //
+// A exceção é a chave que a operação criou (criar, a cópia do duplicar): desfeita, a propriedade
+// deixa de existir, então sai tudo dela na entrada da base e a declaração que a operação fez no
+// `types.json`, com o que alguém configurou depois; uma configuração que sobrasse a mostraria como
+// linha vazia. O que já havia com esse nome antes volta como era.
+//
 // O resultado é `write` quando algum campo voltou, mesmo que outro tenha ficado; `kept: edited`
 // quando nada voltou porque o que havia para voltar foi editado; `same` quando não há o que voltar
 // (repetir o desfazer dá `same`).
@@ -133,6 +138,27 @@ function finish<S extends { bytes: Buffer | null; text: string; bom: boolean }>(
   return readable(bytes) ? { kind: 'write', bytes } : kept('unsafe')
 }
 
+/** A chave que a operação criou, se criou alguma. */
+const createdKey = (plan: UndoPlan): string | undefined =>
+  plan.kind === 'create' ? plan.key : plan.kind === 'duplicate' ? plan.copy! : undefined
+
+const entriesOf = (o: JObject | undefined, key: string): JEntry[] => (o?.entries ?? []).filter(([k]) => foldKey(k) === foldKey(key))
+
+const sameEntries = (a: JEntry[], b: JEntry[]): boolean =>
+  a.length === b.length && a.every(([k, v], i) => k === b[i][0] && sameValue(v, b[i][1]))
+
+// Deixa a chave, em qualquer grafia, como estava em `before`: fora, quando não estava.
+function resetKey(key: string, before: JObject | undefined, current: JObject, out: Outcome): void {
+  const was = entriesOf(before, key)
+  const now = entriesOf(current, key)
+  if (sameEntries(was, now)) return
+  const at = current.entries.indexOf(now[0])
+  current.entries = current.entries.filter(e => !now.includes(e))
+  if (at >= 0) current.entries.splice(at, 0, ...was)
+  else for (const e of was) putBack(current.entries, before!.entries, e, sameName)
+  out.changed = true
+}
+
 const isOptionOp = (plan: UndoPlan): boolean => plan.kind === 'rename-option' || plan.kind === 'delete-option'
 
 // ─── types.json ───────────────────────────────────────────────────────────────
@@ -156,9 +182,16 @@ export function undoTypes(s: FileSides, plan: UndoPlan): FileUndo {
   let c = objectField(current.tree, 'types')
   if (!c) setField(current.tree, 'types', (c = jObject()))
   const types = c
-  const names = [...new Set([...(b?.entries ?? []), ...(a?.entries ?? [])].map(([k]) => k))]
   const out: Outcome = { changed: false, edited: false }
-  const keys = plan.kind === 'duplicate' ? [plan.copy!] : plan.kind === 'rename' ? [plan.key, plan.to!] : [plan.key]
+  const done = () => finish(current, current.tree!, out, bytes => typeof parseTypes(bytes) !== 'string')
+  const created = createdKey(plan)
+  if (created !== undefined) {
+    // Só a declaração que a operação mudou: a que já servia não é dela.
+    if (!sameEntries(entriesOf(b, created), entriesOf(a, created))) resetKey(created, b, types, out)
+    return done()
+  }
+  const names = [...new Set([...(b?.entries ?? []), ...(a?.entries ?? [])].map(([k]) => k))]
+  const keys = plan.kind === 'rename' ? [plan.key, plan.to!] : [plan.key]
   const folds = new Set(keys.map(foldKey))
   for (const name of names) {
     if (!folds.has(foldKey(name))) continue
@@ -170,7 +203,7 @@ export function undoTypes(s: FileSides, plan: UndoPlan): FileUndo {
     }
     undoField(name, b, a, types, out)
   }
-  return finish(current, current.tree, out, bytes => typeof parseTypes(bytes) !== 'string')
+  return done()
 }
 
 // ─── .vaultwright/properties.json ─────────────────────────────────────────────
@@ -310,30 +343,9 @@ class BaseUndo {
 
   // ─── A entrada da chave ─────────────────────────────────────────────────────
 
-  // A chave que a operação criou (criar, a cópia do duplicar): saem os campos que ela pôs e que
-  // ninguém mudou. O que sobra (uma visibilidade nova, uma lista de opções editada) fica.
+  // A chave que a operação criou: sai a entrada inteira, ou volta a que já havia com esse nome.
   private leaveKey(key: string): void {
-    const left = entryOf(this.after.props, key)
-    const now = entryOf(this.current.props, key)
-    if (!left || !now || entryOf(this.before.props, key)) return
-    if (!isObject(left[1]) || !isObject(now[1])) {
-      if (sameValue(left[1], now[1])) this.drop(now[0])
-      else this.edited()
-      return
-    }
-    for (const [field, value] of left[1].entries) {
-      if (this.ownField(field, value)) undoField(field, undefined, left[1], now[1], this.out)
-    }
-    if (isEmpty(now[1])) this.drop(now[0])
-  }
-
-  // No `mixed`, o "depois" pode ter campo que outra pessoa pôs na chave nova: são da operação o
-  // formato e as opções de um criar, e o que a cópia tem igual à origem.
-  private ownField(field: string, value: JValue): boolean {
-    if (!this.mixed) return true
-    if (this.plan.kind === 'create') return field === 'format' || field === 'options'
-    const source = entryOf(this.after.props, this.plan.key)?.[1]
-    return isObject(source) && sameValue(getField(source, field), value)
+    if (this.current.props) resetKey(key, this.before.props, this.current.props, this.out)
   }
 
   private returnKey(): void {
@@ -479,7 +491,7 @@ class BaseUndo {
 
   private leaveOrder(key: string): void {
     const items = this.current.order
-    if (!items || !this.has(this.after.order, key) || this.has(this.before.order, key)) return
+    if (!items || this.has(this.before.order, key)) return
     for (const v of items.filter(x => isText(x, foldKey(key)))) this.removeItem(items, v)
   }
 

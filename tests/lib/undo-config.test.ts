@@ -228,16 +228,30 @@ describe.each(Object.keys(OPS))('%s', kind => {
 // ─── O mesmo campo editado depois ─────────────────────────────────────────────
 
 describe('types.json: a própria chave editada depois', () => {
-  it.each([
-    ['create', 'nota'], ['retype', 'rating'],
-  ])('%s: o tipo trocado depois fica', (kind, key) => {
-    const s = of(kind)
-    expect(undoTypes(later(s.types, j => void (j.types[key] = 'date')), s.plan)).toEqual({ kind: 'kept', reason: 'edited' })
+  it('retype: o tipo trocado depois fica', () => {
+    const s = of('retype')
+    expect(undoTypes(later(s.types, j => void (j.types.rating = 'date')), s.plan)).toEqual({ kind: 'kept', reason: 'edited' })
   })
 
-  it('duplicate: o tipo da cópia trocado depois fica', () => {
-    const s = of('duplicate')
-    expect(undoTypes(later(s.types, j => void (j.types['status (cópia)'] = 'date')), s.plan)).toEqual({ kind: 'kept', reason: 'edited' })
+  it.each([
+    ['create', 'nota'], ['duplicate', 'status (cópia)'],
+  ])('%s: a declaração da chave criada sai mesmo com o tipo ou a caixa trocados depois', (kind, key) => {
+    const s = of(kind)
+    expect(written(undoTypes(later(s.types, j => void (j.types[key] = 'date')), s.plan))).toEqual(TYPES)
+    expect(written(undoTypes(later(s.types, j => {
+      delete j.types[key]
+      j.types[key.toUpperCase()] = 'date'
+    }), s.plan))).toEqual(TYPES)
+  })
+
+  it('create: a declaração sobrada que já existia volta como era; a que a operação não mudou fica', async () => {
+    const files = (type: string): Files => ({ types: pretty({ types: { Nota: type, rating: 'number' } }) })
+    const s = await run(OPS.create, files('date'))
+    expect(parse(s.types.after).types).toEqual({ Nota: 'number', rating: 'number' })
+    const r = undoTypes(later(s.types, j => void (j.types.Nota = 'text')), s.plan)
+    expect(written(r).types).toEqual({ Nota: 'date', rating: 'number' })
+    const kept = await run(OPS.create, files('number'))
+    expect(undoTypes(later(kept.types, j => void (j.types.Nota = 'text')), kept.plan)).toEqual({ kind: 'same' })
   })
 
   it('rename e delete: a chave declarada de novo depois fica, em qualquer grafia', async () => {
@@ -274,11 +288,49 @@ describe('types.json: a própria chave editada depois', () => {
 })
 
 describe('.vaultwright: a própria chave editada depois', () => {
-  it('create: a visibilidade nova fica; o formato e o item da order saem', () => {
+  it.each([
+    ['create', 'nota'], ['duplicate', 'status (cópia)'],
+  ])('%s: a chave criada sai inteira, com o que ganhou depois; as outras bases e a geral ficam', (kind, key) => {
+    const s = of(kind)
+    const others = (j: Json) => {
+      j.properties[key] = { readonly: true }
+      j.bases[OTHER].order.push(key)
+      j.bases[OTHER].properties[key] = { visibility: 'hide' }
+    }
+    const want = parse(s.config.before)
+    others(want)
+    const r = cfg(s, later(s.config, j => {
+      others(j)
+      mine(j).properties[key] = { format: 'select', visibility: 'hide', options: [{ name: 'nova', color: 'pink' }] }
+      mine(j).order = [key, ...mine(j).order.filter((k: string) => k !== key)]
+    }))
+    expect(written(r)).toEqual(want)
+    expect(cfg(s, { ...s.config, current: (r as { bytes: Buffer }).bytes })).toEqual({ kind: 'same' })
+  })
+
+  it('create numa base sem order: o item posto na order depois também sai', async () => {
+    const config = structuredClone(CONFIG) as Json
+    mine(config).order = []
+    const s = await run(OPS.create, { config: pretty(config) })
+    const r = written(cfg(s, later(s.config, j => void (mine(j).order = ['nota', 'rating']))))
+    expect(mine(r).order).toEqual(['rating'])
+  })
+
+  it('create: a configuração sobrada com o mesmo nome volta como era, no lugar dela', () => {
+    // O motor recusa criar por cima de uma entrada válida; a sobra vem montada à mão.
     const s = of('create')
-    const r = written(cfg(s, later(s.config, j => void (mine(j).properties.nota.visibility = 'hide'))))
-    expect(mine(r).properties.nota).toEqual({ visibility: 'hide' })
-    expect(mine(r).order).toEqual(CONFIG.bases[BASE].order)
+    const before = parse(s.config.before)
+    mine(before).properties = { Nota: { visibility: 'hide' }, ...mine(before).properties }
+    mine(before).order = ['Nota', ...mine(before).order]
+    const after = structuredClone(before)
+    mine(after).properties.Nota.format = 'number'
+    const current = structuredClone(after)
+    mine(current).properties.Nota = { format: 'date', options: [] }
+    current.x = 1
+    const [b, a, c] = [before, after, current].map(j => Buffer.from(pretty(j)))
+    const r = written(cfg(s, { before: b, after: a, current: c, mixed: false }))
+    expect(JSON.stringify(mine(r))).toBe(JSON.stringify(mine(before)))
+    expect(r.x).toBe(1)
   })
 
   it('rename: o nome volta no lugar, com a cor, a opção e a visibilidade novas', () => {
@@ -305,14 +357,6 @@ describe('.vaultwright: a própria chave editada depois', () => {
       mine(j).order.push('status')
     }))
     expect(r).toEqual({ kind: 'kept', reason: 'edited' })
-  })
-
-  it('duplicate: a opção nova da cópia mantém a lista inteira; o resto da cópia sai', () => {
-    const s = of('duplicate')
-    const r = written(cfg(s, later(s.config, j => void mine(j).properties['status (cópia)'].options.push({ name: 'nova' }))))
-    expect(mine(r).properties['status (cópia)']).toEqual({ options: [...CONFIG.bases[BASE].properties.status.options, { name: 'nova' }] })
-    expect(mine(r).properties.status).toEqual(CONFIG.bases[BASE].properties.status)
-    expect(mine(r).order).toEqual(CONFIG.bases[BASE].order)
   })
 
   it('retype: o formato volta, a cor nova segura a lista de opções', () => {
@@ -464,11 +508,11 @@ describe('.vaultwright: a própria chave editada depois', () => {
     }
   })
 
-  it('mixed: a visibilidade posta na chave nova entre as rodadas fica', () => {
+  it('mixed: a visibilidade posta na chave nova entre as rodadas sai com ela', () => {
     const s = of('create')
     const mixed = { ...later(s.config, j => void (mine(j).properties.nota.visibility = 'hide')), mixed: true }
     mixed.after = mixed.current
-    expect(mine(written(cfg(s, mixed))).properties.nota).toEqual({ visibility: 'hide' })
+    expect(mine(written(cfg(s, mixed)))).toEqual(mine(CONFIG))
   })
 
   it('a entrada da base apagada depois não é recriada', () => {
