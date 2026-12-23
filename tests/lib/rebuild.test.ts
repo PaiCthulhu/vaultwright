@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
 import { EventEmitter } from 'events'
 import {
-  runRebuild, getBuildState, setRebuildRest, restFor, REBUILD_TIMEOUT_MS, REST_MIN_MS, type RebuildResult,
+  runRebuild, getBuildState, onRebuildRequested, setRebuildRest, restFor, REBUILD_TIMEOUT_MS, REST_MIN_MS, type RebuildResult,
 } from '@/lib/rebuild'
 
 type FakeChild = EventEmitter & {
@@ -380,6 +380,63 @@ describe('runRebuild', () => {
       expect(lines).toHaveLength(1)
       expect(lines[0]).toContain('Slug inválido')
     })
+  })
+})
+
+describe('aviso de pedido de build', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    setRebuildRest(() => 0)
+  })
+  afterEach(() => {
+    onRebuildRequested(null)
+    setRebuildRest(null)
+    vi.restoreAllMocks()
+  })
+
+  it('sai de forma síncrona em cada pedido, mesmo no que se junta a outro, e não com slug inválido', async () => {
+    const s = makeSpawn()
+    const asked: string[] = []
+    onRebuildRequested((slug) => { asked.push(slug) })
+    const a = runRebuild('aviso1', { spawnFn: s.spawnFn })
+    expect(asked).toEqual(['aviso1'])
+    expect(s.calls).toHaveLength(1)
+    void runRebuild('aviso1', { spawnFn: s.spawnFn })
+    expect(asked).toEqual(['aviso1', 'aviso1'])
+    await runRebuild('../x', { spawnFn: s.spawnFn })
+    expect(asked).toHaveLength(2)
+    s.finish(0)
+    await a
+    await tick()
+    s.finish(1)
+    await tick()
+  })
+
+  it('aviso que lança: o build segue, e dois pedidos no mesmo tick não abrem dois builds', async () => {
+    const s = makeSpawn()
+    onRebuildRequested(() => { throw new Error('quebrou') })
+    const a = runRebuild('aviso2', { spawnFn: s.spawnFn })
+    const b = runRebuild('aviso2', { spawnFn: s.spawnFn })
+    expect(s.calls).toHaveLength(1)
+    expect(await b).toMatchObject({ ok: true, coalesced: true })
+    s.finish(0)
+    expect(await a).toMatchObject({ ok: true })
+    await tick()
+    s.finish(1)
+    await tick()
+    expect(s.maxRunning()).toBe(1)
+  })
+
+  it('registrado numa cópia do módulo, vale na outra', async () => {
+    const s = makeSpawn()
+    const asked: string[] = []
+    vi.resetModules()
+    const other = await import('@/lib/rebuild')
+    other.onRebuildRequested((slug) => { asked.push(slug) })
+    const a = runRebuild('aviso3', { spawnFn: s.spawnFn })
+    expect(asked).toEqual(['aviso3'])
+    s.finish(0)
+    await a
   })
 })
 

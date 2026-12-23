@@ -42,6 +42,30 @@ function restAfter(durationMs: number): number {
   }
 }
 
+type RequestListener = (slug: string) => void
+
+// Quem quer saber de cada pedido de build, em globalThis como a regra da folga: o servidor
+// registra num runtime e as rotas pedem em outro.
+const LISTENER_KEY = Symbol.for('vault-viewer.rebuild-requested')
+type GlobalWithListener = typeof globalThis & { [LISTENER_KEY]?: RequestListener }
+
+/** Registra quem é avisado de cada pedido de build do processo (um só); `null` tira. */
+export function onRebuildRequested(fn: RequestListener | null): void {
+  const g = globalThis as GlobalWithListener
+  if (fn) g[LISTENER_KEY] = fn
+  else delete g[LISTENER_KEY]
+}
+
+// Síncrono, e um aviso que lança não muda o pedido: um `await` aqui, antes de `running`,
+// deixaria dois builds do mesmo vault começarem juntos.
+function notifyRequest(slug: string): void {
+  try {
+    (globalThis as GlobalWithListener)[LISTENER_KEY]?.(slug)
+  } catch {
+    // o build não depende de quem escuta
+  }
+}
+
 export interface RebuildResult {
   ok: boolean
   output: string
@@ -262,6 +286,7 @@ export async function runRebuild(
     logFailure(slug, refused)
     return refused
   }
+  notifyRequest(slug)
   const spawnFn = opts.spawnFn ?? nodeSpawn
   const st = stateOf(slug)
   const left = st.running || st.timer ? 0 : restLeft(st)
