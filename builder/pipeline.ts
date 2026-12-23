@@ -1,7 +1,5 @@
 import fs from 'fs'
 import path from 'path'
-import { fromHtml } from 'hast-util-from-html'
-import { toHtml } from 'hast-util-to-html'
 import type { VaultConfig } from '@/types'
 import type { PageMeta, PageComment, CommentThread, PropertyType } from './types'
 import { scanVault, scanCanvases, scanBases, scanImages, noteTime } from './scanner'
@@ -9,13 +7,14 @@ import { loadVaultIgnore } from './vault-ignore'
 import { extractFrontmatter, extractTags } from './frontmatter'
 import { LinkResolver } from './link-resolver'
 import { ImageHandler } from './image-handler'
-import { renderBanner, escapeTitleText } from './plugins/banners'
+import { renderBanner } from './plugins/banners'
 import { renderCanvas, canvasTextSources } from './plugins/canvas'
 import { buildPageProperties, collectPropertyValues, PROPERTIES_MARKER, type PropertyRenderContext } from './plugins/properties'
 import { isNestedObject, loadPropertyConfig, resolvePropertyType } from './property-types'
 import { findKey } from '@/lib/nfc'
 import { collectPropertyRelations } from './property-relations'
 import { createBodyRenderer, type BodyRendererContext } from './body-renderer'
+import { placeTitle, resolveTitle } from './page-html'
 import { newSlotNonce } from './dataview-slots'
 import { buildGraph } from './graph-builder'
 import { writeOutput, writePage, writeSummaries, writeAssets, toSummaries } from './writer'
@@ -27,92 +26,8 @@ import { baseView, orphanEntries, type BaseView } from './vaultwright'
 import type { BaseNote } from './base-filter'
 import { buildTree, countTreeFolders } from '@/lib/vault-tree'
 
-// Normalize a rendered <h1>'s text (or a plain title) for a tolerant comparison:
-// strip tags, decode common entities, unify dash/quote variants, collapse
-// whitespace, lowercase. So "NOTA ALFA — Exemplo" matches "Nota Alfa - Exemplo".
-// O rehype grava `&` e `<` como `&#x26;` e `&#x3C;`: as numéricas também são decodificadas,
-// numa passada só (`&amp;#x26;` vira `&#x26;`, não `&`).
-const NAMED_TEXT_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
-
-function decodeTextEntity(m: string, hex: string | undefined, dec: string | undefined, name: string | undefined): string {
-  if (name !== undefined) return NAMED_TEXT_ENTITIES[name.toLowerCase()] ?? m
-  const code = hex !== undefined ? parseInt(hex, 16) : parseInt(dec!, 10)
-  return code <= 0x10ffff ? String.fromCodePoint(code) : m
-}
-
-function htmlToText(s: string): string {
-  return s
-    .replace(/<[^>]+>/g, '')
-    .replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(amp|lt|gt|quot|apos));/gi, decodeTextEntity)
-    .replace(/[‐-―−]/g, '-') // hyphen/dash/minus variants → '-'
-    .replace(/[‘’]/g, "'") // curly single quotes → '
-    .replace(/[“”]/g, '"') // curly double quotes → "
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase()
-}
-
-// O valor de um atributo `id` como o rehype-stringify o grava entre aspas duplas (as mesmas
-// opções padrão do `hast-util-to-html`), para o título herdar o id byte a byte, mais `<` como
-// `&#x3C;` e `>` como `&#x3E;`, que o serializador deixa crus em atributo. O cliente corta o
-// banner no primeiro `</h1></div>` e o slot de Propriedades no primeiro `</h1>`
-// (`parseHtmlSegments`), e um id vindo de valor (`h.id = valor` num <h1> do El) com esses
-// caracteres cortava ali e soltava o resto como markup num segmento. O rehype-slug nunca os gera.
-function serializedId(id: string): string {
-  const html = toHtml({ type: 'element', tagName: 'h1', properties: { id }, children: [] })
-  return html.slice('<h1 id="'.length, -'"></h1>'.length).replace(/</g, '&#x3C;').replace(/>/g, '&#x3E;')
-}
-
-// Se o corpo começa por um <h1> cujo texto bate com o título, devolve o id dele (já escapado para
-// atributo entre aspas duplas) e o corpo sem ele; senão, null. A leitura é estrutural, pela árvore
-// com as posições na string, porque o serializador não escapa `<` nem `>` em atributo entre aspas
-// duplas: a regex de antes cortava num `</h1>` de dentro de um atributo e soltava o resto como
-// markup. O corpo restante é a string original fatiada no fim do <h1> (mais os espaços que a regex
-// engolia), sem reserializar, então uma página legítima sai byte a byte igual.
-export function splitTitleHeading(bodyHtml: string, title: string): { titleId: string; body: string } | null {
-  // Atalho: sem isto no começo, a árvore também não teria o <h1> como primeiro filho.
-  if (!/^\s*<h1\b/.test(bodyHtml)) return null
-  const tree = fromHtml(bodyHtml, { fragment: true, verbose: true })
-  const first = tree.children.find(c => !(c.type === 'text' && /^\s*$/.test(c.value)))
-  if (!first || first.type !== 'element' || first.tagName !== 'h1') return null
-  const start = first.position?.start.offset
-  const end = first.position?.end.offset
-  const tags = first.data?.position
-  // Só um <h1> no começo da string (nada de nó movido pelo parser) e com `</h1>` explícito.
-  if (start === undefined || end === undefined || !tags?.opening || !tags.closing) return null
-  if (!/^\s*$/.test(bodyHtml.slice(0, start))) return null
-  const contentStart = tags.opening.end.offset
-  const contentEnd = tags.closing.start.offset
-  if (contentStart === undefined || contentEnd === undefined) return null
-  // A mesma comparação de antes, sobre o conteúdo entre as tags de abrir e de fechar.
-  if (htmlToText(bodyHtml.slice(contentStart, contentEnd)) !== htmlToText(title)) return null
-  const id = first.properties.id
-  return {
-    titleId: typeof id === 'string' && id !== '' ? serializedId(id) : '',
-    body: bodyHtml.slice(end).replace(/^\s*/, ''),
-  }
-}
-
 // Mora em `body-renderer.ts`; re-exportado para quem já o importava daqui.
 export { replaceAsync } from './body-renderer'
-
-// Resolve a page's display title from the configured frontmatter property.
-// When `titleProperty` is a non-empty string and the frontmatter has a
-// non-empty value for it, use that; otherwise fall back to the filename title.
-export function resolveTitle(
-  frontmatter: Record<string, unknown>,
-  filenameTitle: string,
-  titleProperty?: string | null,
-): string {
-  if (typeof titleProperty === 'string' && titleProperty.trim() !== '') {
-    const raw = frontmatter[titleProperty]
-    if (raw != null) {
-      const value = String(raw).trim()
-      if (value !== '') return value
-    }
-  }
-  return filenameTitle
-}
 
 function isEnoent(e: unknown): boolean {
   return typeof e === 'object' && e !== null && (e as { code?: unknown }).code === 'ENOENT'
@@ -284,36 +199,7 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
     const renderBody = createBodyRenderer(rendererCtx(stub, pageCss))
 
     // `md` é apenas o corpo sem frontmatter — sem pré-processamento de dataview.
-    let bodyHtml = await renderBody(body)
-
-    // If the body starts with an <h1> whose content matches the page title, merge
-    // it into the page/banner title: the displayed title inherits the h1's id (so
-    // in-page anchors keep working) and the duplicate h1 is removed from the body.
-    let titleId = ''
-    {
-      const merged = splitTitleHeading(bodyHtml, stub.title)
-      if (merged) {
-        titleId = merged.titleId
-        bodyHtml = merged.body
-      }
-    }
-
-    // With a banner, the title lives in the banner's <h1>; inherit the id there.
-    // Without a banner, emit the special vault-page-title h1 (with the id).
-    // Só o id vem do <h1> do corpo (escapado de novo por `serializedId`, entre aspas duplas); o texto do
-    // título é sempre o `stub.title` escapado. O substituto é função: `$&`/`$'` num id não
-    // são padrões do String.replace.
-    let banner = bannerHtml
-    if (banner && titleId) {
-      banner = banner.replace(
-        '<h1 class="vault-banner-title">',
-        () => `<h1 class="vault-banner-title" id="${titleId}">`,
-      )
-    }
-
-    const titleHtml = banner
-      ? ''
-      : `<h1 class="vault-page-title"${titleId ? ` id="${titleId}"` : ''}>${escapeTitleText(stub.title)}</h1>`
+    const { banner, titleHtml, bodyHtml } = placeTitle(bannerHtml, stub.title, await renderBody(body))
 
     // Linhas do bloco Propriedades, na ordem do frontmatter (vazias incluídas). O viewer
     // monta o bloco no marcador, logo depois do título (ou no começo do artigo, com banner).

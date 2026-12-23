@@ -39,6 +39,44 @@ export function parseYamlFrontmatter(content: string): matter.GrayMatterFile<str
   return file
 }
 
+// Limites do `frontmatterTooHeavy`. No pior caso medido logo abaixo deles, uma leitura leva cerca
+// de 0,6 s e 70 MB; com 256 mil caracteres seriam 2,4 s e 200 MB.
+export const MAX_FRONTMATTER_CHARS = 64 * 1024
+export const MAX_FRONTMATTER_ALIASES = 100
+
+// O que faz o js-yaml copiar: um alias (`*nome` onde o YAML pode ler um) e a chave de fusão (`<<`, a
+// tag `!!merge` ou uma tag literal `!<…>`, com a chave escrita de outro jeito), que copia o mapa mesmo
+// sem alias. Conta a mais (`*ênfase*` num texto, `<<` entre aspas), nunca a menos. Os espaços são os do
+// YAML, não o `\s`: um U+00A0 ou um U+FEFF é nome de alias válido para o js-yaml. Sem repetição: é
+// linear.
+const EXPANDING_TOKEN = /(?<=^|[ \t\r\n[{,:?-])\*[^ \t\r\n[\]{},]|<<|!merge|!</g
+
+/**
+ * O frontmatter é grande demais, tem aliases demais ou uma diretiva `%TAG`, para ir ao parser? O
+ * js-yaml já expande a fusão (`<<: *b`) e o alias dentro de chave (`? *k`) enquanto lê: poucas
+ * dezenas de KB esgotam a memória, e esse erro do V8 derruba o processo sem passar por `catch`.
+ * Então quem lê conteúdo qualquer dentro do servidor pergunta antes. Só olha o texto do bloco,
+ * achado como o gray-matter o acha; sem frontmatter, false. O build e o `parseYamlFrontmatter` não
+ * usam: aceitam o de sempre.
+ */
+export function frontmatterTooHeavy(content: string): boolean {
+  const start = content.startsWith('\uFEFF') ? 1 : 0
+  // Um quarto `-` faz da linha um traço comum, não a abertura.
+  if (!content.startsWith('---', start) || content[start + 3] === '-') return false
+  const close = content.indexOf('\n---', start + 3)
+  // Sem fechamento, o bloco vai até o fim do arquivo.
+  const end = close === -1 ? content.length : close
+  if (end - (start + 3) > MAX_FRONTMATTER_CHARS) return true
+  const block = content.slice(start + 3, end)
+  // Uma diretiva `%TAG` dá outro nome à tag de fusão, que a contagem não veria. O js-yaml a aceita
+  // no meio do bloco com o `---` entre `\r` soltos; nota nenhuma precisa dela.
+  if (block.includes('%TAG')) return true
+  // Um por vez, para parar no limite.
+  const tokens = block.matchAll(EXPANDING_TOKEN)
+  for (let n = 0; !tokens.next().done; ) if (++n > MAX_FRONTMATTER_ALIASES) return true
+  return false
+}
+
 export function extractFrontmatter(content: string, filenameTitle: string): FrontmatterResult {
   try {
     const { data, content: body } = parseYamlFrontmatter(content)

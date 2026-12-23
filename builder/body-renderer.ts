@@ -22,7 +22,16 @@ export interface BodyRendererContext {
   css: string[]
   // Um por build de vault (`newSlotNonce`).
   nonce: string
+  // `off` (uma versão antiga da nota, no servidor): nenhum bloco do Dataview roda, e no lugar de
+  // cada um sai `DATAVIEW_OFF_NOTICE`. Ausente = `run`, o build.
+  dataview?: 'run' | 'off'
 }
+
+// O que aparece no lugar de um bloco com `dataview: 'off'`. O texto é o de `history.dataviewOff`
+// no dicionário pt-BR; o cliente o troca pelo do idioma ativo (`data-i18n`).
+const DATAVIEW_OFF_NOTICE =
+  '<div class="vault-history-dataview" data-i18n="history.dataviewOff">' +
+  'Conteúdo gerado pelo Dataview: não aparece em versões antigas</div>'
 
 // String.replace com substituto assíncrono. Os matches rodam em sequência, na
 // ordem do texto, para o CSS capturado sair na mesma ordem dos blocos.
@@ -56,6 +65,7 @@ const DQL_FENCE = /^```dataview[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gm
 // string nem remark.
 export function createBodyRenderer(ctx: BodyRendererContext): (md: string) => Promise<string> {
   const { stubs, current, vaultSlug, vaultRoot, linkResolver, resolveImage, css, nonce } = ctx
+  const dataviewOff = ctx.dataview === 'off'
   // Conta por página, a partir de 0, através de todas as chamadas do render de fora.
   let n = 0
   // O que a saída de um bloco DataviewJS usa ao entrar na árvore (ver `prepareDvBlock`).
@@ -74,11 +84,19 @@ export function createBodyRenderer(ctx: BodyRendererContext): (md: string) => Pr
     return slotMarker(id)
   }
 
+  // O aviso no lugar de um bloco com `dataview: 'off'`, com o código dele guardado para o caso de a
+  // cerca estar citada num bloco de código.
+  function offSlot(slots: DvSlots, source: string): string {
+    ;(slots.sources ??= new Map()).set(`${nonce}-${n}`, source)
+    return slot(slots, DATAVIEW_OFF_NOTICE, null)
+  }
+
   // Callouts e colunas podem aninhar entre si. A recursão termina porque callouts removem o
   // prefixo `> ` e colunas removem as cercas.
   async function render(md: string, slots: DvSlots, top: boolean): Promise<string> {
     // 1. DataviewJS
-    md = await replaceAsync(md, DATAVIEWJS_FENCE, async (_, code) => {
+    md = await replaceAsync(md, DATAVIEWJS_FENCE, async (source, code) => {
+      if (dataviewOff) return offSlot(slots, source)
       const { html, css: cssText } = await executeDataviewJS(code, stubs, current, vaultSlug, resolveImage, { vaultRoot })
       if (cssText) css.push(cssText)
       return slot(slots, html, jsOutput)
@@ -87,7 +105,8 @@ export function createBodyRenderer(ctx: BodyRendererContext): (md: string) => Pr
     // 2. DQL. Wikilinks, embeds e o rewrite de link interno nunca valeram aqui (`null`): tabela e
     // lista levam os dados em atributo, e o aviso de consulta não suportada mostra a consulta
     // como texto.
-    md = md.replace(DQL_FENCE, (_, query: string) => slot(slots, executeDQL(query.trim(), stubs, vaultSlug), null))
+    md = md.replace(DQL_FENCE, (source, query: string) =>
+      dataviewOff ? offSlot(slots, source) : slot(slots, executeDQL(query.trim(), stubs, vaultSlug), null))
 
     // 3-6. Cercas (````col / ```col-md) são limites mais fortes que blockquotes:
     // extrair colunas ANTES dos callouts impede que a continuação lazy do

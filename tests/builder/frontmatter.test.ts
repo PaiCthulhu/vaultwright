@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import matter from 'gray-matter'
-import { extractFrontmatter, extractTags, parseYamlFrontmatter } from '../../builder/frontmatter'
+import {
+  extractFrontmatter, extractTags, frontmatterTooHeavy, MAX_FRONTMATTER_ALIASES, MAX_FRONTMATTER_CHARS, parseYamlFrontmatter,
+} from '../../builder/frontmatter'
 
 // O bloco em JavaScript marca este global se o gray-matter o executar.
 const ran = globalThis as { __frontmatterJsRan?: boolean }
@@ -146,5 +148,64 @@ describe('extractTags', () => {
 
   it('retorna [] quando sem tags', () => {
     expect(extractTags({})).toEqual([])
+  })
+})
+
+describe('frontmatterTooHeavy', () => {
+  const note = (yaml: string, body = 'corpo\n') => `---\n${yaml}\n---\n${body}`
+  const many = (token: string, n = MAX_FRONTMATTER_ALIASES + 1) => Array(n).fill(token).join('\n')
+
+  it('conta o tamanho só do bloco, até o limite', () => {
+    // O bloco vai da abertura até a quebra de linha antes do fechamento.
+    const yaml = (n: number) => 'a: ' + 'x'.repeat(n - 4)
+    expect(frontmatterTooHeavy(note(yaml(MAX_FRONTMATTER_CHARS)))).toBe(false)
+    expect(frontmatterTooHeavy(note(yaml(MAX_FRONTMATTER_CHARS + 1)))).toBe(true)
+    expect(frontmatterTooHeavy(note('a: 1', 'x'.repeat(MAX_FRONTMATTER_CHARS * 2) + many(' *a')))).toBe(false)
+  })
+
+  it.each([
+    ['numa lista', '- *a'], ['no começo da linha', '*a : 1'], ['em lista de fluxo', '[*a]'], ['depois de vírgula', '[x,*a]'],
+    ['em mapa de fluxo', '{*a : 1}'], ['depois de dois-pontos', '{"a":*a}'], ['em chave', '? *a'], ['depois de tab', '-\t*a'],
+    ['fusão', 'm: {<<: x}'], ['tag de fusão', '!!merge x: 1'], ['fusão escondida em tag literal', String.raw`{!<?> "\x3c<": x}`], ['tag de fusão por extenso', '!<tag:yaml.org,2002:merge> x: 1'],
+  ])('conta o que se expande: %s', (_, line) => {
+    expect(frontmatterTooHeavy(note(many(line)))).toBe(true)
+    expect(frontmatterTooHeavy(note(many(line, 3)))).toBe(false)
+  })
+
+  // O `\s` do JavaScript inclui estes; para o js-yaml são letras do nome do alias.
+  it.each(['\u00A0', '\uFEFF', '\u2028', '\u3000'])('conta o alias cujo nome é %j', name => {
+    expect(parseYamlFrontmatter(note(`a: &${name} x\nb: *${name}`)).data).toEqual({ a: 'x', b: 'x' })
+    expect(frontmatterTooHeavy(note(many(`- *${name}`)))).toBe(true)
+    expect(frontmatterTooHeavy(note(many(`- *${name}`, 3)))).toBe(false)
+  })
+
+  it('recusa a diretiva %TAG, que dá outro nome à tag de fusão, e o parser continua aceitando', () => {
+    // O js-yaml lê o `\r` solto como quebra de linha; o gray-matter não vê ali o fechamento.
+    const text = note('%TAG !m! tag:yaml.org,2002:mer\r---\ra: {!m!ge : {x: 1}}')
+    expect(parseYamlFrontmatter(text).data).toEqual({ a: { x: 1 } })
+    expect(frontmatterTooHeavy(text)).toBe(true)
+    expect(frontmatterTooHeavy(note('a: 1', '%TAG'))).toBe(false)
+  })
+
+  it('não conta asterisco solto, no meio de palavra, nem no corpo', () => {
+    expect(frontmatterTooHeavy(note(many('- a*b * c')))).toBe(false)
+    expect(frontmatterTooHeavy(note('a: 1', many('*x*')))).toBe(false)
+    expect(frontmatterTooHeavy(many('- *a'))).toBe(false)
+    expect(frontmatterTooHeavy('----\n' + many('- *a') + '\n---\n')).toBe(false)
+    expect(frontmatterTooHeavy('')).toBe(false)
+  })
+
+  it('acha o bloco como o gray-matter: BOM, CRLF, linguagem declarada e sem fechamento', () => {
+    const heavy = note(many('- *a'))
+    for (const text of ['\uFEFF' + heavy, heavy.replace(/\n/g, '\r\n'), heavy.replace('---', '---yaml'), '---\n' + many('- *a')]) {
+      expect(frontmatterTooHeavy(text)).toBe(true)
+    }
+  })
+
+  it('é linear', () => {
+    const started = performance.now()
+    for (const c of ['*', ' *', '<', '!', '\n', ' ', ':merge']) frontmatterTooHeavy('---\n' + c.repeat(MAX_FRONTMATTER_CHARS / c.length - 8))
+    frontmatterTooHeavy('---\n' + '\n--'.repeat(1_000_000))
+    expect(performance.now() - started).toBeLessThan(500)
   })
 })
