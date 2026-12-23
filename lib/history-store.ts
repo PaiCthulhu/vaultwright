@@ -108,6 +108,12 @@ export class DamagedContent extends HistoryUnavailable {
   }
 }
 
+/** O banco tem uma página estragada: insistir não adianta, mas o que está nas outras segue bom. */
+export function isCorrupt(e: unknown): boolean {
+  const { code } = ((e instanceof HistoryUnavailable ? e.cause : e) ?? {}) as { code?: unknown }
+  return typeof code === 'string' && code.startsWith('SQLITE_CORRUPT')
+}
+
 // Recusa do próprio módulo: a mensagem é nossa, então pode ir para o log.
 class Refused extends Error {}
 
@@ -499,11 +505,18 @@ function createApi(db: Database.Database): HistoryDb {
   // O hash já estar no banco não basta: se o conteúdo dele se estragou, este é o momento em que há
   // como consertá-lo, e quem guarda o estado atual conta com ele inteiro.
   const isStored = (hash: string, bytes: Buffer): boolean => {
+    let row: { data: Buffer } | undefined
     try {
-      const row = blob.get(hash)
-      return row !== undefined && inflateSync(row.data).equals(bytes)
+      row = blob.get(hash)
+    } catch (e) {
+      if (isCorrupt(e)) return false // regravar decide: se nem isso der, a gravação falha
+      throw e
+    }
+    if (!row) return false
+    try {
+      return inflateSync(row.data).equals(bytes)
     } catch {
-      return false // regravar decide: se nem isso der, a gravação falha
+      return false
     }
   }
 
@@ -652,7 +665,7 @@ function createApi(db: Database.Database): HistoryDb {
           row = blob.get(hash)
         } catch (e) {
           // Uma página estragada só com este conteúdo; se for o banco todo, as outras leituras falham.
-          if (String((e as { code?: unknown }).code).startsWith('SQLITE_CORRUPT')) throw new DamagedContent()
+          if (isCorrupt(e)) throw new DamagedContent()
           throw e
         }
         if (!row) throw new DamagedContent()

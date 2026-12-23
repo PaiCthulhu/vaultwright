@@ -10,6 +10,7 @@ import { deflateSync } from 'zlib'
 import { NextRequest } from 'next/server'
 import type { RebuildResult } from '@/lib/rebuild'
 import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from '../lib/property-ops-fixture'
+import { breakPages } from '../lib/history-corrupt'
 
 let mockToken: string | undefined
 vi.mock('next/headers', () => ({
@@ -450,24 +451,7 @@ describe('conteúdo danificado no banco', () => {
     const other = record(V2)
     const mine = record(big)
     v.write(FILE, big)
-    // O conteúdo ocupa várias páginas em cadeia: aponta uma delas para uma página que não existe.
-    closeHistory()
-    const file = fs.readFileSync(historyFile(v.dir))
-    const at = file.indexOf(deflateSync(big).subarray(20_000, 20_032))
-    expect(at).toBeGreaterThan(0)
-    const pageSize = file.readUInt16BE(16)
-    file.writeUInt32BE(0xffffffff, Math.floor(at / pageSize) * pageSize)
-    fs.writeFileSync(historyFile(v.dir), file)
-    const db = new Database(historyFile(v.dir), { readonly: true })
-    let code: unknown
-    try {
-      db.prepare('SELECT data FROM blobs WHERE hash = ?').get(hashOf(big))
-    } catch (e) {
-      code = (e as { code?: unknown }).code
-    }
-    db.close()
-    expect(code).toMatch(/^SQLITE_CORRUPT/)
-
+    breakPages(v.dir, big)
     expect((await list()).json.versions).toMatchObject([{ damaged: true }, { changes: [{ kind: 'created' }] }])
     expect((await show(mine)).json.code).toBe('damaged')
     // Regravar passa pela mesma cadeia estragada: sem poder guardar o texto de hoje, recusa.
@@ -919,6 +903,12 @@ describe('recuperar uma nota apagada', () => {
       nothingWritten()
     }
 
+    const expectStrayWarning = () => {
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn.mock.calls[0][0]).toMatch(/^\[history\] /)
+      expect(warn.mock.calls[0].join(' ')).not.toContain(path.basename(root))
+    }
+
     it('logo depois do mkdir', async () => {
       const mkdir = fsp.mkdir.bind(fsp)
       vi.spyOn(fsp, 'mkdir').mockImplementationOnce(async (...a) => {
@@ -952,6 +942,26 @@ describe('recuperar uma nota apagada', () => {
         swap()
       })
       await expectRefused(['Gone.md'])
+      expectStrayWarning()
+    })
+
+    it('o arquivo lá fora está preso, e outro toma o lugar dele: o outro fica, com um aviso', async () => {
+      const theirs = path.join(outside, 'Gone.md')
+      const busy = () => {
+        fs.renameSync(theirs, path.join(outside, 'nosso.md'))
+        fs.writeFileSync(theirs, 'de outra pessoa\n')
+        throw Object.assign(new Error(theirs), { code: 'EBUSY' })
+      }
+      const [unlink, unlinkSync] = [fsp.unlink.bind(fsp), fs.unlinkSync.bind(fs)]
+      let tries = 0
+      const isIt = (p: unknown) => path.basename(String(p)) === 'Gone.md'
+      vi.spyOn(fsp, 'unlink').mockImplementation(async p => (isIt(p) && tries++ === 0 ? busy() : unlink(p)))
+      vi.spyOn(fs, 'unlinkSync').mockImplementation(p => (isIt(p) && tries++ === 0 ? busy() : unlinkSync(p)))
+      disk.beforeNew = swap
+      await expectRefused(['Gone.md', 'nosso.md'])
+      expect(tries).toBe(1)
+      expect(fs.readFileSync(theirs, 'utf8')).toBe('de outra pessoa\n')
+      expectStrayWarning()
     })
   })
 

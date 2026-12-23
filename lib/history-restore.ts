@@ -11,7 +11,7 @@ import { capturedStrict } from '@/lib/history-capture'
 import { HistoryError, noteNotFound, openNote, versionOf } from '@/lib/history-note'
 import { HistoryUnavailable, readHistory, type VersionMeta } from '@/lib/history-store'
 import { REFUSAL_MESSAGES, pendingRefusal } from '@/lib/property-ops'
-import { codeOf, overLocks, replaceFileIfUnchanged, withVaultLock, writeNewFile } from '@/lib/vault-write'
+import { codeOf, replaceFileIfUnchanged, withVaultLock, writeNewFile } from '@/lib/vault-write'
 
 /** A primeira tentativa mais 3 refeitas, quando a nota muda entre a leitura e a troca. */
 export const RESTORE_ATTEMPTS = 4
@@ -60,23 +60,22 @@ function vaultFolder(vaultPath: string, rel: string): Folder {
 
 // O arquivo recém-criado está mesmo onde devia? Uma pasta trocada por um link entre a conferência e a
 // gravação o leva para outro lugar: aí ele sai de lá, e só ele (o mesmo `dev` e `ino`), porque no
-// mesmo nome pode haver um que não é nosso.
-async function landed(file: string, made: BigIntStats | undefined): Promise<boolean> {
-  let real: string
+// mesmo nome pode haver um que não é nosso. Conferir e apagar são um passo só, sem nova tentativa: na
+// espera, outro arquivo poderia tomar o nome. Na dúvida, ou se não sair, fica lá, com um aviso.
+function landed(file: string, made: BigIntStats | undefined): boolean {
+  let left = 'não se sabe se é o nosso'
   try {
-    real = fs.realpathSync.native(file)
-  } catch {
-    return false
-  }
-  if (real.toLowerCase() === file.toLowerCase()) return true
-  try {
+    const real = fs.realpathSync.native(file)
+    if (real.toLowerCase() === file.toLowerCase()) return true
     const st = fs.statSync(real, { bigint: true })
     if (made && made.ino !== BigInt(0) && st.ino === made.ino && st.dev === made.dev) {
-      await overLocks(() => fsp.unlink(real))
+      fs.unlinkSync(real)
+      return false
     }
   } catch (e) {
-    console.warn(`[history] um arquivo criado fora do lugar não saiu: ${codeOf(e) || 'erro inesperado'}`)
+    left = codeOf(e) || 'erro inesperado'
   }
+  console.warn(`[history] a nota recuperada foi criada fora do lugar, e o arquivo ficou lá: ${left}`)
   return false
 }
 
@@ -95,7 +94,7 @@ async function recreate(vaultPath: string, note: string, content: Buffer, meta: 
     const file = path.join(folder.abs, `${name}.md`)
     let made: BigIntStats | undefined
     if (!(await writeNewFile(file, content, st => { made = st }))) return false
-    if (!(await landed(file, made))) throw noteNotFound()
+    if (!landed(file, made)) throw noteNotFound()
     return true
   })
   if (!created || !folder) throw occupied()

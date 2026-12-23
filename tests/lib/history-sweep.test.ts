@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest'
+import { randomBytes } from 'crypto'
 import fs from 'fs'
 import fsp from 'fs/promises'
 import os from 'os'
@@ -19,6 +20,7 @@ vi.mock('@/lib/history-store', async original => {
 import { HistoryUnavailable, closeHistory, historyFile, withHistory, type HistoryDb } from '@/lib/history-store'
 import { RETRY_MS, SETTLE_MS, SWEEP_EVERY_MS, requestSweep, startHistorySweeps, sweepVault } from '@/lib/history-sweep'
 import { runRebuild } from '@/lib/rebuild'
+import { breakPages } from './history-corrupt'
 
 let root: string
 let vault: string
@@ -423,6 +425,81 @@ describe('sweepVault', () => {
     expect(await sweep()).toEqual(NOTHING)
     expect(live()).toEqual(['A', 'B'])
     expect(await sweep()).toEqual({ ...NOTHING, renamed: 1 })
+  })
+
+  describe('um conteúdo guardado com a página corrompida', () => {
+    const big = randomBytes(40_000)
+    beforeEach(async () => {
+      put('A', 'a')
+      fs.writeFileSync(file('Big'), big)
+      await sweep()
+      breakPages(vault, big)
+    })
+    const bigStory = (note: string) => db(h => h.versions(note, { limit: 100 }).versions.map(v => v.hash !== null))
+    const expectOneWarning = () => {
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn.mock.calls[0][0]).toMatch(/^\[history\] "test-vault": .*"Big/)
+      expect(warn.mock.calls[0][0]).not.toContain(root)
+    }
+
+    it('as outras notas do lote ganham as versões já na primeira varredura', async () => {
+      put('A', 'a2')
+      put('B', 'b')
+      fs.writeFileSync(file('Big'), big) // regravada igual: passa pelo conteúdo corrompido
+      expect(await sweep()).toEqual({ ...NOTHING, recorded: 2 })
+      expect(story('A')).toEqual([['baseline', 'a'], ['external', 'a2']])
+      expect(story('B')).toEqual([['external', 'b']])
+      expect(live()).toEqual(['A', 'B', 'Big'])
+      expectOneWarning()
+      expect(await sweep()).toEqual(NOTHING)
+    })
+
+    it('mais de um lote afetado não encerra a varredura', async () => {
+      for (let i = 0; i < 45; i++) fs.writeFileSync(file(`Big${String(i).padStart(2, '0')}`), big)
+      put('Z', 'z')
+      expect(await sweep()).toEqual({ ...NOTHING, recorded: 1 })
+      expect(story('Z')).toEqual([['external', 'z']])
+      expectOneWarning()
+    })
+
+    it('renomeada: o histórico vai junto, e as outras entram', async () => {
+      fs.renameSync(file('Big'), file('Moved'))
+      put('A', 'a2')
+      expect(await sweep()).toEqual({ ...NOTHING, recorded: 1, renamed: 1 })
+      expect(live()).toEqual(['A', 'Moved'])
+      expect(bigStory('Moved')).toEqual([true, true])
+      expect(await sweep()).toEqual(NOTHING)
+    })
+
+    it('duas cópias dela no lugar: nenhuma é a continuação, e outra nota renomeada segue', async () => {
+      fs.writeFileSync(file('Big1'), big)
+      fs.renameSync(file('Big'), file('Big2'))
+      fs.renameSync(file('A'), file('A2'))
+      expect(await sweep()).toEqual({ ...NOTHING, renamed: 1 })
+      expect(live()).toEqual(['A2', 'Big'])
+      expectOneWarning()
+    })
+
+    it('apagada: ganha a marca', async () => {
+      fs.rmSync(file('Big'))
+      expect(await sweep()).toEqual({ ...NOTHING, deleted: 1 })
+      expect(bigStory('Big')).toEqual([false, true])
+    })
+
+    it('trava no meio das tentativas uma a uma: para ali, sem insistir nas outras', async () => {
+      put('A', 'a2')
+      put('B', 'b')
+      fs.writeFileSync(file('Big'), big)
+      const corrupt = () => { throw new HistoryUnavailable({ code: 'SQLITE_CORRUPT' }) }
+      const busy = () => { throw new HistoryUnavailable({ code: 'SQLITE_BUSY' }) }
+      const real = vi.mocked(withHistory).getMockImplementation()!
+      vi.mocked(withHistory).mockClear()
+      vi.mocked(withHistory).mockImplementationOnce(real).mockImplementationOnce(corrupt).mockImplementationOnce(busy)
+      expect(await sweep()).toEqual(NOTHING)
+      expect(withHistory).toHaveBeenCalledTimes(3)
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn.mock.calls[0][0]).toContain('SQLITE_BUSY')
+    })
   })
 
   it('nota com intenção aberta sai com a meta dela', async () => {

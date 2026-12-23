@@ -15,7 +15,7 @@ import { noteTime, scanVault, type ScannedFile } from '@/builder/scanner'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
 import { isGone, isHistoryNote } from '@/lib/history-capture'
 import {
-  HistoryUnavailable, hashOf, historyFile, withHistory, type HistoryDb, type LiveNote, type NoteStat,
+  HistoryUnavailable, hashOf, historyFile, isCorrupt, withHistory, type HistoryDb, type LiveNote, type NoteStat,
 } from '@/lib/history-store'
 import { foldKey } from '@/lib/nfc'
 import { onRebuildRequested } from '@/lib/rebuild'
@@ -181,27 +181,69 @@ async function sweep(vault: VaultConfig, now: () => number): Promise<{ result: S
     undecide(note, size)
   }
   const unreadable: { path: string; reason: string }[] = []
+  // Notas que o banco não guarda porque a página com o conteúdo delas está estragada.
+  const corrupt: string[] = []
 
   // Uma transação com um lote. O que ela contou só vale se ela entrou inteira, e um erro do banco
   // nunca é pego lá dentro: alguns desfazem a transação toda. Um lote que falha é um aviso; dois
   // seguidos encerram a varredura, porque cada tentativa pode esperar segundos por uma trava.
   let lastFailed = false
-  const commit = async (fn: (h: HistoryDb, done: SweepResult) => void): Promise<boolean> => {
+  const transact = (fn: (h: HistoryDb, done: SweepResult) => void) => {
     const done: SweepResult = { recorded: 0, deleted: 0, renamed: 0, unsettled: 0 }
-    try {
-      withHistory(root, h => fn(h, done))
-      lastFailed = false
-    } catch (e) {
-      if (lastFailed) throw e
-      lastFailed = failed = true
-      warn(vault.slug, `um lote de notas não foi guardado: ${reasonOf(e)}`)
-      return false
-    }
+    withHistory(root, h => fn(h, done))
+    lastFailed = false
     result.recorded += done.recorded
     result.deleted += done.deleted
     result.renamed += done.renamed
+  }
+  const lost = (e: unknown) => {
+    if (lastFailed) throw e
+    lastFailed = failed = true
+    warn(vault.slug, `um lote de notas não foi guardado: ${reasonOf(e)}`)
+  }
+  const commit = async (fn: (h: HistoryDb, done: SweepResult) => void): Promise<void> => {
+    try {
+      transact(fn)
+    } catch (e) {
+      return lost(e)
+    }
     await yieldLoop()
-    return true
+  }
+  // O mesmo, nota a nota. Devolve o que `one` disse de cada uma que entrou. Se o banco tem uma página
+  // estragada, o lote se refaz com uma transação por nota, e só fica de fora a que passa por ela. Em
+  // outro erro (uma trava) não: cada tentativa pode esperar segundos.
+  const commitNotes = async <T>(
+    notes: ReadNote[], one: (h: HistoryDb, note: ReadNote, done: SweepResult) => T,
+  ): Promise<Map<ReadNote, T>> => {
+    const entered = new Map<ReadNote, T>()
+    const run = (group: ReadNote[]) => {
+      const said: [ReadNote, T][] = []
+      transact((h, done) => {
+        for (const note of group) said.push([note, one(h, note, done)])
+      })
+      for (const [note, what] of said) entered.set(note, what)
+    }
+    try {
+      try {
+        run(notes)
+      } catch (e) {
+        if (!isCorrupt(e)) throw e
+        for (const note of notes) {
+          await yieldLoop()
+          try {
+            run([note])
+          } catch (own) {
+            if (!isCorrupt(own)) throw own
+            corrupt.push(note.path)
+          }
+        }
+      }
+    } catch (e) {
+      lost(e)
+      return entered
+    }
+    await yieldLoop()
+    return entered
   }
   // Guarda uma nota cujo arquivo acabou de ser conferido, na mesma volta síncrona.
   const keep = (h: HistoryDb, note: ReadNote, done: SweepResult) => {
@@ -257,15 +299,12 @@ async function sweep(vault: VaultConfig, now: () => number): Promise<{ result: S
     const notes = batch
     batch = []
     if (notes.length === 0) return
-    let moved: ReadNote[] = []
-    const ok = await commit((h, done) => {
-      moved = []
-      for (const note of notes) {
-        if (isUntouched(note)) keep(h, note, done)
-        else moved.push(note)
-      }
+    const entered = await commitNotes(notes, (h, note, done) => {
+      if (!isUntouched(note)) return 'moved'
+      keep(h, note, done)
+      return 'kept'
     })
-    if (ok) for (const note of moved) unsettle(note.path, note.stat.size)
+    for (const [note, what] of entered) if (what === 'moved') unsettle(note.path, note.stat.size)
   }
   for (const [i, note] of changed.entries()) {
     if (i > 0 && i % BATCH === 0) await yieldLoop()
@@ -306,32 +345,24 @@ async function sweep(vault: VaultConfig, now: () => number): Promise<{ result: S
   const pairs = pairRenames(missing.filter(n => !waitsSpelling(n)), appeared)
   const renamed = new Set<LiveNote>()
   for (const notes of chunks(appeared)) {
-    let moved: ReadNote[] = []
-    let followed: LiveNote[] = []
-    const ok = await commit((h, done) => {
-      moved = []
-      followed = []
-      for (const note of notes) {
-        if (!isUntouched(note)) {
-          moved.push(note)
-          continue
-        }
-        const old = pairs.get(note)
-        if (
-          old && isGone(root, old.path) && h.last(old.path)?.hash === old.hash &&
-          h.rename(old.path, note.path, now())
-        ) {
-          done.renamed++
-          followed.push(old)
-        }
-        keep(h, note, done)
-      }
+    const entered = await commitNotes(notes, (h, note, done) => {
+      if (!isUntouched(note)) return 'moved'
+      const old = pairs.get(note)
+      const follows =
+        old && isGone(root, old.path) && h.last(old.path)?.hash === old.hash &&
+        h.rename(old.path, note.path, now())
+      if (follows) done.renamed++
+      // O mesmo conteúdo já é a última versão: não há o que guardar, e o rename não depende de ele
+      // estar inteiro no banco.
+      if (follows && old.hash === note.hash) h.setStat(note.path, note.stat)
+      else keep(h, note, done)
+      return follows ? 'followed' : 'kept'
     })
-    if (ok) {
-      for (const old of followed) renamed.add(old)
-      for (const note of moved) unsettle(note.path, note.stat.size)
-    } else {
-      for (const note of notes) undecide(note.path, note.stat.size)
+    for (const note of notes) {
+      const what = entered.get(note)
+      if (what === undefined) undecide(note.path, note.stat.size)
+      else if (what === 'moved') unsettle(note.path, note.stat.size)
+      else if (what === 'followed') renamed.add(pairs.get(note)!)
     }
   }
 
@@ -368,8 +399,16 @@ async function sweep(vault: VaultConfig, now: () => number): Promise<{ result: S
     warn(vault.slug, `${unreadable.length} nota(s) sem ler, a primeira ${JSON.stringify(first)}: ${reason}`)
   }
 
+  if (corrupt.length > 0) {
+    warn(
+      vault.slug,
+      `${corrupt.length} nota(s) sem guardar, a primeira ${JSON.stringify(corrupt[0])}: ` +
+        'o conteúdo dela está numa página corrompida do banco',
+    )
+  }
+
   // Uma escrita anunciada antes de `INTENT_MS` já teria aparecido nesta varredura, se ela viu tudo.
-  if (hasHistory && !failed && !vanished && unreadable.length === 0 && result.unsettled === 0) {
+  if (hasHistory && !failed && !vanished && unreadable.length === 0 && corrupt.length === 0 && result.unsettled === 0) {
     await commit(h => h.dropStaleIntents(startedAt - INTENT_MS))
   }
   return { result, failed }
