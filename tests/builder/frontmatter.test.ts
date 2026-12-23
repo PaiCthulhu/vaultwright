@@ -169,11 +169,22 @@ describe('frontmatterTooHeavy', () => {
     expect(frontmatterTooHeavy(note('a: 1', 'x'.repeat(MAX_FRONTMATTER_CHARS * 2) + many(' *a')))).toBe(false)
   })
 
+  // Uma âncora em qualquer lugar do bloco: sem nenhuma, um alias faz o js-yaml lançar, e nada se expande.
+  const anchored = (yaml: string) => note(`${yaml}\nz: &a x`)
+
   it.each([
     ['numa lista', '- *a'], ['no começo da linha', '*a : 1'], ['em lista de fluxo', '[*a]'], ['depois de vírgula', '[x,*a]'],
     ['em mapa de fluxo', '{*a : 1}'], ['depois de dois-pontos', '{"a":*a}'], ['em chave', '? *a'], ['depois de tab', '-\t*a'],
+    ['colado depois de aspas', '"x"*a : 1'], ["colado depois de aspas simples", "'x'*a : 1"], ['colado depois de um fluxo', '[x]*a : 1'],
+  ])('conta o alias quando o bloco tem âncora: %s', (_, line) => {
+    expect(frontmatterTooHeavy(anchored(many(line)))).toBe(true)
+    expect(frontmatterTooHeavy(anchored(many(line, 3)))).toBe(false)
+    expect(frontmatterTooHeavy(note(many(line)))).toBe(false)
+  })
+
+  it.each([
     ['fusão', 'm: {<<: x}'], ['tag de fusão', '!!merge x: 1'], ['fusão escondida em tag literal', String.raw`{!<?> "\x3c<": x}`], ['tag de fusão por extenso', '!<tag:yaml.org,2002:merge> x: 1'],
-  ])('conta o que se expande: %s', (_, line) => {
+  ])('conta sempre, com âncora ou sem: %s', (_, line) => {
     expect(frontmatterTooHeavy(note(many(line)))).toBe(true)
     expect(frontmatterTooHeavy(note(many(line, 3)))).toBe(false)
   })
@@ -181,8 +192,32 @@ describe('frontmatterTooHeavy', () => {
   // O `\s` do JavaScript inclui estes; para o js-yaml são letras do nome do alias.
   it.each(['\u00A0', '\uFEFF', '\u2028', '\u3000'])('conta o alias cujo nome é %j', name => {
     expect(parseYamlFrontmatter(note(`a: &${name} x\nb: *${name}`)).data).toEqual({ a: 'x', b: 'x' })
-    expect(frontmatterTooHeavy(note(many(`- *${name}`)))).toBe(true)
-    expect(frontmatterTooHeavy(note(many(`- *${name}`, 3)))).toBe(false)
+    expect(frontmatterTooHeavy(note(`a: &${name} x\n` + many(`- *${name}`)))).toBe(true)
+    expect(frontmatterTooHeavy(note(`a: &${name} x\n` + many(`- *${name}`, 3)))).toBe(false)
+  })
+
+  // Todo lugar em que o js-yaml aceita uma âncora: cada texto se lê com o alias valendo.
+  it.each([
+    ['no começo da linha', 'y: 1\n&k x: 1\nb: *k'], ['no valor', 'a: &k x\nb: *k'], ['depois de tab', 'a:\t&k x\nb: *k'],
+    ['em linha própria', 'a:\n  &k x\nb: *k'], ['em lista', 'a:\n- &k x\nb: *k'], ['em lista de fluxo', 'a: [&k x]\nb: *k'],
+    ['depois de vírgula', 'a: [y,&k x]\nb: *k'], ['em mapa de fluxo', 'a: {&k x: 1}\nb: *k'], ['colada nos dois-pontos', 'a: {"y":&k x}\nb: *k'],
+    ['em chave explícita', '? &k x\n: 1\nb: *k'], ['depois de tag', 'a: !!str &k x\nb: *k'], ['colada numa tag literal', 'a: !<tag:yaml.org,2002:str>&k x\nb: *k'],
+    ['depois de `\\r` solto', 'a: 1\r&k x: 1\nb: *k'], ['depois de comentário', 'a: # c\n  &k x\nb: *k'],
+    ['colada em aspas', '? y\n: "z"&k x: 1\nb: *k'], ['colada em aspas simples', "? y\n: 'z'&k x: 1\nb: *k"],
+    ['colada num fluxo', '? y\n: [z]&k x: 1\nb: *k'], ['colada num mapa de fluxo', '? y\n: {z: 1}&k x: 1\nb: *k'],
+  ])('acha a âncora %s', (_, yaml) => {
+    expect(parseYamlFrontmatter(note(yaml)).data).toMatchObject({ b: 'x' })
+    expect(frontmatterTooHeavy(note(`${yaml}\nl:\n${many('- *k')}`))).toBe(true)
+  })
+
+  it('ênfase num texto não é alias: sem âncora no bloco, não conta', () => {
+    const text = Array.from({ length: 200 }, (_, i) => `um *termo${i}*`).join(', ')
+    for (const yaml of [`resumo: "${text}"`, `resumo: ${text}`, `resumo: "${text}, A & B, R&B e x?a=1&b=2"`]) {
+      expect(frontmatterTooHeavy(note(yaml))).toBe(false)
+      expect(parseYamlFrontmatter(note(yaml)).data.resumo).toContain('*termo199*')
+    }
+    // Um alias de verdade sem a âncora não chega a expandir nada.
+    expect(() => matter(note(many('- *a')), {})).toThrow(/unidentified alias/)
   })
 
   it('recusa a diretiva %TAG, que dá outro nome à tag de fusão, e o parser continua aceitando', () => {
@@ -194,23 +229,25 @@ describe('frontmatterTooHeavy', () => {
   })
 
   it('não conta asterisco solto, no meio de palavra, nem no corpo', () => {
-    expect(frontmatterTooHeavy(note(many('- a*b * c')))).toBe(false)
-    expect(frontmatterTooHeavy(note('a: 1', many('*x*')))).toBe(false)
-    expect(frontmatterTooHeavy(many('- *a'))).toBe(false)
-    expect(frontmatterTooHeavy('----\n' + many('- *a') + '\n---\n')).toBe(false)
+    expect(frontmatterTooHeavy(anchored(many('- a*b * c')))).toBe(false)
+    expect(frontmatterTooHeavy(note('a: &a 1', many('*x*')))).toBe(false)
+    // A âncora no corpo não conta.
+    expect(frontmatterTooHeavy(note(many('- *a'), 'z: &a x\n'))).toBe(false)
+    expect(frontmatterTooHeavy('z: &a x\n' + many('- *a'))).toBe(false)
+    expect(frontmatterTooHeavy('----\nz: &a x\n' + many('- *a') + '\n---\n')).toBe(false)
     expect(frontmatterTooHeavy('')).toBe(false)
   })
 
   it('acha o bloco como o gray-matter: BOM, CRLF, linguagem declarada e sem fechamento', () => {
-    const heavy = note(many('- *a'))
-    for (const text of ['\uFEFF' + heavy, heavy.replace(/\n/g, '\r\n'), heavy.replace('---', '---yaml'), '---\n' + many('- *a')]) {
+    const heavy = anchored(many('- *a'))
+    for (const text of ['\uFEFF' + heavy, heavy.replace(/\n/g, '\r\n'), heavy.replace('---', '---yaml'), '---\nz: &a x\n' + many('- *a')]) {
       expect(frontmatterTooHeavy(text)).toBe(true)
     }
   })
 
   it('é linear', () => {
     const started = performance.now()
-    for (const c of ['*', ' *', '<', '!', '\n', ' ', ':merge']) frontmatterTooHeavy('---\n' + c.repeat(MAX_FRONTMATTER_CHARS / c.length - 8))
+    for (const c of ['*', ' *', '&', ' &', ' &a *a', '<', '!', '\n', ' ', ':merge']) frontmatterTooHeavy('---\n' + c.repeat(MAX_FRONTMATTER_CHARS / c.length - 8))
     frontmatterTooHeavy('---\n' + '\n--'.repeat(1_000_000))
     expect(performance.now() - started).toBeLessThan(500)
   })

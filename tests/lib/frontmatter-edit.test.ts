@@ -6,6 +6,7 @@ import {
   validateEditValue,
   yamlString,
 } from '@/lib/frontmatter-edit'
+import { MAX_FRONTMATTER_CHARS } from '@/builder/frontmatter'
 import { insertFrontmatterKey } from '@/lib/frontmatter-structure'
 import type { PropertyType, PropertyValue } from '@/builder/types'
 
@@ -684,7 +685,11 @@ describe('frontmatter pesado demais', () => {
   })
 
   it('uma edição não deixa a nota pesada demais, e diz por quê', () => {
-    const value = 'um *b* '.repeat(21).trim()
+    // Só com uma âncora no bloco a ênfase conta como alias; a de sempre se grava.
+    const italics = 'um *b* '.repeat(21).trim()
+    expect(editFrontmatterValue('---\nstatus: ok\n---\n', 'status', { type: 'text', value: italics })).toMatchObject({ ok: true })
+    expect(editFrontmatterValue('---\nstatus: ok\na: &b x\n---\n', 'status', { type: 'text', value: italics })).toEqual({ ok: false, reason: 'too-heavy' })
+    const value = 'x'.repeat(MAX_FRONTMATTER_CHARS)
     expect(editFrontmatterValue('---\nstatus: ok\n---\n', 'status', { type: 'text', value })).toEqual({ ok: false, reason: 'too-heavy' })
     expect(insertFrontmatterKey('---\nstatus: ok\n---\n', 'nova', { type: 'text', value }, null)).toEqual({ ok: false, reason: 'too-heavy' })
     expect(insertFrontmatterKey('Corpo\n', 'nova', { type: 'text', value }, null)).toEqual({ ok: false, reason: 'too-heavy' })

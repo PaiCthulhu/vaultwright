@@ -46,10 +46,16 @@ export const MAX_FRONTMATTER_ALIASES = 20
 
 // O que faz o js-yaml copiar: um alias (`*nome` onde o YAML pode ler um) e a chave de fusão (`<<`, a
 // tag `!!merge` ou uma tag literal `!<…>`, com a chave escrita de outro jeito), que copia o mapa mesmo
-// sem alias. Conta a mais (`*ênfase*` num texto, `<<` entre aspas), nunca a menos. Os espaços são os do
-// YAML, não o `\s`: um U+00A0 ou um U+FEFF é nome de alias válido para o js-yaml. Sem repetição: é
-// linear.
-const EXPANDING_TOKEN = /(?<=^|[ \t\r\n[{,:?-])\*[^ \t\r\n[\]{},]|<<|!merge|!</g
+// sem alias. O alias só conta quando o bloco tem uma âncora (`&nome`): sem nenhuma, o js-yaml lança no
+// primeiro, e o `*ênfase*` de um texto comum passa. Conta a mais (a ênfase num bloco com `&x`, `<<`
+// entre aspas), nunca a menos. O que pode vir antes: espaço, `[{,:?-`, e o fim de uma tag literal, de
+// umas aspas ou de um fluxo, que o js-yaml aceita colados. Os espaços são os do YAML, não o `\s`: um
+// U+00A0 ou um U+FEFF é nome de alias válido para o js-yaml. Sem repetição: é linear.
+const BEFORE = String.raw`(?<=^|[ \t\r\n[\]{},:?>"'\uFEFF-])`
+const NAME = String.raw`[^ \t\r\n[\]{},]`
+const ANCHOR = new RegExp(`${BEFORE}&${NAME}`)
+const MERGE = /<<|!merge|!</g
+const ALIAS_OR_MERGE = new RegExp(`${BEFORE}\\*${NAME}|${MERGE.source}`, 'g')
 
 /**
  * O frontmatter é grande demais, tem aliases demais ou uma diretiva `%TAG`, para ir ao parser? O
@@ -72,7 +78,7 @@ export function frontmatterTooHeavy(content: string): boolean {
   // no meio do bloco com o `---` entre `\r` soltos; nota nenhuma precisa dela.
   if (block.includes('%TAG')) return true
   // Um por vez, para parar no limite.
-  const tokens = block.matchAll(EXPANDING_TOKEN)
+  const tokens = block.matchAll(ANCHOR.test(block) ? ALIAS_OR_MERGE : MERGE)
   for (let n = 0; !tokens.next().done; ) if (++n > MAX_FRONTMATTER_ALIASES) return true
   return false
 }
