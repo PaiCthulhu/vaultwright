@@ -1,0 +1,448 @@
+// Varredura do histórico: guarda o que mudou no vault por fora do app (Obsidian, serviço
+// externo, git, agente). Roda no servidor ao subir, a cada 10 minutos e quando um build é pedido.
+//   - Só lê o arquivo cujo stat mudou desde a última versão, e não lê o que mudou há menos de
+//     2 s: pode ser uma gravação pela metade.
+//   - Entre ler e gravar no banco há `await`, e nesse meio o app, outra varredura ou outro
+//     processo pode ter mexido na nota. Por isso cada decisão confere o disco e o histórico de
+//     novo dentro da transação, de forma síncrona. Duas varreduras do mesmo vault não duplicam.
+//   - Na dúvida não decide: a nota fica como está e a próxima varredura resolve.
+import { createHash } from 'crypto'
+import fs from 'fs'
+import fsp from 'fs/promises'
+import path from 'path'
+import { setImmediate as yieldLoop } from 'timers/promises'
+import { isInCommentsFolder } from '@/builder/note-family'
+import { noteTime, scanVault } from '@/builder/scanner'
+import { loadVaultIgnore } from '@/builder/vault-ignore'
+import { isHistoryNote } from '@/lib/history-capture'
+import {
+  HistoryUnavailable, historyFile, withHistory, type HistoryDb, type LiveNote, type NoteStat,
+} from '@/lib/history-store'
+import { foldKey, sameKey } from '@/lib/nfc'
+import { onRebuildRequested } from '@/lib/rebuild'
+import { getAllVaultSlugs, getVaultBySlug } from '@/lib/vault-config'
+import { codeOf, overLocks } from '@/lib/vault-write'
+import type { VaultConfig } from '@/types'
+
+export const SWEEP_EVERY_MS = 600_000
+export const SETTLE_MS = 2_000
+
+// Notas por transação e por volta do event loop. Uma transação por nota custa 10 vezes mais.
+const BATCH = 20
+// Uma escrita anunciada ao histórico ainda pode estar em andamento durante este tempo.
+const INTENT_MS = 60_000
+
+export interface SweepResult {
+  recorded: number
+  deleted: number
+  renamed: number
+  /** Notas que mudaram há pouco, ou durante a varredura: ficam para outra, logo depois. */
+  unsettled: number
+}
+
+// ─── Avisos ───────────────────────────────────────────────────────────────────
+
+// A mensagem de um erro do sistema traz o caminho absoluto: dele só sai o código.
+const reasonOf = (e: unknown): string =>
+  e instanceof HistoryUnavailable ? e.message : codeOf(e) || 'erro inesperado'
+
+function warn(slug: string, text: string): void {
+  console.warn(`[history] ${JSON.stringify(slug)}: ${text}`)
+}
+
+// ─── Disco ────────────────────────────────────────────────────────────────────
+
+const isGoneError = (e: unknown): boolean => codeOf(e) === 'ENOENT' || codeOf(e) === 'ENOTDIR'
+
+const statOf = ({ mtimeMs, ctimeMs, size }: fs.Stats): NoteStat => ({ mtimeMs, ctimeMs, size })
+
+const sameStat = (a: NoteStat, b: NoteStat | null | undefined): boolean =>
+  !!b && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.size === b.size
+
+const noteFile = (root: string, note: string): string => path.join(root, ...`${note}.md`.split('/'))
+
+// O arquivo ainda é o que foi lido?
+function isUntouched(note: ReadNote): boolean {
+  try {
+    return sameStat(statOf(fs.statSync(note.file)), note.stat)
+  } catch {
+    return false
+  }
+}
+
+// A nota não existe mais com este nome? Num disco que não diferencia caixa, o nome antigo ainda
+// abre o arquivo que só mudou de grafia. Um arquivo que existe e a varredura não vê (escondido
+// pelo `.viewerignore`) não sumiu, e um erro que não seja o de ausência não prova nada.
+function isGone(root: string, note: string): boolean {
+  try {
+    const real = fs.realpathSync.native(noteFile(root, note))
+    const canon = path.relative(fs.realpathSync.native(root), real).split(path.sep).join('/')
+    return canon !== `${note}.md` && sameKey(canon, `${note}.md`)
+  } catch (e) {
+    return isGoneError(e)
+  }
+}
+
+// ─── Comentários já vistos ────────────────────────────────────────────────────
+
+// Um comentário fora de `_comments/` só se reconhece lendo, e não vai para o banco: sem lembrar
+// o stat dele, toda varredura o leria de novo. Por pasta do vault; em `globalThis` como o resto.
+const COMMENTS_KEY = Symbol.for('vault-viewer.history-comments')
+type GlobalWithComments = typeof globalThis & { [COMMENTS_KEY]?: Map<string, Map<string, NoteStat>> }
+const seenComments = (): Map<string, Map<string, NoteStat>> =>
+  ((globalThis as GlobalWithComments)[COMMENTS_KEY] ??= new Map())
+
+// ─── Varredura ────────────────────────────────────────────────────────────────
+
+interface ChangedNote {
+  path: string
+  file: string
+  stat: NoteStat
+}
+
+interface ReadNote extends ChangedNote {
+  bytes: Buffer
+  hash: string
+}
+
+function groupBy<T>(items: Iterable<T>, keyOf: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>()
+  for (const item of items) {
+    const key = keyOf(item)
+    const group = groups.get(key)
+    if (group) group.push(item)
+    else groups.set(key, [item])
+  }
+  return groups
+}
+
+// A quem cada nota que apareceu dá continuidade: a que sumiu com o mesmo nome em outra grafia
+// ou, sem ela, a que sumiu com o mesmo conteúdo. Só vale o par único dos dois lados.
+function pairRenames(missing: LiveNote[], appeared: ReadNote[]): Map<ReadNote, LiveNote> {
+  const pairs = new Map<ReadNote, LiveNote>()
+  const taken = new Set<LiveNote>()
+  const match = (keyOf: (n: { path: string; hash: string }) => string) => {
+    const from = groupBy(missing.filter(n => !taken.has(n)), keyOf)
+    const to = groupBy(appeared.filter(n => !pairs.has(n)), keyOf)
+    for (const [key, news] of to) {
+      const olds = from.get(key)
+      if (news.length !== 1 || olds?.length !== 1) continue
+      pairs.set(news[0], olds[0])
+      taken.add(olds[0])
+    }
+  }
+  match(n => foldKey(n.path))
+  match(n => n.hash)
+  return pairs
+}
+
+function* chunks<T>(items: T[]): Generator<T[]> {
+  for (let i = 0; i < items.length; i += BATCH) yield items.slice(i, i + BATCH)
+}
+
+/**
+ * Compara o vault com o histórico e guarda a diferença. A primeira vez, sem banco, é a linha de
+ * base. `now` existe para os testes. Lança se a pasta ou o histórico não puderem ser lidos.
+ */
+export async function sweepVault(vault: VaultConfig, now: () => number = Date.now): Promise<SweepResult> {
+  const root = vault.path
+  const result: SweepResult = { recorded: 0, deleted: 0, renamed: 0, unsettled: 0 }
+  try {
+    if (!(await fsp.stat(root)).isDirectory()) return result
+  } catch (e) {
+    if (isGoneError(e)) return result
+    throw e
+  }
+
+  const startedAt = now()
+  const files = scanVault(root, loadVaultIgnore(root)).filter(f => !isInCommentsFolder(f.relativePath))
+  // Nenhuma nota é disco desmontado, não um vault inteiro apagado: a mesma regra da poda do build.
+  if (files.length === 0) return result
+
+  const hasHistory = fs.existsSync(historyFile(root))
+  const source = hasHistory ? 'external' : 'baseline'
+  const known = new Map((hasHistory ? withHistory(root, h => h.live()) : []).map(n => [n.path, n]))
+
+  // Alguma nota ficou sem ler ou sem guardar, por erro.
+  let incomplete = false
+  // Notas novas que esta varredura não pôde comparar: uma delas pode ser a que sumiu, renomeada.
+  const undecidedFolds = new Set<string>()
+  const undecidedSizes = new Set<number>()
+  const undecide = (note: string, size: number) => {
+    if (known.has(note)) return
+    undecidedFolds.add(foldKey(note))
+    undecidedSizes.add(size)
+  }
+  const unsettle = (note: string, size: number) => {
+    result.unsettled++
+    undecide(note, size)
+  }
+  const unreadable: { path: string; reason: string }[] = []
+
+  // Uma transação com um lote. O que ela contou só vale se ela entrou inteira, e um erro do banco
+  // nunca é pego lá dentro: alguns desfazem a transação toda. Um lote que falha é um aviso; dois
+  // seguidos encerram a varredura, porque cada tentativa pode esperar segundos por uma trava.
+  let lastFailed = false
+  const commit = async (fn: (h: HistoryDb, done: SweepResult) => void): Promise<boolean> => {
+    const done: SweepResult = { recorded: 0, deleted: 0, renamed: 0, unsettled: 0 }
+    try {
+      withHistory(root, h => fn(h, done))
+      lastFailed = false
+    } catch (e) {
+      if (lastFailed) throw e
+      lastFailed = incomplete = true
+      warn(vault.slug, `um lote de notas não foi guardado: ${reasonOf(e)}`)
+      return false
+    }
+    result.recorded += done.recorded
+    result.deleted += done.deleted
+    result.renamed += done.renamed
+    await yieldLoop()
+    return true
+  }
+  // Guarda uma nota cujo arquivo acabou de ser conferido, na mesma volta síncrona.
+  const keep = (h: HistoryDb, note: ReadNote, done: SweepResult) => {
+    if (h.record(note.path, note.bytes, { source }, now())) done.recorded++
+    h.setStat(note.path, note.stat)
+  }
+
+  // 1. O que mudou, só pelo stat.
+  const present = new Set<string>()
+  const changed: ChangedNote[] = []
+  const oldComments = seenComments().get(path.resolve(root))
+  const comments = new Map<string, NoteStat>()
+  for (const [i, { relativePath: note, absolutePath: file }] of files.entries()) {
+    if (i > 0 && i % BATCH === 0) await yieldLoop()
+    let st: fs.Stats
+    try {
+      st = await fsp.stat(file)
+    } catch (e) {
+      if (isGoneError(e)) continue
+      present.add(note)
+      unreadable.push({ path: note, reason: reasonOf(e) })
+      continue
+    }
+    if (!st.isFile()) continue
+    present.add(note)
+    const stat = statOf(st)
+    if (sameStat(stat, known.get(note)?.stat)) continue
+    if (sameStat(stat, oldComments?.get(note))) comments.set(note, stat)
+    else if (now() - noteTime(st, now()) < SETTLE_MS) unsettle(note, st.size)
+    else changed.push({ path: note, file, stat })
+  }
+  const missing = [...known.values()].filter(n => !present.has(n.path))
+  const missingFolds = new Set(missing.map(n => foldKey(n.path)))
+  const missingHashes = new Set(missing.map(n => n.hash))
+
+  // 2. Lê e guarda. Uma nota nova que pode ser a continuação de uma que sumiu espera o fim da
+  // leitura, porque só vale o par único.
+  const appeared: ReadNote[] = []
+  let batch: ReadNote[] = []
+  const flush = async () => {
+    const notes = batch
+    batch = []
+    if (notes.length === 0) return
+    let moved: ReadNote[] = []
+    const ok = await commit((h, done) => {
+      moved = []
+      for (const note of notes) {
+        if (isUntouched(note)) keep(h, note, done)
+        else moved.push(note)
+      }
+    })
+    if (ok) for (const note of moved) unsettle(note.path, note.stat.size)
+  }
+  for (const [i, note] of changed.entries()) {
+    if (i > 0 && i % BATCH === 0) await yieldLoop()
+    let bytes: Buffer
+    let after: NoteStat
+    try {
+      bytes = await overLocks(() => fsp.readFile(note.file))
+      after = statOf(await fsp.stat(note.file))
+    } catch (e) {
+      if (isGoneError(e)) {
+        unsettle(note.path, note.stat.size)
+      } else {
+        unreadable.push({ path: note.path, reason: reasonOf(e) })
+        undecide(note.path, note.stat.size)
+      }
+      continue
+    }
+    if (!sameStat(after, note.stat)) {
+      unsettle(note.path, after.size)
+      continue
+    }
+    if (!isHistoryNote(note.path, bytes)) {
+      comments.set(note.path, note.stat)
+      continue
+    }
+    const read: ReadNote = { ...note, bytes, hash: createHash('sha256').update(bytes).digest('hex') }
+    if (!known.has(note.path) && (missingFolds.has(foldKey(note.path)) || missingHashes.has(read.hash))) {
+      appeared.push(read)
+      continue
+    }
+    batch.push(read)
+    if (batch.length === BATCH) await flush()
+  }
+  await flush()
+
+  // 3. As renomeadas, e as que pareciam ser. Quem tem uma grafia nova ainda por ler espera por ela.
+  const waitsSpelling = (n: LiveNote) => undecidedFolds.has(foldKey(n.path))
+  const pairs = pairRenames(missing.filter(n => !waitsSpelling(n)), appeared)
+  const renamed = new Set<LiveNote>()
+  for (const notes of chunks(appeared)) {
+    let moved: ReadNote[] = []
+    let followed: LiveNote[] = []
+    const ok = await commit((h, done) => {
+      moved = []
+      followed = []
+      for (const note of notes) {
+        if (!isUntouched(note)) {
+          moved.push(note)
+          continue
+        }
+        const old = pairs.get(note)
+        if (
+          old && isGone(root, old.path) && h.last(old.path)?.hash === old.hash &&
+          h.rename(old.path, note.path, now())
+        ) {
+          done.renamed++
+          followed.push(old)
+        }
+        keep(h, note, done)
+      }
+    })
+    if (ok) {
+      for (const old of followed) renamed.add(old)
+      for (const note of moved) unsettle(note.path, note.stat.size)
+    } else {
+      for (const note of notes) undecide(note.path, note.stat.size)
+    }
+  }
+
+  // 4. As que sumiram. Uma que pode ter virado uma nota ainda por ler espera a próxima varredura:
+  // marcada agora, o histórico dela se separaria do da nota renomeada.
+  const waits = (n: LiveNote) =>
+    waitsSpelling(n) || (n.stat === null ? undecidedSizes.size > 0 : undecidedSizes.has(n.stat.size))
+  const gone = missing.filter(n => !renamed.has(n) && !waits(n))
+  for (const notes of chunks(gone)) {
+    await commit((h, done) => {
+      // Se nada do que foi visto está mais lá, quem saiu foi o disco.
+      if (![...present].some(note => fs.existsSync(noteFile(root, note)))) return
+      for (const { path: note, hash } of notes) {
+        if (!isGone(root, note) || h.last(note)?.hash !== hash) continue
+        h.markDeleted(note, now())
+        done.deleted++
+      }
+    })
+  }
+
+  seenComments().set(path.resolve(root), comments)
+  if (unreadable.length > 0) {
+    const [{ path: first, reason }] = unreadable
+    warn(vault.slug, `${unreadable.length} nota(s) sem ler, a primeira ${JSON.stringify(first)}: ${reason}`)
+  }
+
+  // Uma escrita anunciada antes de `INTENT_MS` já teria aparecido nesta varredura, se ela viu tudo.
+  if (hasHistory && !incomplete && unreadable.length === 0 && result.unsettled === 0) {
+    await commit(h => h.dropStaleIntents(startedAt - INTENT_MS))
+  }
+  return result
+}
+
+// ─── Pedidos ──────────────────────────────────────────────────────────────────
+
+interface Requested {
+  /** `waiting`: vai começar. `idle`: só espera `timer`. */
+  phase: 'idle' | 'waiting' | 'sweeping'
+  /** Pediram outra durante a varredura. */
+  again: boolean
+  timer?: NodeJS.Timeout
+}
+
+interface SweepState {
+  /** Só os vaults com varredura pedida, em andamento ou marcada. */
+  vaults: Map<string, Requested>
+  stop?: () => void
+}
+
+// Em `globalThis` pelo mesmo motivo do estado do build (`lib/rebuild.ts`): a rota que pede o build
+// e o `instrumentation.ts` têm cada um a sua cópia deste módulo.
+const STATE_KEY = Symbol.for('vault-viewer.history-sweep')
+type GlobalWithState = typeof globalThis & { [STATE_KEY]?: SweepState }
+const state = (): SweepState => ((globalThis as GlobalWithState)[STATE_KEY] ??= { vaults: new Map() })
+
+/**
+ * Pede uma varredura do vault e volta na hora. Pedidos juntos viram uma só; um que chega durante
+ * a varredura faz mais uma, no fim dela. Nunca lança.
+ */
+export function requestSweep(slug: string): void {
+  const { vaults } = state()
+  const req: Requested = vaults.get(slug) ?? { phase: 'idle', again: false }
+  if (req.phase === 'waiting') return
+  if (req.phase === 'sweeping') {
+    req.again = true
+    return
+  }
+  clearTimeout(req.timer)
+  req.timer = undefined
+  req.phase = 'waiting'
+  vaults.set(slug, req)
+  // Fora da volta atual: quem pede é o `runRebuild`, e listar o vault é síncrono.
+  setImmediate(() => void run(slug, req))
+}
+
+async function run(slug: string, req: Requested): Promise<void> {
+  // `stop` troca o estado: o que sobrou do anterior não continua.
+  const isCurrent = () => state().vaults.get(slug) === req
+  if (!isCurrent()) return
+  req.phase = 'sweeping'
+  let unsettled = 0
+  try {
+    const vault = getVaultBySlug(slug)
+    if (vault) unsettled = (await sweepVault(vault)).unsettled
+  } catch (e) {
+    warn(slug, `a varredura parou: ${reasonOf(e)}`)
+  }
+  if (!isCurrent()) return
+  req.phase = 'idle'
+  if (req.again) {
+    req.again = false
+    requestSweep(slug)
+  } else if (unsettled > 0) {
+    req.timer = setTimeout(() => requestSweep(slug), SETTLE_MS + 500)
+    req.timer.unref()
+  } else {
+    state().vaults.delete(slug)
+  }
+}
+
+function sweepAll(): void {
+  try {
+    for (const slug of getAllVaultSlugs()) requestSweep(slug)
+  } catch (e) {
+    console.warn(`[history] a lista de vaults não pôde ser lida: ${reasonOf(e)}`)
+  }
+}
+
+/**
+ * Liga as varreduras do processo: agora, a cada `SWEEP_EVERY_MS` e a cada pedido de build. Já
+ * ligadas, não liga de novo. Devolve quem as desliga.
+ */
+export function startHistorySweeps(): () => void {
+  const current = state()
+  if (current.stop) return current.stop
+  const every = setInterval(sweepAll, SWEEP_EVERY_MS)
+  every.unref()
+  onRebuildRequested(requestSweep)
+  const stop = () => {
+    if (state() !== current) return
+    clearInterval(every)
+    onRebuildRequested(null)
+    for (const req of current.vaults.values()) clearTimeout(req.timer)
+    delete (globalThis as GlobalWithState)[STATE_KEY]
+  }
+  current.stop = stop
+  sweepAll()
+  return stop
+}
