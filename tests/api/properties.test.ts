@@ -1008,6 +1008,69 @@ describe('erros', () => {
     expect(err).toHaveBeenCalled()
   })
 
+  // A troca chega ao disco e o `rename` devolve erro (uma rede que cai depois). `after` roda em seguida.
+  const failAfterRename = (code: string, after: () => void = () => {}) => {
+    const rename = fsp.rename.bind(fsp)
+    return vi.spyOn(fsp, 'rename').mockImplementationOnce(async (from, to) => {
+      await rename(from, to)
+      after()
+      throw Object.assign(new Error('rede'), { code })
+    })
+  }
+
+  it.each([
+    ['valor posto', 'status', 'novo', 'ok', 'status: ok', 'status: "novo"'],
+    ['valor tirado', 'status', null, 'ok', 'status: ok', 'status:'],
+    ['lista esvaziada', 'genres', [], ['a', 'b'], 'genres:\n  - a\n  - b', 'genres: []'],
+  ])('a troca vale e devolve EBUSY (%s): 200 com o valor, e o build é pedido', async (_, key, value, expected, from, to) => {
+    failAfterRename('EBUSY')
+    const res = await edit(key, value, expected)
+    expect(res.status).toBe(200)
+    expect(res.json.property).toMatchObject({ key, value })
+    expect(read()).toBe(NOTE_TEXT.replace(from, to))
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
+    expect(writeLogs()).toHaveLength(1)
+  })
+
+  it('a troca vale, devolve EBUSY e outra chave muda logo depois: 200, com as duas mudanças e o build', async () => {
+    failAfterRename('EBUSY', () => write(`${NOTE}.md`, read().replace('rating: 3', 'rating: 4')))
+    const res = await edit('status', 'novo', 'ok')
+    expect(res.status).toBe(200)
+    expect(res.json.property).toMatchObject({ key: 'status', value: 'novo' })
+    expect(read()).toBe(NOTE_TEXT.replace('status: ok', 'status: "novo"').replace('rating: 3', 'rating: 4'))
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
+  })
+
+  it('a troca vale e devolve EIO: 500, mas o build é pedido', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    failAfterRename('EIO')
+    const res = await edit('status', null, 'ok')
+    expect(res.status).toBe(500)
+    expect(read()).toBe(NOTE_TEXT.replace('status: ok', 'status:'))
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
+  })
+
+  it('a troca que vale com EBUSY na última tentativa: 200, e o build é pedido', async () => {
+    let n = 0
+    vi.spyOn(propertyHooks, 'beforeCommit').mockImplementation(file => {
+      if (++n < MAX_EDIT_ATTEMPTS) fs.writeFileSync(file, read().replace(/rating: \d+/, `rating: 1${n}`))
+      else failAfterRename('EBUSY')
+    })
+    const res = await edit('status', 'novo', 'ok')
+    expect(n).toBe(MAX_EDIT_ATTEMPTS)
+    expect(res.status).toBe(200)
+    expect(read()).toBe(NOTE_TEXT.replace('status: ok', 'status: "novo"').replace('rating: 3', 'rating: 13'))
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
+  })
+
+  it('EIO sem a troca ter valido: 500 sem build', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.spyOn(fsp, 'rename').mockRejectedValueOnce(Object.assign(new Error('rede'), { code: 'EIO' }))
+    expect((await edit('status', 'novo', 'ok')).status).toBe(500)
+    expect(read()).toBe(NOTE_TEXT)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
   it('erro antes de gravar: 500 sem build', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     vi.spyOn(propertyHooks, 'beforeCommit').mockImplementation(() => {
@@ -1213,6 +1276,20 @@ describe('base da nota (.vaultwright v2)', () => {
       expect(options('genres')).toEqual([{ name: 'a', color: 'red' }, { name: 'z' }])
       await build()
       expect(res.json.property).toStrictEqual(builtRow(NOTE, 'genres'))
+    })
+
+    it.each([
+      ['a troca vale com EBUSY', false],
+      ['e outra chave muda logo depois', true],
+    ])('%s: o valor novo também vira opção', async (_, other) => {
+      const rename = fsp.rename.bind(fsp)
+      vi.spyOn(fsp, 'rename').mockImplementationOnce(async (from, to) => {
+        await rename(from, to)
+        if (other) write(`${NOTE}.md`, read().replace('rating: 3', 'rating: 4'))
+        throw Object.assign(new Error('rede'), { code: 'EBUSY' })
+      })
+      expect((await edit('status', 'nova', 'ok')).status).toBe(200)
+      expect(options('status').map((o: { name: string }) => o.name)).toEqual(['ok', 'todo', 'nova'])
     })
 
     it('valor que já é opção, ou chave sem options na base, não grava o .vaultwright', async () => {

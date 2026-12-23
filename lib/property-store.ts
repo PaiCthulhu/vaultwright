@@ -35,7 +35,7 @@
 import fsp from 'fs/promises'
 import path from 'path'
 import type { VaultConfig } from '@/types'
-import type { PageProperty } from '@/builder/types'
+import type { PageProperty, PropertyValue } from '@/builder/types'
 import type { LinkResolver } from '@/builder/link-resolver'
 import { ImageHandler } from '@/builder/image-handler'
 import { isInCommentsFolder, noteFamilyFields } from '@/builder/note-family'
@@ -240,11 +240,21 @@ async function appendNewOptions(
   }
 }
 
+// A nota tem no disco os bytes `content`? Uma troca que devolve erro pode ter valido (a rede cai depois
+// dela). Sem conseguir ler, conta como sim: no máximo pede um build a mais.
+async function landed(abs: string, content: Buffer): Promise<boolean> {
+  try {
+    return (await readBytes(abs))?.equals(content) === true
+  } catch {
+    return true
+  }
+}
+
 export interface EditedProperty {
   property: PageProperty
   // Caminho canônico da nota (a caixa do disco), sem `.md`.
   notePath: string
-  // `false` quando o valor já era esse: nada foi gravado.
+  // `false` quando o valor já era esse antes da edição: nada foi gravado.
   wrote: boolean
 }
 
@@ -269,6 +279,8 @@ export function editProperty(
     // As bases do último build, com que o build casa as entradas de `bases`.
     const allBases = getBases(vault.slug).map(b => b.path)
     let last: PageProperty | null = null
+    // O valor que a tentativa anterior tentou gravar, e a linha de antes dela.
+    let tried: { value: PropertyValue; before: PageProperty } | null = null
 
     for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
       // O arquivo: visível para o scanner, no caminho canônico, extensão `.md` minúscula.
@@ -328,6 +340,13 @@ export function editProperty(
       last = current
       if (current.locked) throw new PropertyError(422, 'A propriedade é somente leitura')
 
+      // Numa repetição, o valor já no disco é o da tentativa anterior, que valeu com erro (e outra chave
+      // mudou logo depois), ou o mesmo valor posto por outro: conta como gravado.
+      if (tried && !current.mismatch && sameJson(tried.value, current.value)) {
+        if (vault.manageProperties === true) await appendNewOptions(vault, view, key, tried.before, tried.value)
+        return { property: current, notePath, wrote: true }
+      }
+
       // Os dois 409 vêm antes da validação: se o disco (ou o `types.json`) mudou desde que o
       // cliente abriu a linha, o valor mandado foi pensado para outro tipo, e o que ele precisa
       // é da linha atual, não de um 400.
@@ -386,10 +405,18 @@ export function editProperty(
       const abs = file.abs
       const content = Buffer.from(output, 'utf8')
       const meta = { source: 'app', username: input.username } as const
-      const replaced = await captured(vault.path, notePath, original, content, meta, () =>
-        replaceFileIfUnchanged(abs, content, original, () => propertyHooks.beforeCommit(abs)),
-      )
-      if (!replaced) continue
+      let replaced: boolean
+      try {
+        replaced = await captured(vault.path, notePath, original, content, meta, () =>
+          replaceFileIfUnchanged(abs, content, original, () => propertyHooks.beforeCommit(abs)),
+        )
+      } catch (e) {
+        throw (await landed(abs, content)) ? markWrote(e, notePath) : e
+      }
+      if (!replaced && !(await landed(abs, content))) {
+        tried = { value, before: current }
+        continue
+      }
 
       // O disco já mudou: qualquer erro daqui em diante leva a nota, para a rota pedir o build.
       try {
