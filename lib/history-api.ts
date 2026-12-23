@@ -12,7 +12,7 @@ import { HistoryError, isShownPath, noteNotFound, openNote, versionOf } from '@/
 import {
   DamagedContent, HistoryUnavailable, hashOf, readHistory, type HistoryDb, type HistoryVersion, type VersionSource,
 } from '@/lib/history-store'
-import { renderVersion, versionChanges, versionTitle, type RenderedVersion, type VersionChange } from '@/lib/history-view'
+import { renderVersion, valueMarks, versionChanges, versionTitle, type RenderedVersion, type VersionChange } from '@/lib/history-view'
 import { operationRecords } from '@/lib/operation-list'
 import type { PropertyOp } from '@/lib/property-ops'
 import { parseOp } from '@/lib/property-ops-api'
@@ -65,8 +65,11 @@ export interface HistoryList {
 }
 
 export interface VersionView {
-  version: VersionItem
+  /** null = o estado atual (`id=current`), que pode não estar guardado como versão. */
+  version: VersionItem | null
   rendered: RenderedVersion
+  /** Uma marca por chave, para comparar com outra versão (`valueMarks`); null = a nota não se lê. */
+  marks: [key: string, mark: string][] | null
   /** O conteúdo é o que está no disco agora. */
   isCurrent: boolean
 }
@@ -239,7 +242,18 @@ export async function showVersion(vault: VaultConfig, path: string, id: number):
   return {
     version,
     rendered: await renderVersion(vault, note.path, bytes, before),
+    marks: valueMarks(bytes),
     isCurrent: note.disk !== null && hashOf(note.disk.bytes) === v.hash,
+  }
+}
+
+/** O estado atual, do disco, renderizado como uma versão. Não o guarda: só lê. */
+export async function showCurrent(vault: VaultConfig, path: string): Promise<VersionView> {
+  const note = await openNote(vault, path)
+  if (!note.disk) throw noteNotFound()
+  const { bytes } = note.disk
+  return {
+    version: null, rendered: await renderVersion(vault, note.path, bytes, null), marks: valueMarks(bytes), isCurrent: true,
   }
 }
 

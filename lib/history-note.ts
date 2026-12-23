@@ -55,6 +55,12 @@ function isAbsent(file: string): boolean {
   }
 }
 
+/** A página vem só de um `.canvas`, que não tem histórico? `note` é o caminho dela, sem extensão. */
+export function isCanvasOnly(vaultPath: string, note: string): boolean {
+  const abs = path.join(vaultPath, ...note.split('/'))
+  return isAbsent(`${abs}.md`) && !isAbsent(`${abs}.canvas`)
+}
+
 /** A nota de `asked`, no disco ou só no histórico. Lança `HistoryError`, ou `HistoryUnavailable`. */
 export async function openNote(vault: VaultConfig, asked: string): Promise<OpenedNote> {
   if (!safePagePath(asked)) throw new HistoryError(400, 'path', 'Caminho inválido')
