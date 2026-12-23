@@ -56,6 +56,17 @@ export interface UndoneFile {
   partial?: true
   /** Por que ficou. `notes`: a propriedade criada continua em alguma nota. `missing`: o arquivo não está mais lá. */
   reason?: 'edited' | 'unreadable' | 'unsafe' | 'notes' | 'missing'
+  /**
+   * A configuração da propriedade criada, ou da cópia, sai do arquivo com algo que alguém mudou nela
+   * depois da operação (opções, cores, visibilidade, tipo).
+   */
+  dropsSettings?: true
+}
+
+/** Uma troca anunciada: o hash do que estava no disco e o do que vai para lá (null = sem arquivo). */
+export interface UndoWriting {
+  from: string | null
+  to: string | null
 }
 
 /** O andamento de um desfazer (`lib/property-undo.ts`). */
@@ -70,6 +81,11 @@ export interface PendingUndo {
    * nele; sem isso, o resultado dependia de uma nota que falhou, e Continuar o refaz.
    */
   files: (UndoneFile & { left?: string | null; final?: true })[]
+  /**
+   * As trocas anunciadas antes de acontecer e ainda sem desfecho. Depois de uma queda, o que não é
+   * nem `from` nem `to` foi mudado por alguém, e não se sabe se antes ou depois da troca.
+   */
+  writing: { notes: (UndoWriting & { id: number })[]; files: (UndoWriting & { done: UndoneFile })[] }
 }
 
 export interface PendingOperation {
@@ -144,6 +160,14 @@ const isKeptReason = (x: unknown): boolean => x === 'key-edited' || x === 'unrea
 const FILE_REASONS: readonly unknown[] = [undefined, 'edited', 'unreadable', 'unsafe', 'notes', 'missing']
 const flag = (x: unknown): boolean => x === undefined || x === true
 
+const isHash = (x: unknown): boolean => x === null || typeof x === 'string'
+const isWriting = (x: unknown): x is Record<string, unknown> => isRecord(x) && isHash(x.from) && isHash(x.to)
+
+const isUndoneFile = (x: unknown): x is Record<string, unknown> =>
+  isRecord(x) && ['base', 'types', 'config'].includes(x.file as string) &&
+  ['back', 'fields', 'kept', 'same'].includes(x.result as string) && FILE_REASONS.includes(x.reason) &&
+  flag(x.partial) && flag(x.dropsSettings)
+
 function isUndo(x: unknown): boolean {
   return (
     isRecord(x) &&
@@ -151,10 +175,10 @@ function isUndo(x: unknown): boolean {
     Array.isArray(x.kept) && x.kept.every(k => isRecord(k) && typeof k.path === 'string' && isKeptReason(k.reason)) &&
     isStringList(x.deleted) &&
     Array.isArray(x.files) &&
-    x.files.every(f =>
-      isRecord(f) && ['base', 'types', 'config'].includes(f.file as string) &&
-      ['back', 'fields', 'kept', 'same'].includes(f.result as string) && FILE_REASONS.includes(f.reason) &&
-      (f.left === undefined || f.left === null || typeof f.left === 'string') && flag(f.partial) && flag(f.final))
+    x.files.every(f => isUndoneFile(f) && (f.left === undefined || isHash(f.left)) && flag(f.final)) &&
+    isRecord(x.writing) &&
+    Array.isArray(x.writing.notes) && x.writing.notes.every(w => isWriting(w) && Number.isSafeInteger(w.id)) &&
+    Array.isArray(x.writing.files) && x.writing.files.every(w => isWriting(w) && isUndoneFile(w.done))
   )
 }
 

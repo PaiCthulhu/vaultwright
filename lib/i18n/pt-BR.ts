@@ -155,7 +155,7 @@ export const ptBR: Record<string, string> = {
   'propertyOps.refusal.disabled': 'A gestão de propriedades está desligada neste vault',
   'propertyOps.refusal.option': 'A opção não existe nesta propriedade',
   'propertyOps.refusal.not-undoable': 'Esta operação não pode ser desfeita',
-  'propertyOps.refusal.not-latest': 'Há uma operação mais nova nesta base; desfaça-a antes',
+  'propertyOps.refusal.not-latest': 'Há uma operação mais nova nesta base ou nas mesmas notas; desfaça-a antes',
   'propertyOps.refusal.optionExists': 'Já existe uma opção com esse nome',
   'propertyOps.refusal.optionName': 'Nome de opção inválido',
   'propertyOps.menu.label': 'Propriedade {key}',

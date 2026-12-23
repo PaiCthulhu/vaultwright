@@ -156,7 +156,7 @@ export const en: Record<string, string> = {
   'propertyOps.refusal.disabled': 'Property management is off in this vault',
   'propertyOps.refusal.option': 'The option does not exist in this property',
   'propertyOps.refusal.not-undoable': 'This operation can\'t be undone',
-  'propertyOps.refusal.not-latest': 'This base has a newer operation; undo it first',
+  'propertyOps.refusal.not-latest': 'A newer operation changed this base or the same notes; undo it first',
   'propertyOps.refusal.optionExists': 'An option with this name already exists',
   'propertyOps.refusal.optionName': 'Invalid option name',
   'propertyOps.menu.label': 'Property {key}',

@@ -511,6 +511,231 @@ describe('qual operação se desfaz', () => {
   })
 })
 
+describe('o que não se sabe não conta como voltado', () => {
+  /** As opções que alguém pôs na propriedade criada. */
+  const addOptions = (key = 'nova') => {
+    const c = json(CONFIG)
+    Object.assign(c.bases[BASE].properties[key], { options: [{ name: 'minha', color: 'red' }], visibility: 'hide' })
+    v.write(CONFIG, JSON.stringify(c, null, 2))
+  }
+  const eio = (code = 'EIO') => Object.assign(new Error('x'), { code })
+
+  it('nota que falha ao ser lida agora: é falha, e Continuar a devolve', async () => {
+    const before = tree(v.dir)
+    const id = await run(RENAME)
+    const real = fs.statSync
+    let on = false
+    vi.spyOn(fs, 'statSync').mockImplementation(((...a: Parameters<typeof fs.statSync>) => {
+      if (on && String(a[0]).endsWith('N2.md')) throw eio()
+      return real(...a)
+    }) as typeof fs.statSync)
+    opHooks.beforeNote = p => void (on = p === 'Games/N2')
+    opHooks.afterNote = () => void (on = false)
+    expect(await undo(id)).toMatchObject({ state: 'incomplete', kept: 0, failures: [{ path: 'Games/N2', reason: 'note-unreadable' }] })
+    opHooks.beforeNote = () => {}
+    expect((await resume()).state).toBe('done')
+    // O `types.json` volta em duas vezes, e por isso com outra formatação.
+    expect({ ...tree(v.dir), [TYPES]: '' }).toEqual({ ...before, [TYPES]: '' })
+    expect(json(TYPES)).toEqual({ types: { rating: 'number', x: 'text' }, solto: 1 })
+  })
+
+  it('nota apagada e recriada entre as duas checagens: é falha, não escondida', async () => {
+    const id = await run(RENAME)
+    const file = path.join(v.dir, 'Games/N2.md')
+    const real = fs.statSync
+    let on = false
+    vi.spyOn(fs, 'statSync').mockImplementation(((...a: Parameters<typeof fs.statSync>) => {
+      if (on && String(a[0]) === file) {
+        on = false
+        throw eio('ENOENT')
+      }
+      return real(...a)
+    }) as typeof fs.statSync)
+    opHooks.beforeNote = p => void (on = p === 'Games/N2')
+    expect(await undo(id)).toMatchObject({ state: 'incomplete', kept: 0, failures: [{ path: 'Games/N2' }] })
+  })
+
+  it.each<[string, () => void]>([
+    ['com o YAML quebrado', () => v.write('Games/Novo.md', '---\nnova: minha\nruim: [a\n---\n')],
+    ['escondida', () => v.write('.viewerignore', 'Games/Novo.md\n')],
+    ['fora da base', () => move('Games/Novo.md', 'Novo.md')],
+    ['em conflito com outra base', () => v.write('Notes/Terceira.base', v.read(BASE))],
+    ['com a base escondida', () => v.write('.viewerignore', 'Notes/\n')],
+    ['com o .base noutra pasta', () => move(BASE, 'Mudou.base')],
+  ])('criar: nota nova que usa a chave segura a configuração, %s', async (_name, change) => {
+    const id = await run(CREATE)
+    addOptions()
+    v.write('Games/Novo.md', note('nova: minha\n'))
+    change()
+    const [t, c] = [v.read(TYPES), v.read(CONFIG)]
+    const p = await previewUndo(v.vault, id)
+    const s = await undo(id)
+    expect(s).toMatchObject({ state: 'done', back: 3, files: p.files })
+    expect(s.files).toContainEqual({ file: 'config', result: 'kept', reason: 'notes' })
+    expect([v.read(TYPES), v.read(CONFIG)]).toEqual([t, c])
+  })
+
+  it('criar: nota nova presa na hora: a configuração falha, e Continuar decide', async () => {
+    const id = await run(CREATE)
+    v.write('Games/Novo.md', note('outra: 1\n'))
+    await later()
+    const before = v.read(CONFIG)
+    const real = fsp.readFile as (...a: unknown[]) => Promise<unknown>
+    let on = false
+    const spy = vi.spyOn(fsp, 'readFile').mockImplementation((async (...a: unknown[]) => {
+      if (on && String(a[0]).endsWith('Novo.md')) throw eio('EBUSY')
+      return real(...a)
+    }) as typeof fsp.readFile)
+    undoHooks.beforeFile = () => void (on = true)
+    const s = await undo(id)
+    expect(s).toMatchObject({
+      state: 'incomplete', back: 3,
+      failures: [
+        { path: TYPES, reason: 'note-unreadable', detail: 'Games/Novo: EBUSY' },
+        { path: CONFIG, reason: 'note-unreadable', detail: 'Games/Novo: EBUSY' },
+      ],
+    })
+    expect(v.read(CONFIG)).toBe(before)
+    spy.mockRestore()
+    expect((await resume()).state).toBe('done')
+    expect(v.read(CONFIG)).not.toContain('"nova"')
+  })
+
+  it('.base que some e volta: não conta como apagado', async () => {
+    const before = v.read(BASE)
+    const id = await run(RENAME)
+    const after = v.read(BASE)
+    opHooks.afterNote = p => {
+      if (p !== 'Games/N3') return
+      fs.rmSync(path.join(v.dir, BASE))
+      setTimeout(() => v.write(BASE, after), 100)
+    }
+    expect((await undo(id)).state).toBe('done')
+    expect(v.read(BASE)).toBe(before)
+  })
+
+  it('base movida: a operação mais nova no caminho novo vem antes', async () => {
+    const start = tree(v.dir)
+    const a = await run(RENAME)
+    move(BASE, 'My Base.base')
+    const b = await run({ kind: 'rename', key: 'nota', to: 'score' }, 'My Base.base')
+    expect(listOperations(v.vault).map(o => [o.id, o.undoable])).toEqual([[b, true], [a, false]])
+    expect(undoableOperation(v.vault, BASE)).toBeNull()
+    await expect(startUndo(v.vault, a, { username: 'bia' })).rejects.toMatchObject({ code: 'not-latest' })
+    await undo(b)
+    expect(undoableOperation(v.vault, BASE)?.id).toBe(a)
+    await undo(a)
+    for (const n of NOTES) expect(tree(v.dir)[n]).toBe(start[n])
+  })
+
+  it('duas notas que trocaram de nome: cada uma recebe o próprio valor', async () => {
+    const [n2, n3] = [v.read('Games/N2.md'), v.read('Games/N3.md')]
+    const id = await run({ kind: 'delete', key: 'rating' })
+    await later()
+    move('Games/N2.md', 'Games/T.md')
+    move('Games/N3.md', 'Games/N2.md')
+    move('Games/T.md', 'Games/N3.md')
+    expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 3, kept: 0 })
+    expect(await undo(id)).toMatchObject({ state: 'done', back: 3 })
+    expect([v.read('Games/N3.md'), v.read('Games/N2.md')]).toEqual([n2, n3])
+  })
+
+  it('trocada por um conteúdo que serve a duas notas: fica como está', async () => {
+    v.write('Games/N1.md', note('genre: rpg\nrating: 1\n'))
+    v.write('Games/N3.md', note('genre: rpg\nrating: 3\n'))
+    const id = await run({ kind: 'delete', key: 'rating' })
+    await later()
+    v.write('Games/N2.md', v.read('Games/N1.md'))
+    const now = v.read('Games/N2.md')
+    expect(await previewUndo(v.vault, id)).toMatchObject({ whole: 2, keptNotes: [{ path: 'Games/N2', reason: 'unsafe' }] })
+    expect(await undo(id)).toMatchObject({ state: 'done', keptNotes: [{ path: 'Games/N2', reason: 'unsafe' }] })
+    expect(v.read('Games/N2.md')).toBe(now)
+  })
+
+  /** Queda logo depois da troca de `rel`, antes de qualquer registro dela. */
+  const crashAfterWriting = async (id: string, rel: string) => {
+    const main = root
+    const copy = makeRoot()
+    const real = fsp.rename
+    let once = true
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      await real(from, to)
+      if (!once || !path.resolve(String(to)).endsWith(path.normalize(rel))) return
+      once = false
+      fs.cpSync(main, copy, { recursive: true })
+    })
+    await undo(id)
+    spy.mockRestore()
+    expect(once).toBe(false)
+    closeHistory()
+    removeRoot(main)
+    root = copy
+    v = makeVault(copy, 'v')
+    forget()
+    agePending(copy, 'v')
+  }
+
+  it('nota gravada antes da queda, e a chave apagada de novo à mão: não volta outra vez', async () => {
+    const id = await run({ kind: 'delete', key: 'rating' })
+    await later()
+    await crashAfterWriting(id, 'Games/N2.md')
+    swap('Games/N2.md', 'rating: 2\n', '')
+    append('Games/N2.md', 'Meu.\n')
+    const mine = v.read('Games/N2.md')
+    expect(await previewContinue(v.vault)).toMatchObject({ kept: 1 })
+    expect(await resume()).toMatchObject({ state: 'done', keptNotes: [{ path: 'Games/N2', reason: 'unsafe' }] })
+    expect(v.read('Games/N2.md')).toBe(mine)
+  })
+
+  it('configuração gravada antes da queda, e a chave recriada à mão: não sai outra vez', async () => {
+    const id = await run(CREATE)
+    await later()
+    await crashAfterWriting(id, CONFIG)
+    const c = json(CONFIG)
+    expect(c.bases[BASE].properties.nova).toBeUndefined()
+    c.bases[BASE].properties.nova = { format: 'url' }
+    v.write(CONFIG, JSON.stringify(c))
+    const s = await resume()
+    expect(s.state).toBe('done')
+    expect(json(CONFIG)).toEqual(c)
+  })
+
+  it('configuração gravada antes da queda e intocada: conta como voltada', async () => {
+    const before = tree(v.dir)
+    const id = await run(CREATE)
+    await crashAfterWriting(id, CONFIG)
+    const s = await resume()
+    expect(s.files).toContainEqual({ file: 'config', result: 'back' })
+    expect(tree(v.dir)).toEqual(before)
+  })
+
+  it.each([CREATE, OPS[2]])('$kind: avisa que a configuração mudada depois sai com a propriedade', async op => {
+    const id = await run(op)
+    expect((await previewUndo(v.vault, id)).files.some(f => f.dropsSettings)).toBe(false)
+    addOptions(keyOf(id))
+    const p = await previewUndo(v.vault, id)
+    expect(p.files.find(f => f.file === 'config')).toMatchObject({ dropsSettings: true })
+    expect(await undo(id)).toMatchObject({ state: 'done', files: p.files })
+    expect(v.read(CONFIG)).not.toContain('minha')
+  })
+
+  it('sem o anúncio da troca no disco, a nota não é gravada', async () => {
+    const id = await run(RENAME)
+    const after = tree(v.dir)
+    const real = fsp.rename
+    let on = false
+    opHooks.beforeNote = () => void (on = true)
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (on && String(to).endsWith('pending-operation.json')) throw eio('ENOSPC')
+      return real(from, to)
+    })
+    await startUndo(v.vault, id, { username: 'bia' })
+    await operationDone('v').catch(() => undefined)
+    vi.mocked(fsp.rename).mockRestore()
+    expect(tree(v.dir)).toEqual(after)
+  })
+})
+
 describe('histórico com defeito', () => {
   it('desde o começo: HistoryUnavailable, e nada muda', async () => {
     const id = await run(RENAME)
@@ -800,11 +1025,24 @@ describe('Continuar e Abandonar', () => {
               const t = json(TYPES)
               t.types.minha = 'date'
               v.write(TYPES, JSON.stringify(t))
-              expect((await resume()).state, label).toBe('done')
+              const edited = tree(v.dir)
+              const s = await resume()
+              expect(s.state, label).toBe('done')
+              // Entre o anúncio e o registro da troca não se sabe se a edição veio antes ou depois: a
+              // nota e o arquivo ficam como estão, e são contados. É um só por queda.
+              const unsure = s.keptNotes!.map(k => `${k.path}.md`)
+              const files = new Map(s.files!.map(f => [f.file, f]))
+              const typesKept = files.get('types')!.result === 'kept' && files.get('types')!.reason === 'edited'
+              expect(unsure.length + Number(typesKept), label).toBeLessThanOrEqual(1)
               // Menos a ordem das chaves, que só volta na nota inteira.
-              for (const f of NOTES) expect(sorted(v.read(f)), `${label} ${f}`).toEqual(sorted(`${Buffer.from(before[f], 'hex')}${MARK}`))
-              expect(json(TYPES), label).toEqual({ types: { rating: 'number', x: 'text', minha: 'date' }, solto: 1 })
-              expect([v.read(BASE), v.read(CONFIG)], label).toEqual([BASE, CONFIG].map(f => `${Buffer.from(before[f], 'hex')}`))
+              for (const f of NOTES) {
+                if (unsure.includes(f)) expect(tree(v.dir)[f], `${label} ${f}`).toBe(edited[f])
+                else expect(sorted(v.read(f)), `${label} ${f}`).toEqual(sorted(`${Buffer.from(before[f], 'hex')}${MARK}`))
+              }
+              if (typesKept) expect(tree(v.dir)[TYPES], label).toBe(edited[TYPES])
+              // Com uma nota que fica, a declaração do nome criado ou novo fica também.
+              else if (unsure.length === 0) expect(json(TYPES), label).toEqual({ types: { rating: 'number', x: 'text', minha: 'date' }, solto: 1 })
+              if (unsure.length === 0) expect([v.read(BASE), v.read(CONFIG)], label).toEqual([BASE, CONFIG].map(f => `${Buffer.from(before[f], 'hex')}`))
               removeRoot(copy)
               continue
             } else if (how === 'continuar') {

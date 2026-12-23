@@ -2,7 +2,9 @@
 // com o cálculo de `lib/undo-note.ts` e de `lib/undo-config.ts` e com a reserva, a pendência e o fim
 // de rodada de `lib/property-ops.ts`.
 //   - Só se desfaz a operação que terminou com tudo guardado, e só a mais nova por desfazer de cada
-//     base. Uma que não se desfaz não trava as anteriores: o que ela mudou conta como edição.
+//     base. Uma mais nova de outra base que mudou alguma das mesmas notas também vem antes (o `.base`
+//     pode ter mudado de lugar). Uma que não se desfaz não trava as anteriores: o que ela mudou conta
+//     como edição.
 //   - Cada nota é achada pelo número dela no histórico, depois de uma varredura: a renomeada é
 //     seguida, a apagada é pulada. A que não está no disco sem o histórico saber por quê é falha,
 //     nunca uma apagada.
@@ -10,7 +12,9 @@
 //     (`kept`), e a que volta só é trocada com o estado de agora guardado. Sem o histórico, a rodada
 //     para.
 //   - A configuração vem depois das notas. Com notas que falharam ela volta mesmo assim, e o que
-//     dependia delas fica para Continuar.
+//     dependia delas fica para Continuar. A da propriedade criada fica enquanto alguém a usa.
+//   - Cada troca se anuncia na pendência antes de acontecer (`writing`). Depois de uma queda, o que não
+//     está nem como antes nem como depois da troca foi mudado por alguém, e fica como está.
 //   - A operação passa a `undone` só sem falhas, antes de a pendência sair. Abandonar não toca na
 //     configuração nem no estado da operação.
 //   - O desfazer não é uma operação: não entra em `operations`, e não há refazer. As versões que ele
@@ -22,7 +26,7 @@ import path from 'path'
 import { setTimeout as sleep } from 'timers/promises'
 import { baseView } from '@/builder/vaultwright'
 import { EMPTY_PROPERTY_CONFIG } from '@/builder/property-types'
-import { noteTime } from '@/builder/scanner'
+import { isScannedPath, noteTime } from '@/builder/scanner'
 import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
 import { captured, flushCaptures, isGone, isHistoryNote, strictHistory } from '@/lib/history-capture'
 import {
@@ -35,7 +39,7 @@ import { TYPES_CHANGED } from '@/lib/obsidian-types'
 import { CONFIG_FILE, TYPES_FILE } from '@/lib/operation-history'
 import { CONFIG_UNREADABLE, PropertyError } from '@/lib/property-messages'
 import {
-  BASE_CHANGED, OWNERSHIP_LOST, OperationRefused, analyze, busyRefusal, failureOf, finishRun, groupKeys, keyInUse, launch,
+  BASE_CHANGED, OWNERSHIP_LOST, OperationRefused, busyRefusal, failureOf, finishRun, launch,
   newPending, noteFields, noteUsesKey, opHooks, otherBasesWith, parsePlan, persistQueue, prepared, readBases, readNoteBytes, slicer, state,
   statusOf, stillOwner, vaultNotes,
   type Failed, type FailureCode, type NoteBytes, type OpPlan, type OpPreview, type OpStatus, type PropertyOp, type RefusalCode,
@@ -43,7 +47,7 @@ import {
 } from '@/lib/property-ops'
 import {
   STOPPED_STAMP, UNDO_PLAN, readPendingSync, removePending, writePending,
-  type KeptNote, type KeptReason, type PendingFailure, type PendingOperation, type PendingUndo, type UndoneFile,
+  type KeptNote, type KeptReason, type PendingFailure, type PendingOperation, type PendingUndo, type UndoWriting, type UndoneFile,
 } from '@/lib/property-pending'
 import { MAX_EDIT_ATTEMPTS } from '@/lib/property-store'
 import { undoBaseFile, undoTypes, undoVaultwright, type FileSides, type FileUndo } from '@/lib/undo-config'
@@ -79,6 +83,7 @@ export interface UndoPreview {
 export const undoHooks: { beforeFile: (file: OperationFile) => void | Promise<void> } = { beforeFile: () => {} }
 
 const HISTORY_FILE = '.vaultwright/history.db'
+const REAPPEAR_MS = 250
 const FILES: readonly OperationFile[] = ['base', 'types', 'config']
 const relOf = (file: OperationFile, op: StoredOperation): string =>
   file === 'base' ? op.base : file === 'types' ? TYPES_FILE : CONFIG_FILE
@@ -105,25 +110,40 @@ function pendingId(slug: string): string | null | undefined {
 const isUndoable = (op: StoredOperation, pending: string | null | undefined): boolean =>
   (op.state === 'done' || op.state === 'abandoned') && op.complete && pending !== undefined && op.id !== pending && planOf(op) !== null
 
-// Por base, a operação que se pode desfazer agora. `ops` vem da mais nova para a mais velha.
-function latestOf(ops: readonly StoredOperation[], pending: string | null | undefined): Map<string, string> {
-  const latest = new Map<string, string>()
-  for (const op of ops) if (!latest.has(op.base) && isUndoable(op, pending)) latest.set(op.base, op.id)
-  return latest
+// As operações que se podem desfazer agora: a mais nova de cada base, se nenhuma mais nova de outra
+// base mudou alguma das mesmas notas. `ops` traz as de todas as bases, da mais nova para a mais velha.
+function undoableNow(h: HistoryDb, ops: readonly StoredOperation[], pending: string | null | undefined): Set<string> {
+  const notes = new Map<string, Set<number>>()
+  const notesOf = ({ id }: StoredOperation) => {
+    let ids = notes.get(id)
+    if (!ids) notes.set(id, (ids = new Set(h.operationNotes(id).map(n => n.noteId))))
+    return ids
+  }
+  const now = new Set<string>()
+  const bases = new Set<string>()
+  const newer: StoredOperation[] = []
+  for (const op of ops) {
+    if (!isUndoable(op, pending)) continue
+    if (!bases.has(op.base) && !newer.some(n => [...notesOf(op)].some(id => notesOf(n).has(id)))) now.add(op.id)
+    bases.add(op.base)
+    newer.push(op)
+  }
+  return now
 }
 
 /** As operações guardadas no histórico, da mais nova para a mais velha. Lança `HistoryUnavailable`. */
 export function listOperations(vault: VaultConfig, base?: string): (StoredOperation & { undoable: boolean })[] {
-  const ops = readHistory(vault.path, h => h.operations(base === undefined ? {} : { base })) ?? []
-  const latest = latestOf(ops, pendingId(vault.slug))
-  return ops.map(op => ({ ...op, undoable: latest.get(op.base) === op.id }))
+  const pending = pendingId(vault.slug)
+  return readHistory(vault.path, h => {
+    const ops = h.operations()
+    const now = undoableNow(h, ops, pending)
+    return ops.filter(op => base === undefined || op.base === base).map(op => ({ ...op, undoable: now.has(op.id) }))
+  }) ?? []
 }
 
 /** A operação da base (o caminho do `.base`) que se pode desfazer agora. Lança `HistoryUnavailable`. */
 export function undoableOperation(vault: VaultConfig, base: string): StoredOperation | null {
-  const ops = readHistory(vault.path, h => h.operations({ base })) ?? []
-  const id = latestOf(ops, pendingId(vault.slug)).get(base)
-  return ops.find(op => op.id === id) ?? null
+  return listOperations(vault, base).find(op => op.undoable) ?? null
 }
 
 /** A operação a desfazer, com o que o histórico guardou dela. */
@@ -141,7 +161,7 @@ const find = (h: HistoryDb, id: string): StoredOperation => h.operation(id) ?? u
 
 function refusalOf(h: HistoryDb, op: StoredOperation, pending: string | null | undefined): RefusalCode | null {
   if (!isUndoable(op, pending)) return 'not-undoable'
-  return latestOf(h.operations({ base: op.base }), pending).get(op.base) === op.id ? null : 'not-latest'
+  return undoableNow(h, h.operations(), pending).has(op.id) ? null : 'not-latest'
 }
 
 // A operação `id`, se é a vez dela. Confere também que o histórico aceita gravação.
@@ -169,7 +189,15 @@ export function loadUndo(vault: VaultConfig, id: string): Undoing {
 // O histórico parou de responder (e não é só um conteúdo estragado): nenhuma outra nota passaria.
 const isDown = (e: unknown): boolean => e instanceof HistoryUnavailable && !(e instanceof DamagedContent) && !isCorrupt(e)
 
+// Uma nota do vault não se leu agora, e sem ela não se sabe se alguém usa o nome que sairia.
+class UnreadNote extends Error {
+  constructor(readonly detail: string) {
+    super('uma nota do vault não pôde ser lida')
+  }
+}
+
 function undoFailure(e: unknown): Failed {
+  if (e instanceof UnreadNote) return { reason: 'note-unreadable' satisfies FailureCode, detail: e.detail }
   if (!(e instanceof HistoryUnavailable)) return failureOf(e)
   return { reason: (isDown(e) ? 'history-unavailable' : 'history-damaged') satisfies FailureCode }
 }
@@ -187,21 +215,70 @@ type NotePlan =
   | { kind: 'write'; note: NoteBytes; bytes: Buffer; whole: boolean }
   | { kind: 'same' }
   | { kind: 'kept'; reason: KeptReason }
-  /** Não está no disco com o nome que o histórico conhece. */
-  | { kind: 'missing' }
+  /** Não está no disco com o nome que o histórico conhece, ou não se sabe por que não se lê. */
+  | { kind: 'fail'; reason: FailureCode }
 
-type Sides = Record<'before' | 'after', Buffer>
-const sidesOf = (vaultPath: string, pair: OperationNote): Sides =>
-  stored(vaultPath, h => ({ before: h.content(pair.before), after: h.content(pair.after) }))
+/** O que o cálculo de uma nota precisa saber da operação e da rodada. */
+interface NoteContext {
+  vaultPath: string
+  ig: VaultIgnore
+  plan: OpPlan
+  /** As notas da operação pelo conteúdo que ela deixou. */
+  byAfter: ReadonlyMap<string, OperationNote[]>
+  /** As trocas que uma rodada anterior anunciou, pelo número da nota. */
+  writing: ReadonlyMap<number, UndoWriting>
+}
 
-// O mesmo cálculo para a rodada e para a prévia.
-async function planNote(
-  vaultPath: string, ig: VaultIgnore, plan: OpPlan, pair: OperationNote, sides: Sides, note: string,
-): Promise<NotePlan> {
-  const disk = await readNoteBytes(vaultPath, note, ig)
-  if (!disk) return isGone(vaultPath, note) ? { kind: 'missing' } : { kind: 'kept', reason: 'hidden' }
-  const r = undoNote(sides.before, sides.after, disk.bytes, plan, pair.mixed)
+function noteContext(vaultPath: string, plan: OpPlan, notes: readonly OperationNote[], pending?: PendingOperation): NoteContext {
+  const byAfter = new Map<string, OperationNote[]>()
+  for (const n of notes) {
+    const same = byAfter.get(n.after)
+    if (same) same.push(n)
+    else byAfter.set(n.after, [n])
+  }
+  const writing = new Map((pending?.undo?.writing.notes ?? []).map(w => [w.id, w]))
+  return { vaultPath, ig: loadVaultIgnore(vaultPath), plan, byAfter, writing }
+}
+
+// O app com certeza não vê esta nota: o `.viewerignore` a esconde, ou o caminho passa por um link. Um
+// erro de leitura não diz isso.
+function isHidden({ vaultPath, ig }: NoteContext, note: string): boolean {
+  const rel = `${note}.md`
+  if (!isScannedPath(rel, ig)) return true
+  try {
+    const real = fs.realpathSync.native(path.join(vaultPath, ...rel.split('/')))
+    const canon = path.relative(fs.realpathSync.native(vaultPath), real).split(path.sep).join('/')
+    return canon.toLowerCase() !== rel.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+// O mesmo cálculo para a rodada e para a prévia. `retry`: esta rodada já viu a nota, e a troca
+// anunciada antes dela não conta mais.
+async function planNote(ctx: NoteContext, pair: OperationNote, note: string, retry = false): Promise<NotePlan> {
+  const { vaultPath } = ctx
+  const disk = await readNoteBytes(vaultPath, note, ctx.ig)
+  if (!disk) {
+    if (isGone(vaultPath, note)) return { kind: 'fail', reason: 'note-missing' }
+    return isHidden(ctx, note) ? { kind: 'kept', reason: 'hidden' } : { kind: 'fail', reason: 'note-unreadable' }
+  }
+  const hash = hashOf(disk.bytes)
+  const writing = retry ? undefined : ctx.writing.get(pair.noteId)
+  if (writing?.to === hash) return { kind: 'same' }
+
+  // Duas notas que trocaram de nome entre duas varreduras: o conteúdo diz de qual delas é o par.
+  let own = pair
+  if (hash !== pair.after && hash !== pair.before) {
+    const others = ctx.byAfter.get(hash) ?? []
+    if (others.length > 1) return { kind: 'kept', reason: 'unsafe' }
+    own = others[0] ?? pair
+  }
+  const sides = stored(vaultPath, h => ({ before: h.content(own.before), after: h.content(own.after) }))
+  const r = undoNote(sides.before, sides.after, disk.bytes, ctx.plan, own.mixed)
   if (r.kind === 'same' || r.kind === 'kept') return r
+  // Mudada por alguém depois do anúncio: pode já ter voltado, e o que se desfaria seria o dessa pessoa.
+  if (writing && writing.from !== hash) return { kind: 'kept', reason: 'unsafe' }
   // O histórico não guarda comentários: trocar um seria perder o estado de agora.
   if (!isHistoryNote(disk.path, disk.bytes) || !isHistoryNote(disk.path, r.bytes)) return { kind: 'kept', reason: 'unsafe' }
   return { kind: 'write', note: disk, bytes: r.bytes, whole: r.kind === 'whole' }
@@ -246,41 +323,53 @@ function configPlanner({ vault, op, plan, allBases, noteLeft, returning, left }:
   // O nome que deixa de existir na base.
   const name = created ?? renamed
 
-  // A propriedade criada continua em alguma nota da base: numa que ficou como está, ou numa posta
-  // nela depois. A configuração dela é o que mostra e formata o valor que alguém escreveu ali.
-  const stays = lazy(async () => {
-    if (created === undefined) return false
-    if (noteLeft) return true
-    try {
-      return groupKeys(await analyze(vault, op.base), created).some(k => !returning?.has(k.path))
-    } catch (e) {
-      if (e instanceof PropertyError && e.status === 404) return false // a base saiu do lugar
-      throw e
-    }
-  })
-
-  const context = { vault, config: null, base: op.base, allBases }
-  const inUse = lazy(() => keyInUse(context, name!, returning))
-
-  // Alguém passou a usar o nome depois de a operação começar?
-  const newUse = lazy(async () => {
+  // Quem usa o nome nas notas do vault, as escondidas e as de YAML quebrado inclusive. `recent`: alguém
+  // passou a usar depois de a operação começar. A que não se lê por falta de permissão conta como uso;
+  // a que falhou agora (`unread`) não prova nada.
+  const noteUse = lazy(async () => {
+    const use: { any: boolean; recent: boolean; unread?: string } = { any: false, recent: false }
     for await (const n of vaultNotes(vault.path)) {
       if (returning?.has(n.path)) continue
-      if (n.unread !== undefined || (noteUsesKey(n, name!) && !usedBefore(vault.path, n, name!, op.startedAt))) return true
+      if (n.unread) {
+        const { detail } = n.unread
+        if (detail === 'EACCES' || detail === 'EPERM') return { any: true, recent: true }
+        use.unread ??= detail ? `${n.path}: ${detail}` : n.path
+      } else if (noteUsesKey(n, name!)) {
+        use.any = true
+        if (!usedBefore(vault.path, n, name!, op.startedAt)) return { any: true, recent: true }
+      }
     }
+    return use
+  })
+  const inNotes = async (when: 'any' | 'recent'): Promise<boolean> => {
+    const use = await noteUse()
+    if (!use[when] && use.unread !== undefined) throw new UnreadNote(use.unread)
+    return use[when]
+  }
+
+  // As outras bases que gerem o nome; `recent`, só as que não o geriam antes da operação.
+  const inBases = async (when: 'any' | 'recent'): Promise<boolean> => {
+    const now = await otherBasesWith({ vault, config: null, base: op.base, allBases }, name!)
+    if (when === 'any' || now.length === 0) return now.length > 0
     const { before } = fileSides(vault, op, 'config')
     const then = { ...EMPTY_PROPERTY_CONFIG, ...(before && parseSnapshot(before)?.config) }
-    return (await otherBasesWith(context, name!)).some(b => baseView(then, b, allBases).declared(name!) === undefined)
-  })
+    return now.some(b => baseView(then, b, allBases).declared(name!) === undefined)
+  }
+
+  // A propriedade criada continua em alguma nota: numa que ficou como está, ou numa em que alguém a
+  // pôs depois, em qualquer pasta (não se confere se é da base, que pode ter mudado de lugar). A
+  // configuração dela é o que mostra e formata o valor que alguém escreveu ali.
+  const stays = async () => created !== undefined && (noteLeft || (await inNotes('recent')))
 
   // O nome continua em uso no vault: a declaração e a configuração geral dele ficam. O arquivo que
   // ninguém tocou volta inteiro mesmo assim, se quem usa o nome já usava antes da operação: era
   // assim que o arquivo servia a ele.
   const isShared = async (file: OperationFile, current: Buffer | null, after: Buffer | null) => {
-    if (name === undefined || !(await inUse())) return false
+    if (name === undefined) return false
     const mine = left?.get(file)
     const untouched = sameBytes(current, after) || (mine !== undefined && mine === (current && hashOf(current)))
-    return !untouched || (await newUse())
+    const when = untouched ? 'recent' : 'any'
+    return (await inNotes(when)) || (await inBases(when))
   }
 
   const calc = (file: OperationFile, s: FileSides, shared = false): FileUndo =>
@@ -332,7 +421,10 @@ function fileResult(file: OperationFile, { undo, inNotes }: FilePlan, side: Stor
     case 'remove':
       return { file, result: 'back' }
     case 'write':
-      return sameBytes(undo.bytes, side.before) ? { file, result: 'back' } : { file, result: 'fields', ...(undo.partial && { partial: true }) }
+      if (sameBytes(undo.bytes, side.before)) return { file, result: 'back', ...(undo.dropsSettings && { dropsSettings: true }) }
+      return {
+        file, result: 'fields', ...(undo.partial && { partial: true }), ...(undo.dropsSettings && { dropsSettings: true }),
+      }
     case 'kept':
       return { file, result: 'kept', reason: inNotes ? 'notes' : current === null ? 'missing' : undo.reason }
   }
@@ -370,9 +462,8 @@ interface NoteCounts {
   returning: Set<string>
 }
 
-async function countNotes(vault: VaultConfig, plan: OpPlan, pairs: readonly OperationNote[]): Promise<NoteCounts> {
+async function countNotes(vault: VaultConfig, ctx: NoteContext, pairs: readonly OperationNote[]): Promise<NoteCounts> {
   const c: NoteCounts = { whole: 0, keys: 0, done: 0, deleted: 0, failing: 0, keptNotes: [], returning: new Set() }
-  const ig = loadVaultIgnore(vault.path)
   const { gone, moved } = await movedNotes(vault, pairs)
   const pause = slicer()
   for (const pair of pairs) {
@@ -383,10 +474,10 @@ async function countNotes(vault: VaultConfig, plan: OpPlan, pairs: readonly Oper
       continue
     }
     try {
-      const r = await planNote(vault.path, ig, plan, pair, sidesOf(vault.path, pair), note)
+      const r = await planNote(ctx, pair, note)
       if (r.kind === 'same') c.done++
       else if (r.kind === 'kept') c.keptNotes.push({ path: note, reason: r.reason })
-      else if (r.kind === 'missing') c.failing++
+      else if (r.kind === 'fail') c.failing++
       else {
         c[r.whole ? 'whole' : 'keys']++
         c.returning.add(r.note.path)
@@ -421,7 +512,7 @@ export async function previewUndo(vault: VaultConfig, id: string): Promise<UndoP
   }
   if (code === 'not-undoable') return preview
   const plan = planOf(op)!
-  const { returning, ...counts } = await countNotes(vault, plan, notes)
+  const { returning, ...counts } = await countNotes(vault, noteContext(vault.path, plan, notes), notes)
   Object.assign(preview, counts, { kept: counts.keptNotes.length })
 
   const allBases = readBases(vault.path, loadVaultIgnore(vault.path)).all
@@ -448,7 +539,7 @@ export async function previewContinueUndo(vault: VaultConfig, pending: PendingOp
   })
   if (!op || !plan) throw new OperationRefused('not-undoable')
   const ids = op.state === 'undone' ? new Set<number>() : remainingIds(pending)
-  const c = await countNotes(vault, plan, notes.filter(n => ids.has(n.noteId)))
+  const c = await countNotes(vault, noteContext(vault.path, plan, notes, pending), notes.filter(n => ids.has(n.noteId)))
   const changed = c.whole + c.keys
   return {
     total: ids.size, changed, lost: 0, failing: c.failing, kept: c.keptNotes.length,
@@ -531,7 +622,7 @@ export function startUndo(vault: VaultConfig, id: string, opts: { username: stri
     if (busy) throw new OperationRefused(busy.code)
     const { op } = chosen(vault, id)
     await opHooks.beforePending(op.base)
-    const undo: PendingUndo = { notes: [], kept: [], deleted: [], files: [] }
+    const undo: PendingUndo = { notes: [], kept: [], deleted: [], files: [], writing: { notes: [], files: [] } }
     const pending = newPending({ base: op.base, op: op.op, plan: { ...UNDO_PLAN }, username: opts.username, undoOf: id, undo })
     const undoing = await prepared(vault, slot, pending, async () => {
       await sweptNotes(vault, () => chosen(vault, id).notes)
@@ -556,6 +647,9 @@ interface UndoRound {
   resumed: boolean
 }
 
+// Outro processo assumiu a pendência: nada mais se grava.
+const isLost = (e: unknown): boolean => e instanceof PropertyError && e.message === OWNERSHIP_LOST
+
 type NoteOutcome =
   | { kind: 'written'; path: string }
   | { kind: 'same' }
@@ -569,8 +663,18 @@ function alreadyBack(vaultPath: string, note: string, undoId: string | undefined
   return stored(vaultPath, h => h.versions(note, { limit: 100 }).versions.some(v => v.source === 'undo' && v.operationId === undoId))
 }
 
-async function undoOne(r: UndoRound, ig: VaultIgnore, pair: OperationNote | undefined, p: string): Promise<NoteOutcome> {
-  const { vault, pending, undoing, resumed } = r
+// `save` grava a pendência, e lança se não gravou. `ctx` leva os anúncios das rodadas anteriores.
+async function undoOne(
+  r: UndoRound, ctx: NoteContext, pair: OperationNote | undefined, p: string, save: () => Promise<void>,
+): Promise<NoteOutcome> {
+  const { vault, pending, resumed } = r
+  const { writing } = pending.undo!
+  // O anúncio sai quando se sabe o que houve; fica se a troca lançou no meio.
+  const settle = () => {
+    writing.notes = writing.notes.filter(w => w.id !== pair?.noteId)
+  }
+  let announced = false
+  let unsure = false
   const meta: VersionMeta = { source: 'undo', username: r.by ?? pending.username, operationId: pending.id }
   const onMissed = async (e?: unknown) => {
     throw e instanceof HistoryUnavailable ? e : new HistoryUnavailable(e)
@@ -579,13 +683,20 @@ async function undoOne(r: UndoRound, ig: VaultIgnore, pair: OperationNote | unde
     if (!pair) throw new DamagedContent()
     if (pair.deleted) return { kind: 'deleted' }
     if (resumed && alreadyBack(vault.path, p, pending.id)) return { kind: 'written', path: p }
-    const sides = sidesOf(vault.path, pair)
     for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
-      const plan = await planNote(vault.path, ig, undoing.plan, pair, sides, p)
-      if (plan.kind === 'missing') return { kind: 'fail', reason: 'note-missing' satisfies FailureCode }
+      const plan = await planNote(ctx, pair, p, attempt > 0)
       if (plan.kind !== 'write') return plan
       const { note, bytes } = plan
-      const write = () => replaceFileIfUnchanged(note.abs, bytes, note.bytes, () => opHooks.beforeCommit(p))
+      settle()
+      writing.notes.push({ id: pair.noteId, from: hashOf(note.bytes), to: hashOf(bytes) })
+      announced = true
+      await save()
+      const write = async () => {
+        unsure = true
+        const wrote = await replaceFileIfUnchanged(note.abs, bytes, note.bytes, () => opHooks.beforeCommit(p))
+        unsure = false
+        return wrote
+      }
       if (await captured(vault.path, note.path, note.bytes, bytes, meta, write, 'later', onMissed)) {
         state().noteWrites.set(path.resolve(vault.path), Date.now())
         return { kind: 'written', path: note.path }
@@ -593,7 +704,10 @@ async function undoOne(r: UndoRound, ig: VaultIgnore, pair: OperationNote | unde
     }
     return { kind: 'fail', reason: 'note-changed' satisfies FailureCode }
   } catch (e) {
+    if (isLost(e)) throw e
     return { kind: 'fail', ...undoFailure(e), ...(isDown(e) && { down: true }) }
+  } finally {
+    if (announced && !unsure) settle()
   }
 }
 
@@ -624,6 +738,12 @@ export async function runUndo(r: UndoRound): Promise<OpStatus> {
     slot.status = statusOf(pending, 'incomplete')
     throw new PropertyError(409, OWNERSHIP_LOST)
   }
+  // Antes de uma troca: sem o anúncio no disco, ela não acontece.
+  const save = async () => {
+    const saved = await persist()
+    stopIfLost()
+    if (!saved) throw new Error('pendência não gravada')
+  }
   // O histórico parou: o que falta fica para Continuar.
   let down = false
   const historyFailed = (e: unknown) => {
@@ -641,7 +761,7 @@ export async function runUndo(r: UndoRound): Promise<OpStatus> {
     if (finished) pending.remaining = []
     else if (r.resumed) await followNotes(r).catch(historyFailed)
 
-    const ig = loadVaultIgnore(vault.path)
+    const ctx = noteContext(vault.path, undoing.plan, undoing.notes, pending)
     const pairs = new Map(undoing.notes.map(n => [n.noteId, n]))
     const todo = remainingIds(pending)
     try {
@@ -650,7 +770,7 @@ export async function runUndo(r: UndoRound): Promise<OpStatus> {
         if (!todo.has(id)) continue
         stopIfLost()
         await opHooks.beforeNote(p)
-        const outcome = await undoOne(r, ig, pairs.get(id), p)
+        const outcome = await undoOne(r, ctx, pairs.get(id), p, save)
         if (outcome.kind !== 'written') flushCaptures(vault.path)
         await opHooks.afterNote(p)
         if (outcome.kind === 'fail') {
@@ -660,19 +780,19 @@ export async function runUndo(r: UndoRound): Promise<OpStatus> {
           if (outcome.kind === 'written') pending.written.push(outcome.path)
           if (outcome.kind === 'kept') undo.kept.push({ path: p, reason: outcome.reason })
           if (outcome.kind === 'deleted') undo.deleted.push(p)
+          undo.writing.notes = undo.writing.notes.filter(w => w.id !== id)
           drop(p)
         }
+        // A pendência se grava antes de cada troca, já com o desfecho das notas anteriores.
         slot.status = statusOf(pending, 'running')
-        await persist()
       }
     } finally {
       flushCaptures(vault.path)
     }
     if (!finished && !down) {
-      pending.failures.push(...(await undoFiles(r, async () => {
-        await persist()
-        stopIfLost()
-      })))
+      await persist()
+      stopIfLost()
+      pending.failures.push(...(await undoFiles(r, save)))
     }
     await persist()
     stopIfLost()
@@ -697,8 +817,8 @@ export async function runUndo(r: UndoRound): Promise<OpStatus> {
   }
 }
 
-// Os três arquivos, depois das notas. `checkpoint` grava a pendência e confere que ela ainda é nossa.
-async function undoFiles({ vault, pending, undoing: { op, plan } }: UndoRound, checkpoint: () => Promise<void>): Promise<PendingFailure[]> {
+// Os três arquivos, depois das notas. `save` é o de `undoOne`.
+async function undoFiles({ vault, pending, undoing: { op, plan } }: UndoRound, save: () => Promise<void>): Promise<PendingFailure[]> {
   const undo = pending.undo!
   const failures: PendingFailure[] = []
   const allBases = readBases(vault.path, loadVaultIgnore(vault.path)).all
@@ -707,48 +827,79 @@ async function undoFiles({ vault, pending, undoing: { op, plan } }: UndoRound, c
   const planFile = configPlanner({ vault, op, plan, allBases, noteLeft: failed || undo.kept.length > 0, left })
 
   for (const file of FILES) {
-    const before = undo.files.find(f => f.file === file)
-    if (before?.final) continue
-    await checkpoint()
+    let before: UndoneFile | undefined = undo.files.find(f => f.file === file)
+    if (undo.files.some(f => f.file === file && f.final)) continue
     const rel = relOf(file, op)
+    // A troca que uma rodada anterior anunciou, sem se saber se aconteceu.
+    const told = undo.writing.files.find(w => w.done.file === file)
+    const settle = () => {
+      undo.writing.files = undo.writing.files.filter(w => w.done.file !== file)
+    }
+    let announced = false
+    let unsure = false
     try {
       const side = fileSides(vault, op, file)
-      const done = await undoFile(vault, file, path.join(vault.path, ...rel.split('/')), async () => {
-        const current = await currentFile(vault, op, allBases, file)
-        return { current, plan: await planFile(file, side, current) }
-      }, checkpoint)
-      const result = merged(before, fileResult(file, done.plan, side, done.current))
-      const { undo: wrote } = done.plan
-      const mark = wrote.kind === 'write' ? hashOf(wrote.bytes) : wrote.kind === 'remove' ? null : before?.left
-      const entry = { ...result, ...(mark !== undefined && { left: mark }), ...(!(failed && done.plan.waits) && { final: true as const }) }
-      undo.files = [...undo.files.filter(f => f !== before), entry]
+      let finished = false
+      for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS && !finished; attempt++) {
+        const current = await settledFile(vault, op, file, side)
+        const from = current && hashOf(current)
+        const pendingTold = attempt === 0 ? told : undefined
+        if (pendingTold?.to === from) {
+          before = told!.done
+          left.set(file, from)
+        }
+        let made = await planFile(file, side, current)
+        const writes = () => made.undo.kind === 'write' || made.undo.kind === 'remove'
+        // Mudado por alguém depois do anúncio: o que se desfaria pode ser o dessa pessoa.
+        if (pendingTold && from !== pendingTold.from && from !== pendingTold.to && writes()) {
+          made = { undo: { kind: 'kept', reason: 'edited' }, waits: false }
+        }
+        const { undo: next } = made
+        const done = merged(before, fileResult(file, made, side, current))
+        const to = next.kind === 'write' ? hashOf(next.bytes) : null
+        if (writes()) {
+          settle()
+          undo.writing.files.push({ from, to, done })
+          announced = true
+        }
+        await save()
+        unsure = true
+        finished = await storeFile(vault, file, path.join(vault.path, ...rel.split('/')), next, current)
+        unsure = false
+        if (!finished) continue
+        settle()
+        if (writes()) left.set(file, to)
+        const mark = left.get(file)
+        const entry = { ...done, ...(mark !== undefined && { left: mark }), ...(!(failed && made.waits) && { final: true as const }) }
+        undo.files = [...undo.files.filter(f => f.file !== file), entry]
+      }
+      if (!finished) throw new PropertyError(409, changedMessage(file))
     } catch (e) {
-      if (e instanceof PropertyError && e.message === OWNERSHIP_LOST) throw e
+      if (isLost(e)) throw e
+      if (announced && !unsure) settle()
       failures.push({ path: rel, ...undoFailure(e) })
     }
   }
   return failures
 }
 
-async function undoFile(
-  vault: VaultConfig, file: OperationFile, abs: string,
-  look: () => Promise<{ current: Buffer | null; plan: FilePlan }>, checkpoint: () => Promise<void>,
-): Promise<{ current: Buffer | null; plan: FilePlan }> {
-  for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
-    const seen = await look()
-    // O cálculo pode ter relido o vault inteiro: a pendência ainda é nossa?
-    await checkpoint()
-    if (await storeFile(vault, file, abs, seen.plan.undo, seen.current)) return seen
-  }
-  throw new PropertyError(409, changedMessage(file))
+// O arquivo de agora. O que sumiu pode estar no meio de uma gravação que apaga e recria: só depois de
+// uma segunda olhada ele conta como apagado.
+async function settledFile(vault: VaultConfig, op: StoredOperation, file: OperationFile, side: StoredSides): Promise<Buffer | null> {
+  const look = () => currentFile(vault, op, readBases(vault.path, loadVaultIgnore(vault.path)).all, file)
+  const current = await look()
+  if (current !== null || side.after === null) return current
+  await sleep(REAPPEAR_MS)
+  return look()
 }
 
 // Refeito ao Continuar, um arquivo que já tinha voltado não passa a "ficou como está".
 function merged(before: UndoneFile | undefined, now: UndoneFile): UndoneFile {
   if (before?.result !== 'back' && before?.result !== 'fields') return now
-  const { file, result, partial } = before
-  if (now.result === 'same') return { file, result, ...(partial && { partial }) }
-  return now.result === 'kept' ? { file, result: 'fields', partial: true } : now
+  const { file, result, partial, dropsSettings } = before
+  const settings = dropsSettings && { dropsSettings }
+  if (now.result === 'same') return { file, result, ...(partial && { partial }), ...settings }
+  return now.result === 'kept' ? { file, result: 'fields', partial: true, ...settings } : { ...now, ...settings }
 }
 
 // ─── Abandonar ────────────────────────────────────────────────────────────────
@@ -756,7 +907,8 @@ function merged(before: UndoneFile | undefined, now: UndoneFile): UndoneFile {
 /**
  * Solta a pendência de um desfazer: não grava nota nem configuração, e a operação continua como
  * estava, podendo ser desfeita de novo. `back` diz quantas notas já voltaram, e `failures`, as que
- * ficaram por voltar, com os arquivos que tinham falhado. Não precisa do histórico: sem ele, toda nota que falta conta como por voltar.
+ * ficaram por voltar, com os arquivos que tinham falhado. Não precisa do histórico: sem ele, toda nota
+ * que falta conta como por voltar.
  */
 export async function abandonUndo(vault: VaultConfig, slot: Slot, pending: PendingOperation, by?: string): Promise<OpStatus> {
   const persist = persistQueue(vault.slug, pending)
@@ -768,7 +920,7 @@ export async function abandonUndo(vault: VaultConfig, slot: Slot, pending: Pendi
     } catch {
       // Segue sem saber o que já voltou.
     }
-    const ig = loadVaultIgnore(vault.path)
+    const ctx = undoing && noteContext(vault.path, undoing.plan, undoing.notes, pending)
     const pairs = new Map(undoing?.notes.map(n => [n.noteId, n]))
     const ids = new Map(pending.undo!.notes.map(n => [n.path, n.id]))
     const left: PendingFailure[] = []
@@ -777,9 +929,8 @@ export async function abandonUndo(vault: VaultConfig, slot: Slot, pending: Pendi
       const pair = pairs.get(ids.get(p) ?? NaN)
       try {
         // A nota gravada logo antes de uma queda ainda está em `remaining`.
-        const isBack = undoing && pair && !pair.deleted &&
-          (alreadyBack(vault.path, pair.path, pending.id) ||
-            (await planNote(vault.path, ig, undoing.plan, pair, sidesOf(vault.path, pair), pair.path)).kind === 'same')
+        const isBack = undoing && ctx && pair && !pair.deleted &&
+          (alreadyBack(vault.path, pair.path, pending.id) || (await planNote(ctx, pair, pair.path)).kind === 'same')
         if (isBack) continue
       } catch (e) {
         if (isDown(e)) undoing = null

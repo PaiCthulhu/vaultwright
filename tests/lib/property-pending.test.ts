@@ -103,7 +103,11 @@ describe('pendência', () => {
       notes: [{ id: 1, path: 'A' }],
       kept: [{ path: 'A', reason: 'key-edited' as const }],
       deleted: ['B'],
-      files: [{ file: 'types' as const, result: 'fields' as const, partial: true as const, left: null, final: true as const }],
+      files: [{ file: 'types' as const, result: 'fields' as const, partial: true as const, left: null, final: true as const, dropsSettings: true as const }],
+      writing: {
+        notes: [{ id: 1, from: 'a', to: 'b' }],
+        files: [{ from: 'a', to: null, done: { file: 'config' as const, result: 'back' as const } }],
+      },
     }
     const good = sample({ plan: { ...UNDO_PLAN }, undoOf: 'op-1', undo })
     await createPending('v', good)
@@ -115,6 +119,9 @@ describe('pendência', () => {
       { undo: { ...undo, notes: [{ id: 'x', path: 'A' }] } },
       { undo: { ...undo, kept: [{ path: 'A', reason: 'outro' }] } },
       { undo: { ...undo, deleted: [1] } },
+      { undo: { ...undo, writing: undefined } },
+      { undo: { ...undo, writing: { notes: [{ id: 1, from: 1, to: 'b' }], files: [] } } },
+      { undo: { ...undo, writing: { notes: [], files: [{ from: 'a', to: 'b' }] } } },
       { undo: { ...undo, files: [{ file: 'outro', result: 'back' }] } },
       { undo: { ...undo, files: [{ file: 'base', result: 'back', left: 1 }] } },
     ]) {

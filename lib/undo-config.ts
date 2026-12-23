@@ -56,8 +56,11 @@ export interface FileSides {
 }
 
 export type FileUndo =
-  /** `partial`: algo que a operação mudou ficou como está, porque alguém o editou depois. */
-  | { kind: 'write'; bytes: Buffer; partial?: true }
+  /**
+   * `partial`: algo que a operação mudou ficou como está, porque alguém o editou depois.
+   * `dropsSettings`: a chave criada sai com algo que alguém configurou nela depois.
+   */
+  | { kind: 'write'; bytes: Buffer; partial?: true; dropsSettings?: true }
   | { kind: 'remove' }
   | { kind: 'same' }
   | { kind: 'kept'; reason: 'edited' | 'unreadable' | 'unsafe' }
@@ -83,6 +86,8 @@ function wholeFile(s: FileSides, whole = true): FileUndo | undefined {
 interface Outcome {
   changed: boolean
   edited: boolean
+  /** Saiu com a chave criada algo que alguém configurou nela depois. */
+  settings?: boolean
 }
 
 // O mesmo valor, sem olhar a ordem dos campos nem o texto cru dos textos: outra ferramenta pode
@@ -143,7 +148,7 @@ function finish<S extends { bytes: Buffer | null; text: string; bom: boolean }>(
 ): FileUndo {
   if (!out.changed) return out.edited ? kept('edited') : SAME
   const bytes = Buffer.from(serializeLike(snap, root), 'utf8')
-  return readable(bytes) ? { kind: 'write', bytes, ...(out.edited ? { partial: true } : {}) } : kept('unsafe')
+  return readable(bytes) ? { kind: 'write', bytes, ...(out.edited && { partial: true }), ...(out.settings && { dropsSettings: true }) } : kept('unsafe')
 }
 
 /** A chave que a operação criou, se criou alguma. */
@@ -165,6 +170,14 @@ function resetKey(key: string, before: JObject | undefined, current: JObject, ou
   if (at >= 0) current.entries.splice(at, 0, ...was)
   else for (const e of was) putBack(current.entries, before!.entries, e, sameName)
   out.changed = true
+}
+
+// Tira a chave que a operação criou, com o que houver nela.
+function removeCreated(key: string, before: JObject | undefined, after: JObject | undefined, current: JObject, out: Outcome): void {
+  const now = entriesOf(current, key)
+  const changed = now.length > 0 && !sameEntries(now, entriesOf(after, key)) && !sameEntries(now, entriesOf(before, key))
+  resetKey(key, before, current, out)
+  if (changed) out.settings = true
 }
 
 // Põe de volta em `current` a chave `key`, que não está lá, com o valor dado: na grafia e no lugar que
@@ -207,7 +220,7 @@ export function undoTypes(s: FileSides, plan: UndoPlan, sharedKey = false): File
   const done = () => finish(current, current.tree!, out, bytes => typeof parseTypes(bytes) !== 'string')
   if (created !== undefined) {
     // Só a declaração que a operação mudou: a que já servia não é dela.
-    if (!sameEntries(entriesOf(b, created), entriesOf(a, created))) resetKey(created, b, types, out)
+    if (!sameEntries(entriesOf(b, created), entriesOf(a, created))) removeCreated(created, b, a, types, out)
     return done()
   }
   if (plan.kind === 'rename' && moveType(plan, b, a, types, out, sharedKey)) return done()
@@ -442,7 +455,7 @@ class BaseUndo {
 
   // A chave que a operação criou: sai a entrada inteira, ou volta a que já havia com esse nome.
   private leaveKey(key: string): void {
-    if (this.current.props) resetKey(key, this.before.props, this.current.props, this.out)
+    if (this.current.props) removeCreated(key, this.before.props, this.after.props, this.current.props, this.out)
   }
 
   private returnKey(): void {

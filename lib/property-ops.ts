@@ -211,7 +211,7 @@ export const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
   option: 'A opção não existe nesta propriedade',
   'other-operation': 'A operação pendente neste vault não é a que foi pedida',
   'not-undoable': 'Esta operação não pode ser desfeita',
-  'not-latest': 'Há uma operação mais nova nesta base; desfaça-a antes',
+  'not-latest': 'Há uma operação mais nova nesta base ou nas mesmas notas; desfaça-a antes',
 }
 
 /**
@@ -623,7 +623,7 @@ interface Analysis {
   anyUnread: boolean
 }
 
-export async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
+async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
   const config = await readPropertyConfig(vault.path)
   const ig = loadVaultIgnore(vault.path)
   const bases = readBases(vault.path, ig)
@@ -754,7 +754,7 @@ type Decision = { ok: true; plan: OpPlan } | { ok: false; code: RefusalCode; det
 
 const refuse = (code: RefusalCode, detail?: string): Decision => ({ ok: false, code, detail })
 
-export function groupKeys(a: Analysis, key: string): { path: string; key: string; raw: unknown }[] {
+function groupKeys(a: Analysis, key: string): { path: string; key: string; raw: unknown }[] {
   const out: { path: string; key: string; raw: unknown }[] = []
   for (const p of a.notes) {
     const fm = a.listed.get(p)
@@ -1549,7 +1549,9 @@ function undoStatus({ undoOf, undo, notes, remaining }: PendingOperation): Parti
     kept: undo.kept.length,
     keptNotes: undo.kept.map(k => ({ ...k })),
     deleted: undo.deleted.length,
-    files: undo.files.map(({ file, result, partial, reason }) => ({ file, result, ...(partial && { partial }), ...(reason && { reason }) })),
+    files: undo.files.map(({ file, result, partial, reason, dropsSettings }) => ({
+      file, result, ...(partial && { partial }), ...(reason && { reason }), ...(dropsSettings && { dropsSettings }),
+    })),
   }
 }
 
@@ -1733,11 +1735,9 @@ export function noteUsesKey(n: Pick<VaultNote, 'frontmatter' | 'block'>, key: st
 }
 
 // Alguma `.md` do vault (escondidas e `_comments/` inclusive, que o Obsidian também vê) usa a chave? A
-// que não se lê conta como uso. `skip`: notas que não contam.
-async function keyUsedInVault(vaultPath: string, key: string, skip?: ReadonlySet<string>): Promise<boolean> {
-  for await (const n of vaultNotes(vaultPath)) {
-    if (!skip?.has(n.path) && (n.unread !== undefined || noteUsesKey(n, key))) return true
-  }
+// que não se lê conta como uso.
+async function keyUsedInVault(vaultPath: string, key: string): Promise<boolean> {
+  for await (const n of vaultNotes(vaultPath)) if (n.unread !== undefined || noteUsesKey(n, key)) return true
   return false
 }
 
@@ -1752,9 +1752,9 @@ export async function otherBasesWith(ctx: KeyContext, key: string): Promise<stri
   return ctx.allBases.filter(b => b !== ctx.base && baseView(config, b, ctx.allBases).declared(key) !== undefined)
 }
 
-/** Alguma `.md` do vault (menos as de `skip`) usa a chave, ou outra base a gere? */
-export const keyInUse = async (ctx: KeyContext, key: string, skip?: ReadonlySet<string>): Promise<boolean> =>
-  (await keyUsedInVault(ctx.vault.path, key, skip)) || (await otherBasesWith(ctx, key)).length > 0
+// Alguma `.md` do vault usa a chave, ou outra base a gere?
+const keyInUse = async (ctx: KeyContext, key: string): Promise<boolean> =>
+  (await keyUsedInVault(ctx.vault.path, key)) || (await otherBasesWith(ctx, key)).length > 0
 
 const RAW_KEY_RE = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s#:'"\-?][^:]*?))[ \t]*:(?:[ \t]|$)/
 
