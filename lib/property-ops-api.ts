@@ -8,7 +8,8 @@ import {
   OperationLostChanged, OperationRefused, REFUSAL_MESSAGES, isCreatableFormat,
   type CreatableFormat, type OpStatus, type PropertyOp, type RefusalCode,
 } from '@/lib/property-ops'
-import { HistoryUnavailable } from '@/lib/history-store'
+import { reasonOf } from '@/lib/error-reason'
+import { HistoryUnavailable, readHistory } from '@/lib/history-store'
 import { PropertyError } from '@/lib/property-messages'
 import { listOperations } from '@/lib/property-undo'
 import { isValidOptionName } from '@/builder/vaultwright'
@@ -103,15 +104,19 @@ export type OpStatusReply = OpStatus & {
   undoable?: boolean
 }
 
-/** Junta `undoable` ao estado. O histórico fora do ar só tira o campo: o estado sai do mesmo jeito. */
+/**
+ * Junta `undoable` ao estado. O histórico fora do ar só tira o campo: o estado sai do mesmo jeito, e
+ * sem esperar por um banco travado por outro processo, o que pararia o servidor por segundos.
+ */
 export function statusReply(vault: VaultConfig, status: OpStatus): OpStatusReply {
   if (status.state !== 'done' || status.id === undefined || status.undoOf !== undefined) return status
   try {
-    const undoable = listOperations(vault).find(op => op.id === status.id)?.undoable
+    // A leitura de dentro usa a mesma conexão, e por isso também não espera.
+    const ops = readHistory(vault.path, () => listOperations(vault), { wait: false })
+    const undoable = ops?.find(op => op.id === status.id)?.undoable
     return undoable === undefined ? status : { ...status, undoable }
   } catch (err) {
-    // Só a mensagem do histórico: a de outro erro pode trazer caminho da máquina.
-    console.warn(`[history] ${JSON.stringify(vault.slug)}: ${err instanceof HistoryUnavailable ? err.message : 'erro inesperado'}`)
+    console.warn(`[history] ${JSON.stringify(vault.slug)}: ${reasonOf(err)}`)
     return status
   }
 }
@@ -133,11 +138,10 @@ export function opsErrorResponse(err: unknown, slug: string): NextResponse {
     }, status)
   }
   if (err instanceof HistoryUnavailable) {
-    // Só a mensagem: a causa pode trazer caminho da máquina.
-    console.warn(`[history] ${JSON.stringify(slug)}: ${err.message}`)
+    console.warn(`[history] ${JSON.stringify(slug)}: ${reasonOf(err)}`)
     return json({ error: 'O histórico deste vault não está disponível agora', code: 'unavailable' }, 503)
   }
   if (err instanceof PropertyError) return json({ error: err.message, ...err.extra }, err.status)
-  console.error(`[properties] erro na operação de estrutura em ${JSON.stringify(slug)}:`, err)
+  console.error(`[properties] erro na operação de estrutura em ${JSON.stringify(slug)}: ${reasonOf(err)}`)
   return json({ error: 'Erro na operação de propriedades' }, 500)
 }

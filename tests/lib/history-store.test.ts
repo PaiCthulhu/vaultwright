@@ -556,6 +556,31 @@ describe('conexão', () => {
     expect(entry.db.pragma('busy_timeout', { simple: true })).toBe(5000)
   })
 
+  it.each(['aberta', 'fechada'])('leitura sem espera, com a conexão %s: não espera a trava, e as outras seguem esperando', how => {
+    write(h => h.record(NOTE, b('a'), EXT))
+    closeHistory()
+    if (how === 'aberta') readHistory(vault, h => h.live())
+    const other = new Database(historyFile(vault))
+    other.exec('BEGIN EXCLUSIVE')
+    const start = performance.now()
+    unavailable(() => readHistory(vault, h => h.live(), { wait: false }))
+    expect(performance.now() - start).toBeLessThan(1000)
+    other.close()
+
+    // Uma leitura comum dentro dela, na mesma conexão, também não espera; depois, tudo como antes.
+    const timeout = () => connections().find(([k]) => String(k).startsWith('read:'))![1].db.pragma('busy_timeout', { simple: true })
+    for (const inner of [undefined, { wait: false }]) {
+      readHistory(vault, () => {
+        readHistory(vault, () => expect(timeout()).toBe(0), inner)
+        expect(timeout()).toBe(0)
+      }, { wait: false })
+    }
+    expect(timeout()).toBe(5000)
+    expect(() => readHistory(vault, () => { throw new Error('meu') }, { wait: false })).toThrow('meu')
+    expect(timeout()).toBe(5000)
+    expect(readHistory(vault, h => h.live().length, { wait: false })).toBe(1)
+  })
+
   it('depois de closeHistory a pasta só tem o banco e o .gitignore', () => {
     write(h => h.record(NOTE, b('a'), EXT))
     readHistory(vault, h => h.live())

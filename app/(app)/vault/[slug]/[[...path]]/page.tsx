@@ -5,6 +5,7 @@ import { getVaultBySlug } from '@/lib/vault-config'
 import { dbUserHasVaultAccess } from '@/lib/db'
 import { canEditVault } from '@/lib/vault-session'
 import { getOperation } from '@/lib/property-ops'
+import { statusReply } from '@/lib/property-ops-api'
 import { getPageData, getPagesIndex, getGraphData, getVaultTree, findHomePage, pageJsonMtimeMs } from '@/lib/vault'
 import { isPending, provisionalPage } from '@/lib/pending-page'
 import { getFolderPage } from '@/lib/folder-page'
@@ -95,9 +96,9 @@ export default async function VaultPage({ params }: Props) {
   // Quem edita propriedades: lido do banco e passado à parte, como os nomes; fora do `page`.
   const canEdit = canEditVault(user.userId, slug)
   // Quem gerencia as propriedades das bases (`manageProperties`), numa nota de base suportada,
-  // recebe a operação de estrutura do vault, também fora do `page`.
+  // recebe a operação de estrutura do vault, como a rota do estado a entrega, também fora do `page`.
   const canManage = canEdit && vault.manageProperties === true
-  const operation = canManage && page.base !== undefined ? getOperation(slug) : null
+  const operation = canManage && page.base !== undefined ? statusReply(vault, getOperation(slug)) : null
 
   // A versão é o hash do `PageMeta` do disco (o mesmo do `currentPageVersion`). Só depois, e só
   // no que vai ao navegador, a flag desligada esvazia os comentários: esconder a faixa não basta.

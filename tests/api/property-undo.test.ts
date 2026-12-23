@@ -62,6 +62,7 @@ import { forgetSummaries } from '@/lib/history-api'
 import Database from 'better-sqlite3'
 import { closeHistory, historyFile } from '@/lib/history-store'
 import { opHooks, operationDone } from '@/lib/property-ops'
+import { opsErrorResponse } from '@/lib/property-ops-api'
 import { WRITE_BURST, resetWriteLimit } from '@/lib/write-limit'
 import { config as proxyConfig } from '@/proxy'
 
@@ -86,6 +87,14 @@ const post = (handler: Handler, body: unknown, opts: { raw?: string; type?: stri
 const see = (id: string, slug?: string) => call(undoPreview, `?id=${encodeURIComponent(id)}`, undefined, slug)
 const undoIt = (id: unknown, slug?: string) => post(undo, { id }, { slug })
 const status = async () => (await call(getState, '')).json
+/** Muda o banco por fora, com o histórico fechado. */
+function alter(sql: string) {
+  closeHistory()
+  const db = new Database(historyFile(v.dir))
+  db.pragma('foreign_keys = OFF')
+  db.exec(sql)
+  db.close()
+}
 const versions = async (p = 'Games/N1') => (await call(listGet, `?path=${encodeURIComponent(p)}`)).json.versions
 
 /** Uma operação pela rota, até o fim. Devolve o id. */
@@ -103,6 +112,20 @@ const historyBytes = () => {
 function corrupt() {
   closeHistory()
   fs.writeFileSync(historyFile(v.dir), 'não é um banco '.repeat(500))
+}
+
+/** Um desfazer que cai depois da primeira nota. */
+async function stopped(): Promise<{ id: string; undoId: string }> {
+  const id = await run()
+  opHooks.afterNote = () => {
+    throw new Error('queda')
+  }
+  expect((await undoIt(id)).status).toBe(202)
+  await operationDone('v').catch(() => {})
+  opHooks.afterNote = () => {}
+  forgetOpsState()
+  agePending(root, 'v')
+  return { id, undoId: (await status()).id }
 }
 
 beforeEach(() => {
@@ -318,24 +341,14 @@ describe('recusas', () => {
     const r = await undoIt(id)
     opHooks.beforePending = () => {}
     expect([r.status, r.json]).toEqual([500, { error: 'Erro na operação de propriedades' }])
+    // O log também: só o código, ou o tipo de um erro sem código.
+    expect(vi.mocked(console.error).mock.calls).toEqual([['[properties] erro na operação de estrutura em "v": EIO']])
+    opsErrorResponse(new TypeError(`ruim em ${root}`), 'v')
+    expect(vi.mocked(console.error).mock.calls[1]).toEqual(['[properties] erro na operação de estrutura em "v": erro inesperado (TypeError)'])
   })
 })
 
 describe('desfazer parado', () => {
-  /** Um desfazer que cai depois da primeira nota. */
-  async function stopped(): Promise<{ id: string; undoId: string }> {
-    const id = await run()
-    opHooks.afterNote = () => {
-      throw new Error('queda')
-    }
-    expect((await undoIt(id)).status).toBe(202)
-    await operationDone('v').catch(() => {})
-    opHooks.afterNote = () => {}
-    forgetOpsState()
-    agePending(root, 'v')
-    return { id, undoId: (await status()).id }
-  }
-
   it('o estado, a prévia do que falta e Continuar passam pelas rotas que já existem', async () => {
     const { id, undoId } = await stopped()
     const s = await status()
@@ -363,7 +376,70 @@ describe('desfazer parado', () => {
   })
 })
 
+describe('desfazer parado: casos raros', () => {
+  // Uma queda no começo, com a pendência ainda sem as notas decididas.
+  function preparing() {
+    const file = path.join(root, 'data', 'v', 'pending-operation.json')
+    const p = JSON.parse(fs.readFileSync(file, 'utf8'))
+    fs.writeFileSync(file, JSON.stringify({ ...p, preparing: true, notes: [], remaining: [], written: [], undo: { ...p.undo, notes: [] } }))
+  }
+
+  it('ainda preparando: a prévia do que falta vem sem `kept`, e Continuar é 409 sem código', async () => {
+    const { id, undoId } = await stopped()
+    preparing()
+    expect(await status()).toMatchObject({ state: 'incomplete', undoOf: id, total: 0, back: 0 })
+    expect((await post(preview, { resume: true })).json).toEqual({
+      total: 0, changed: 0, lost: 0, failing: 0, left: 0, outside: 0, skipped: [], warnings: [],
+    })
+    const r = await post(resume, { action: 'continue', confirmedLost: 0, id: undoId })
+    expect([r.status, r.json]).toEqual([409, { error: expect.any(String) }])
+    expect((await see(id)).json.refusal).toBeUndefined()
+  })
+
+  it('o registro da operação sumiu: 409 not-undoable', async () => {
+    const { undoId } = await stopped()
+    alter('DELETE FROM operations')
+    for (const r of [await post(preview, { resume: true }), await post(resume, { action: 'continue', confirmedLost: 0, id: undoId })]) {
+      expect([r.status, r.json]).toEqual([409, { error: expect.any(String), code: 'not-undoable' }])
+    }
+  })
+
+  it('sem o banco: 503 unavailable, e Abandonar funciona', async () => {
+    const { undoId } = await stopped()
+    corrupt()
+    for (const r of [await post(preview, { resume: true }), await post(resume, { action: 'continue', confirmedLost: 0, id: undoId })]) {
+      expect([r.status, r.json]).toEqual([503, { error: expect.any(String), code: 'unavailable' }])
+    }
+    expect((await post(resume, { action: 'abandon', id: undoId })).status).toBe(200)
+  })
+
+  it('pedido guardado que não se lê: `op` sai {} na prévia e no estado do desfazer', async () => {
+    const id = await run()
+    alter(`UPDATE operations SET op = '{'`)
+    expect((await see(id)).json.op).toEqual({})
+    expect((await undoIt(id)).json.op).toEqual({})
+    await operationDone('v')
+    expect(await status()).toMatchObject({ state: 'done', op: {}, back: 3 })
+  })
+})
+
 describe('undoable no estado', () => {
+  it.each([['aberto', false], ['fechado', true]])('banco travado por outro processo, histórico %s: sai sem o campo, sem esperar', async (_, closed) => {
+    const id = await run()
+    if (closed) closeHistory()
+    else await versions()
+    const db = new Database(historyFile(v.dir))
+    db.exec('BEGIN EXCLUSIVE')
+    const start = performance.now()
+    const s = await status()
+    const took = performance.now() - start
+    db.close()
+    expect(s).toMatchObject({ state: 'done', id })
+    expect(s).not.toHaveProperty('undoable')
+    expect(took).toBeLessThan(1000)
+    expect(await status()).toMatchObject({ undoable: true })
+  })
+
   it('operação parada não o traz; abandonada, traz', async () => {
     v.write('Games/N3.md', note('status: todo\nrating: 3\nRating: 4\n'))
     expect((await post(start, { base: BASE, op: RENAME, confirmedLost: 0 })).status).toBe(202)
@@ -402,11 +478,7 @@ describe('a operação na lista de versões', () => {
     ['tabela estragada: sem o campo', 'DROP TABLE operations', undefined],
   ])('%s, e a lista segue', async (_, sql, expected) => {
     await run()
-    closeHistory()
-    const db = new Database(historyFile(v.dir))
-    db.pragma('foreign_keys = OFF')
-    db.exec(sql)
-    db.close()
+    alter(sql)
     const list = await versions()
     expect(list).toHaveLength(2)
     if (expected) expect(list[0].operation).toMatchObject(expected)

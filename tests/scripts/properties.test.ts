@@ -473,7 +473,7 @@ describe('scripts/properties.ts', () => {
       fs.writeFileSync(historyFile(v.dir), 'não é um banco '.repeat(500))
       lines = []
       expect(await cli('operations', '--vault', 'v')).toBe(1)
-      expect(output()).toMatch(/^Erro: histórico indisponível: /)
+      expect(output()).toMatch(/^Erro ao rodar o comando: histórico indisponível: /)
       expect(output()).not.toContain(path.basename(root))
     })
 
@@ -503,6 +503,33 @@ describe('scripts/properties.ts', () => {
       expect(await cli('continue', '--vault', 'v', '--yes')).toBe(0)
       expect(output()).toContain('  voltaram: 4')
       expect(v.read('Games/N1.md')).toContain('rating: 1')
+    })
+
+    it('desfazer parado: operations diz que é preciso terminá-lo antes', async () => {
+      const id = await stopped()
+      expect(await cli('operations', '--vault', 'v')).toBe(0)
+      expect(output()).toContain(`${id}  `)
+      expect(output()).toContain('4 notas, dá para desfazer depois que a operação parada terminar')
+      expect(lines.at(-1)).toBe('Há uma operação parada neste vault (desfazer rename "rating" → "nota"): termine-a antes, com `continue` ou `abandon`.')
+      livePending(root, 'v')
+      forgetOpsState()
+      lines = []
+      expect(await cli('operations', '--vault', 'v')).toBe(0)
+      expect(output()).toContain('dá para desfazer depois que a operação em andamento terminar')
+      expect(output()).not.toContain('parada')
+    })
+
+    it('erro do sistema: sai 1 com o código e uma frase, sem caminho', async () => {
+      await cli(...RENAME)
+      opHooks.beforePending = () => {
+        throw Object.assign(new Error(`EIO: ${root}`), { code: 'EIO' })
+      }
+      lines = []
+      const code = await cli('undo', lastId(), '--vault', 'v', '--yes')
+      opHooks.beforePending = () => {}
+      expect(code).toBe(1)
+      expect(lines.at(-1)).toBe('Erro ao rodar o comando: EIO')
+      expect(output()).not.toContain(path.basename(root))
     })
 
     it('desfazer parado: abandon fala do desfazer, e a operação continua desfazível', async () => {

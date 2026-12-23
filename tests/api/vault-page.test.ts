@@ -13,10 +13,11 @@ vi.mock('@/lib/auth', () => ({
 }))
 
 let mockComments: boolean | undefined = true
+let mockManage: boolean | undefined
 vi.mock('@/lib/vault-config', () => ({
   getVaultBySlug: (slug: string) =>
     slug === 'v'
-      ? { slug: 'v', path: 'x', homePage: 'Notas/Minha Nota', comments: mockComments }
+      ? { slug: 'v', path: path.join(tmp, 'vault'), homePage: 'Notas/Minha Nota', comments: mockComments, manageProperties: mockManage }
       : undefined,
 }))
 
@@ -33,9 +34,21 @@ vi.mock('@/lib/pending-page', async importActual => ({
   ...(await importActual<typeof import('@/lib/pending-page')>()),
   isPending: () => false,
 }))
+// A última operação deste processo, e o que o histórico diz dela.
+const DONE = { state: 'done', id: 'op-1', base: 'Notas/B.base', done: 1, written: 1, total: 1, failures: [] }
+vi.mock('@/lib/property-ops', async importActual => ({
+  ...(await importActual<typeof import('@/lib/property-ops')>()),
+  getOperation: () => DONE,
+}))
+const listOperations = vi.fn()
+vi.mock('@/lib/property-undo', async importActual => ({
+  ...(await importActual<typeof import('@/lib/property-undo')>()),
+  listOperations: (...a: unknown[]) => listOperations(...a),
+}))
 vi.mock('@/components/viewer/VaultViewer', () => ({ VaultViewer: () => null }))
 
 import VaultPage from '@/app/(app)/vault/[slug]/[[...path]]/page'
+import { closeHistory, withHistory } from '@/lib/history-store'
 import { currentPageVersion } from '@/lib/page-version'
 
 const diskPage: PageMeta = {
@@ -69,12 +82,16 @@ beforeEach(() => {
   mockComments = true
   mockUser = { id: 1, is_admin: 1 }
   mockLevel = null
+  mockManage = undefined
+  listOperations.mockReset()
+  listOperations.mockReturnValue([{ id: 'op-1', undoable: true }])
   dbGetDisplayNames.mockReset()
   dbGetDisplayNames.mockImplementation(() => ({ ana: 'Ana Souza', bia: null }))
 })
 
 afterEach(() => {
   cwdSpy.mockRestore()
+  closeHistory()
   fs.rmSync(tmp, { recursive: true, force: true })
 })
 
@@ -141,5 +158,32 @@ describe('página do vault: quem edita propriedades', () => {
     mockUser = { id: 2, is_admin: 0 }
     mockLevel = 'reader'
     expect((await render()).canEditProperties).toBe(false)
+  })
+})
+
+describe('página do vault: a operação que terminou', () => {
+  const withBase = () => fs.writeFileSync(
+    path.join(tmp, 'data', 'v', 'pages', 'Notas', 'Minha Nota.json'), JSON.stringify({ ...diskPage, base: 'Notas/B.base' }),
+  )
+
+  it('quem gerencia recebe o estado com `undoable`, fora do page e sem mexer na versão', async () => {
+    withBase()
+    fs.mkdirSync(path.join(tmp, 'vault'))
+    withHistory(path.join(tmp, 'vault'), h => h.live())
+    mockManage = true
+    const props = await render()
+    expect(props.propertyOperation).toEqual({ ...DONE, undoable: true })
+    expect(JSON.stringify(props.page)).not.toContain('undoable')
+    expect(props.pageVersion).toBe(currentPageVersion('v', 'Notas/Minha Nota'))
+  })
+
+  it('leitor, ou a flag desligada: nada, e o histórico nem se lê', async () => {
+    withBase()
+    expect((await render()).propertyOperation).toBeUndefined()
+    mockManage = true
+    mockUser = { id: 2, is_admin: 0 }
+    mockLevel = 'reader'
+    expect((await render()).propertyOperation).toBeUndefined()
+    expect(listOperations).not.toHaveBeenCalled()
   })
 })

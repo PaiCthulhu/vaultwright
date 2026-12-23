@@ -414,9 +414,9 @@ const connections = (): Map<string, Connection> =>
 type Mode = 'write' | 'read'
 const keyOf = (mode: Mode, vaultPath: string): string => `${mode}:${path.resolve(vaultPath)}`
 
-function connect(file: string, mode: Mode): Database.Database | null {
+function connect(file: string, mode: Mode, timeout = BUSY_MS): Database.Database | null {
   const readonly = mode === 'read'
-  const db = new Database(file, { readonly, fileMustExist: readonly, timeout: BUSY_MS })
+  const db = new Database(file, { readonly, fileMustExist: readonly, timeout })
   try {
     let version = schemaOf(db)
     if (!readonly) {
@@ -581,13 +581,29 @@ function dropOrphans(db: Database.Database): void {
  * Se um processo caiu no meio de um commit, o journal que sobrou só pode ser desfeito por quem
  * grava: até o próximo `withHistory` (a varredura, no máximo), a leitura é `HistoryUnavailable`.
  * Um banco da versão 1 se lê sem migrar, e nele não há operações.
+ *
+ * Síncrona, ela para o processo enquanto outro segura o banco: até uns 7 s. Com `wait: false` o banco
+ * travado é `HistoryUnavailable` na hora, também para uma `readHistory` do mesmo vault dentro de `fn`.
  */
-export function readHistory<T>(vaultPath: string, fn: (h: HistoryDb) => T): T | null {
+export function readHistory<T>(vaultPath: string, fn: (h: HistoryDb) => T, opts: { wait?: boolean } = {}): T | null {
+  const noWait = opts.wait === false
   const open = () => {
     const file = existingFile(vaultPath)
-    return file === null ? null : connect(file, 'read')
+    const db = file === null ? null : connect(file, 'read', noWait ? 0 : BUSY_MS)
+    // As próximas chamadas usam esta conexão, e esperam.
+    if (noWait) db?.pragma(`busy_timeout = ${BUSY_MS}`)
+    return db
   }
-  return withConnection(keyOf('read', vaultPath), open, db => fn(apiOf(db)))
+  return withConnection(keyOf('read', vaultPath), open, db => {
+    if (!noWait) return fn(apiOf(db))
+    const before = db.pragma('busy_timeout', { simple: true })
+    db.pragma('busy_timeout = 0')
+    try {
+      return fn(apiOf(db))
+    } finally {
+      db.pragma(`busy_timeout = ${before}`)
+    }
+  })
 }
 
 /** Fecha as conexões do vault, ou todas. Uma em uso fecha quando a chamada termina. */

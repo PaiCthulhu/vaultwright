@@ -5,6 +5,7 @@ import type { NextResponse } from 'next/server'
 import type { VaultConfig } from '@/types'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
 import { dbGetDisplayNames } from '@/lib/db'
+import { reasonOf } from '@/lib/error-reason'
 import { yamlString } from '@/lib/frontmatter-edit'
 import { NotHistoryNote, isGone } from '@/lib/history-capture'
 import { HistoryError, isShownPath, noteNotFound, openNote, versionOf } from '@/lib/history-note'
@@ -17,7 +18,6 @@ import type { PropertyOp } from '@/lib/property-ops'
 import { parseOp } from '@/lib/property-ops-api'
 import { runRebuild } from '@/lib/rebuild'
 import { json } from '@/lib/vault-session'
-import { codeOf } from '@/lib/vault-write'
 
 export const PAGE_SIZE = 50
 /** O texto de um valor, no resumo de uma versão, é cortado neste tamanho (e ganha `…`). */
@@ -194,7 +194,7 @@ function operationsOf(vault: VaultConfig, versions: HistoryVersion[]): Map<strin
   try {
     return new Map(operationRecords(vault, ids).map(({ id, op, notes, undoable }) => [id, { id, op: parseOp(op), notes, undoable }]))
   } catch (e) {
-    console.warn(`[history] ${JSON.stringify(vault.slug)}: ${e instanceof HistoryUnavailable ? e.message : reasonOf(e)}`)
+    console.warn(`[history] ${JSON.stringify(vault.slug)}: ${reasonOf(e)}`)
     return new Map()
   }
 }
@@ -273,10 +273,6 @@ async function titleOf(vault: VaultConfig, path: string, versionId: number): Pro
 }
 
 // ─── Em volta das rotas ───────────────────────────────────────────────────────
-
-// A mensagem de um erro do sistema, e a pilha, trazem caminho da máquina: vão só o código ou o tipo.
-const reasonOf = (e: unknown): string =>
-  codeOf(e) || (e instanceof Error ? `erro inesperado (${e.name})` : 'erro inesperado')
 
 /** Depois de uma restauração que gravou: o log e o build com a nota na frente, sem esperar. */
 export function afterRestore(who: { slug: string; username: string }, notePath: string, version: number): void {

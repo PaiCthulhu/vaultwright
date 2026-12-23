@@ -22,6 +22,7 @@
 // falha: saem listadas, com o motivo. `--user <nome>` é o nome que vai no log (padrão
 // `script`).
 import { parseArgs } from 'node:util'
+import { reasonOf } from '@/lib/error-reason'
 import type { OperationFile } from '@/lib/history-store'
 import { nfc } from '@/lib/nfc'
 import { CONFIG_FILE, TYPES_FILE } from '@/lib/operation-history'
@@ -170,8 +171,10 @@ function printRemainingUndo(out: Out, p: OpPreview): void {
 // `AAAA-MM-DD HH:mm`, na hora local.
 const when = (at: number): string => new Date(at).toLocaleString('sv-SE').slice(0, 16)
 
-function printOperation(out: Out, o: OperationRecord): void {
-  const undo = o.state === 'undone' ? 'já desfeita' : o.undoable ? 'dá para desfazer' : 'não dá para desfazer agora'
+// `busy`: a operação do vault que ainda não terminou, e que recusaria o `undo`.
+function printOperation(out: Out, o: OperationRecord, busy: string | null): void {
+  const can = busy ? `dá para desfazer depois que a operação ${busy} terminar` : 'dá para desfazer'
+  const undo = o.state === 'undone' ? 'já desfeita' : o.undoable ? can : 'não dá para desfazer agora'
   out(`${o.id}  ${when(o.startedAt)}  ${o.username}  ${opText(o.op)} em ${o.base}: ${o.notes} notas, ${undo}`)
 }
 
@@ -262,9 +265,15 @@ async function runCommand(
     const fold = (p: string) => nfc(p).toLowerCase()
     const { base } = values
     const list = operationRecords(vault).filter(o => typeof base !== 'string' || fold(o.base) === fold(base))
-    for (const o of list) printOperation(out, o)
+    const current = getOperation(vault.slug)
+    const busy = current.state === 'incomplete' ? 'parada' : current.state === 'running' ? 'em andamento' : null
+    for (const o of list) printOperation(out, o, busy)
     if (list.length === 0) out('Nenhuma operação no histórico.')
     else if (!vault.manageProperties) out(`${refusalText('disabled')}: nada se desfaz sem ela.`)
+    if (busy) {
+      const what = current.op ? ` (${current.undoOf === undefined ? '' : 'desfazer '}${opText(current.op)})` : ''
+      out(`Há uma operação ${busy} neste vault${what}: ${busy === 'parada' ? 'termine-a antes, com `continue` ou `abandon`' : 'espere ela terminar'}.`)
+    }
     return 0
   }
 
@@ -411,7 +420,7 @@ export async function main(argv: string[], out: Out = line => console.log(line))
       printPreview(out, e.preview)
     } else if (e instanceof OperationRefused) out(`Recusado: ${e.message}`)
     else if (e instanceof PropertyError) out(`Erro: ${e.message}`)
-    else out(`Erro: ${e instanceof Error ? e.message : String(e)}`)
+    else out(`Erro ao rodar o comando: ${reasonOf(e)}`)
     return 1
   }
 }
