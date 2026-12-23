@@ -6,7 +6,6 @@
 //     processo pode ter mexido na nota. Por isso cada decisão confere o disco e o histórico de
 //     novo dentro da transação, de forma síncrona. Duas varreduras do mesmo vault não duplicam.
 //   - Na dúvida não decide: a nota fica como está e a próxima varredura resolve.
-import { createHash } from 'crypto'
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
@@ -16,7 +15,7 @@ import { noteTime, scanVault, type ScannedFile } from '@/builder/scanner'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
 import { isGone, isHistoryNote } from '@/lib/history-capture'
 import {
-  HistoryUnavailable, historyFile, withHistory, type HistoryDb, type LiveNote, type NoteStat,
+  HistoryUnavailable, hashOf, historyFile, withHistory, type HistoryDb, type LiveNote, type NoteStat,
 } from '@/lib/history-store'
 import { foldKey } from '@/lib/nfc'
 import { onRebuildRequested } from '@/lib/rebuild'
@@ -292,7 +291,7 @@ async function sweep(vault: VaultConfig, now: () => number): Promise<{ result: S
       comments.set(note.path, note.stat)
       continue
     }
-    const read: ReadNote = { ...note, bytes, hash: createHash('sha256').update(bytes).digest('hex') }
+    const read: ReadNote = { ...note, bytes, hash: hashOf(bytes) }
     if (!known.has(note.path) && (missingFolds.has(foldKey(note.path)) || missingHashes.has(read.hash))) {
       appeared.push(read)
       continue

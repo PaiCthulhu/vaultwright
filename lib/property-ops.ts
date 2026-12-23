@@ -1383,14 +1383,23 @@ export async function operationBlocksConfig(
 async function busyRefusal(slug: string, self?: Slot): Promise<{ code: RefusalCode } | null> {
   const slot = state().slots.get(slug)
   if (slot?.running && slot !== self) return { code: 'running' }
+  const code = await pendingRefusal(slug)
+  return code && { code }
+}
+
+/**
+ * A pendência em disco: `'running'` = de outro processo, vivo; `'pending'` = parada, ou que não se
+ * lê. Dentro da fila do vault é só ela que conta: uma reserva deste processo está atrás na fila.
+ */
+export async function pendingRefusal(slug: string): Promise<'running' | 'pending' | null> {
   try {
     const read = await readPending(slug)
     if (read.kind === 'none') return null
-    if (read.kind === 'ok' && read.pending.owner !== state().id && !isStale(read.pending)) return { code: 'running' }
+    if (read.kind === 'ok' && read.pending.owner !== state().id && !isStale(read.pending)) return 'running'
   } catch {
-    // Presa além das tentativas: nenhuma operação nova começa por cima dela.
+    // Presa além das tentativas: nada começa por cima dela.
   }
-  return { code: 'pending' }
+  return 'pending'
 }
 
 async function buildPreview(a: Analysis, op: PropertyOp, busy: { code: RefusalCode } | null): Promise<{ preview: OpPreview; plan?: OpPlan }> {

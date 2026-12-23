@@ -86,6 +86,9 @@ export interface HistoryDb {
   deleted(): { path: string; at: number; versionId: number }[]
 }
 
+/** O hash com que o conteúdo é guardado. */
+export const hashOf = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
+
 /** O histórico não pôde ser aberto, lido ou gravado. A mensagem não traz caminho; a causa pode trazer. */
 export class HistoryUnavailable extends Error {
   constructor(cause: unknown) {
@@ -484,7 +487,7 @@ function createApi(db: Database.Database): HistoryDb {
   }
 
   const saveBlob = (bytes: Buffer): string => {
-    const hash = createHash('sha256').update(bytes).digest('hex')
+    const hash = hashOf(bytes)
     if (!hasBlob.get(hash)) addBlob.run(hash, deflateSync(bytes))
     return hash
   }

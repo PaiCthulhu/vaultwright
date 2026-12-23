@@ -35,6 +35,17 @@ export async function overLocks<T>(op: () => Promise<T>): Promise<T> {
   return op()
 }
 
+// Bytes de um arquivo; `null` se ele sumiu. Insiste enquanto o Windows o segura (antivírus,
+// indexador, o Obsidian salvando), como a troca faz.
+export async function readBytes(abs: string): Promise<Buffer | null> {
+  try {
+    return await overLocks(() => fsp.readFile(abs))
+  } catch (e) {
+    if (codeOf(e) === 'ENOENT') return null
+    throw e
+  }
+}
+
 // Temporário na mesma pasta: começa com ponto e não termina em `.md`, então nem o scanner
 // nem o Obsidian o tomam por nota.
 export const tempPath = (file: string): string =>
