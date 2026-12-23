@@ -241,8 +241,13 @@ class Draft implements MutableTypes {
  * do zero (até `MAX_VAULTWRIGHT_ATTEMPTS`; depois, 409). Devolve true quando gravou; sem
  * mudança de verdade, nada se grava e volta false. Arquivo ausente: cria `.obsidian/` e o
  * arquivo. Malformado ou ilegível é `PropertyError` 503. Quem chama já está no `withVaultLock`.
+ * `onReplace` recebe os bytes trocados (null = arquivo ausente) e os gravados.
  */
-export async function updateObsidianTypes(vaultPath: string, mutate: (t: MutableTypes) => void): Promise<boolean> {
+export async function updateObsidianTypes(
+  vaultPath: string,
+  mutate: (t: MutableTypes) => void,
+  onReplace?: (before: Buffer | null, after: Buffer) => void,
+): Promise<boolean> {
   const abs = path.join(vaultPath, DIR, FILE)
 
   for (let attempt = 0; attempt < MAX_VAULTWRIGHT_ATTEMPTS; attempt++) {
@@ -268,10 +273,12 @@ export async function updateObsidianTypes(vaultPath: string, mutate: (t: Mutable
       }
       await checkPlainPaths(vaultPath)
       // Outro escritor criou o arquivo no meio: recomeça e passa a ler o dele.
-      if (await writeNewFile(abs, bytes)) return true
+      if (!(await writeNewFile(abs, bytes))) continue
+    } else if (!(await replaceFileIfUnchanged(abs, bytes, snap.bytes, () => obsidianTypesHooks.beforeCommit(abs)))) {
       continue
     }
-    if (await replaceFileIfUnchanged(abs, bytes, snap.bytes, () => obsidianTypesHooks.beforeCommit(abs))) return true
+    onReplace?.(snap.bytes, bytes)
+    return true
   }
   throw new PropertyError(409, TYPES_CHANGED)
 }

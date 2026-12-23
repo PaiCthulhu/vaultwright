@@ -89,6 +89,7 @@ import {
 } from '@/lib/property-pending'
 import { MAX_EDIT_ATTEMPTS, readPropertyConfig } from '@/lib/property-store'
 import { captured, flushCaptures } from '@/lib/history-capture'
+import { CONFIG_FILE, TYPES_FILE, newRecord, operationHistory, type OnReplace, type OperationHistory } from '@/lib/operation-history'
 import { scannedVaultFile } from '@/lib/pending-page'
 import { runRebuild, type RebuildResult } from '@/lib/rebuild'
 import { CONFIG_CHANGED, OPTION_EXISTS, decodeUtf8, optionList, readVaultwright, updateVaultwright } from '@/lib/vaultwright-store'
@@ -1254,6 +1255,7 @@ async function readNote(
 type NoteOutcome = { kind: 'same' } | { kind: 'written' } | { kind: 'fail'; reason: string; detail?: string }
 
 interface NoteContext extends RunContext {
+  history: OperationHistory
   /** O que a rodada interrompida tinha registrado (`PendingOperation.writing`). */
   done: Map<string, Done>
   /** Registra na pendência a nota que vai ser escrita; `false` = não gravou, e a nota não se escreve. */
@@ -1267,14 +1269,16 @@ async function applyToNote(ctx: NoteContext, p: string): Promise<NoteOutcome> {
       const note = await readNote(ctx.vault.path, p, ctx.ig)
       if ('failed' in note) return { kind: 'fail', reason: note.failed }
       const r = planNote(note.text, ctx.plan, ctx.done.get(p))
+      if (r.kind === 'same') await ctx.history.seen(note.path, note.bytes)
       if (r.kind !== 'write') return r
       if (r.value !== undefined && !(await ctx.recordWrite(p, r.value))) {
         return { kind: 'fail', reason: 'pending-not-saved' satisfies FailureCode }
       }
       const content = Buffer.from(r.text, 'utf8')
       const write = () => replaceFileIfUnchanged(note.abs, content, note.bytes, () => opHooks.beforeCommit(p))
-      const replaced = await captured(ctx.vault.path, note.path, note.bytes, content, meta, write, 'later')
+      const replaced = await captured(ctx.vault.path, note.path, note.bytes, content, meta, write, 'later', ctx.history.lose)
       if (replaced) {
+        ctx.history.wrote(note.path)
         state().noteWrites.set(path.resolve(ctx.vault.path), Date.now())
         return { kind: 'written' }
       }
@@ -1681,7 +1685,9 @@ function blockCites(block: string, key: string): boolean {
   })
 }
 
-async function rewriteBaseFile(vault: VaultConfig, base: string, edit: (text: string) => { ok: true; text: string } | { ok: false }): Promise<void> {
+async function rewriteBaseFile(
+  vault: VaultConfig, base: string, edit: (text: string) => { ok: true; text: string } | { ok: false }, onReplace: OnReplace,
+): Promise<void> {
   const abs = path.join(vault.path, ...base.split('/'))
   for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
     let bytes: Buffer
@@ -1700,19 +1706,20 @@ async function rewriteBaseFile(vault: VaultConfig, base: string, edit: (text: st
     const r = edit(text)
     if (!r.ok) throw new PropertyError(422, BASE_UNSAFE)
     if (r.text === text) return
-    if (await replaceFileIfUnchanged(abs, Buffer.from(r.text, 'utf8'), bytes)) return
+    const content = Buffer.from(r.text, 'utf8')
+    if (await replaceFileIfUnchanged(abs, content, bytes)) {
+      onReplace(bytes, content)
+      return
+    }
   }
   throw new PropertyError(409, BASE_CHANGED)
 }
-
-const TYPES_FILE = '.obsidian/types.json'
-const CONFIG_FILE = '.vaultwright/properties.json'
 
 /** A falha é de um arquivo de configuração (o `.base`, o `types.json`, o `.vaultwright`), não de uma nota? */
 export const isConfigFailure = (status: Pick<OpStatus, 'base'>, failure: { path: string }): boolean =>
   failure.path === status.base || failure.path === TYPES_FILE || failure.path === CONFIG_FILE
 
-type ConfigContext = Omit<RunContext, 'pending' | 'slot'> & { base: string }
+type ConfigContext = Omit<RunContext, 'pending' | 'slot'> & { base: string; history: OperationHistory }
 /** `transient`: passa sozinha, então vale tentar de novo. */
 type ConfigFailure = PendingFailure & { transient: boolean }
 
@@ -1779,7 +1786,7 @@ async function typesStep(ctx: ConfigContext, change?: (t: MutableTypes) => void)
     change?.(t)
     if (unused) t.remove(ctx.plan.key)
     left = t.get(ctx.plan.key) !== undefined
-  })
+  }, ctx.history.replaced('types'))
   if (undecided !== undefined && left) throw undecided
 }
 
@@ -1837,7 +1844,12 @@ async function applyConfig(ctx: ConfigContext, resumed = false): Promise<ConfigF
 
   if (plan.kind === 'rename' || plan.kind === 'delete') {
     await step(base, () =>
-      rewriteBaseFile(vault, base, text => (plan.kind === 'rename' ? renameBaseKey(text, plan.key, plan.to!) : removeBaseKey(text, plan.key))),
+      rewriteBaseFile(
+        vault,
+        base,
+        text => (plan.kind === 'rename' ? renameBaseKey(text, plan.key, plan.to!) : removeBaseKey(text, plan.key)),
+        ctx.history.replaced('base'),
+      ),
     )
   }
 
@@ -1900,6 +1912,7 @@ async function applyConfig(ctx: ConfigContext, resumed = false): Promise<ConfigF
       },
       undefined,
       ctx.allBases,
+      ctx.history.replaced('config'),
     )
   })
   return failures
@@ -1990,8 +2003,10 @@ async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
     if (rest.length > 0) pending.writing = rest
     else delete pending.writing
   }
+  const history = operationHistory(vault.path, pending, persist, what === 'continue')
   const noteCtx: NoteContext = {
     ...ctx,
+    history,
     done,
     recordWrite(p, value) {
       setWriting(p, { value })
@@ -2005,6 +2020,7 @@ async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
   }
   try {
     await persist()
+    await history.begin()
     const unread = ctx.unread ?? (await settleUnread(vault, pending))
     try {
       for (const p of [...pending.remaining]) {
@@ -2030,19 +2046,23 @@ async function execute(ctx: RunContext, what: string): Promise<OpStatus> {
     } finally {
       flushCaptures(vault.path)
     }
+    stopIfLost()
+    await history.files('before')
     await persist()
     stopIfLost()
     const noteFailures = [...pending.failures]
     // Continuar com a configuração já gravada não a aplica de novo.
-    const config = { ...ctx, base: pending.base }
+    const config = { ...ctx, base: pending.base, history }
     const configFailures = publicFailures(
       await (pending.configDone ? finishConfig(vault, async () => config) : applyConfig(config, what === 'continue')),
     )
+    await history.files('after')
     await persist()
     stopIfLost()
     await persist.close()
     const failures = [...noteFailures, ...configFailures]
     if (failures.length === 0) {
+      history.finish('done')
       await removePending(vault.slug)
     } else {
       pending.remaining = noteFailures.map(f => f.path)
@@ -2143,6 +2163,7 @@ export function startOperation(
       pending.notes = [...ready.notes]
       pending.remaining = [...ready.notes]
       setUnread(pending, [...ready.unread.keys()])
+      pending.history = newRecord()
       delete pending.preparing
       pending.stamp = Date.now()
       await writePending(vault.slug, pending)
@@ -2411,6 +2432,9 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
     } catch {
       // Plano que este código não lê (de outra versão, ou estragado): nada é convertido nem
       // gravado na configuração; a pendência sai e o status diz isso.
+      const history = operationHistory(vault.path, pending, async () => {}, true)
+      await history.lose()
+      history.finish('abandoned')
       await removePending(vault.slug)
       const failures = [
         { path: pending.base, reason: 'plan-unreadable' satisfies FailureCode },
@@ -2427,16 +2451,21 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
     // confere o dono antes de gravar a configuração e antes de mexer na pendência: perdida, responde
     // 409 sem gravar mais nada.
     const persist = persistQueue(vault.slug, pending)
+    const history = operationHistory(vault.path, pending, persist, true)
     const stillMine = async () => {
       if (persist.lost || !(await stillOwner(vault.slug, pending.owner))) throw new PropertyError(409, OWNERSHIP_LOST)
     }
     try {
+      await history.begin()
       await settleUnread(vault, pending)
       for (const p of pending.remaining) {
         if (persist.lost) throw new PropertyError(409, OWNERSHIP_LOST)
         // A nota gravada logo antes de uma queda ainda está em `remaining`, mas já tem a operação.
         const note = await readNote(vault.path, p, ig).catch(() => null)
-        if (note !== null && !('failed' in note) && planNote(note.text, plan, done.get(p)).kind === 'same') continue
+        if (note !== null && !('failed' in note) && planNote(note.text, plan, done.get(p)).kind === 'same') {
+          await history.seen(note.path, note.bytes)
+          continue
+        }
         const before = pending.failures.find(f => f.path === p)
         left.push(
           before === undefined
@@ -2450,14 +2479,17 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
       const context = async () => {
         const read = await runContext(vault, pending.base, plan, true)
         await stillMine()
-        return { vault, ...read, base: pending.base }
+        return { vault, ...read, base: pending.base, history }
       }
       // Com a configuração gravada, nem o que se lê para decidir a declaração velha segura a pendência.
+      const configRuns = !pending.configDone || leavesKey(plan)
+      if (configRuns) await history.files('before')
       const configFailures = !pending.configDone
         ? await applyConfig(await context(), true)
-        : leavesKey(plan)
+        : configRuns
           ? await finishConfig(vault, context)
           : []
+      if (configRuns) await history.files('after')
       const failures = [...left, ...publicFailures(configFailures)]
       // O carimbo para antes da gravação final da pendência, que não volta a ganhar um novo.
       await persist.close()
@@ -2473,6 +2505,7 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
         finishRun(vault, slot, pending, plan, 'abandon', pending.failures.length, opts.username)
         return statusOf(pending, 'incomplete')
       }
+      history.finish('abandoned')
       await removePending(vault.slug)
       finishRun(vault, slot, pending, plan, 'abandon', failures.length, opts.username)
       return { ...statusOf(pending, 'done'), failures }

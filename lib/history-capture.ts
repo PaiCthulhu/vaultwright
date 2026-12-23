@@ -106,6 +106,22 @@ function closeAll(vaultPath: string, state: VaultState): void {
   }
 }
 
+/**
+ * Roda `fn` no histórico com as regras de `captured`: na pausa nem tenta, e a falha é um aviso.
+ * `false` = nada de `fn` foi guardado.
+ */
+export function tryHistory(vaultPath: string, fn: (h: HistoryDb) => void): boolean {
+  const state = stateOf(vaultPath)
+  if (isPaused(state)) return false
+  try {
+    settled(vaultPath, state, fn)
+    return true
+  } catch (e) {
+    failed(state, e)
+    return false
+  }
+}
+
 /** Fecha no banco o que `captured(..., 'later')` deixou aberto. Nunca lança; na pausa, espera. */
 export function flushCaptures(vaultPath: string): void {
   const state = stateOf(vaultPath)
@@ -130,7 +146,7 @@ export function isGone(root: string, note: string): boolean {
 // A nota que só mudou de caixa ou de acento, e que a varredura ainda não viu com o nome novo,
 // leva o histórico junto. Depois da escrita seria tarde: o caminho novo já teria o seu. Como na
 // varredura, só vale uma candidata única.
-function followSpelling(h: HistoryDb, vaultPath: string, note: string): void {
+export function followSpelling(h: HistoryDb, vaultPath: string, note: string): void {
   if (h.last(note)) return
   const old = h.live().filter(n => sameKey(n.path, note) && isGone(vaultPath, n.path))
   if (old.length === 1) h.rename(old[0].path, note)
@@ -170,6 +186,8 @@ async function writeNoted(state: VaultState, intent: number, write: () => Promis
  *
  * `close: 'later'` deixa a versão por confirmar até a captura seguinte do vault, na mesma
  * transação: numa operação em massa são metade dos commits. Quem usa chama `flushCaptures` no fim.
+ *
+ * `onMissed` roda antes de uma escrita que vai passar sem o histórico (pausa, falha, comentário).
  */
 export async function captured(
   vaultPath: string,
@@ -179,6 +197,7 @@ export async function captured(
   meta: VersionMeta,
   write: () => Promise<boolean>,
   close: 'now' | 'later' = 'now',
+  onMissed?: () => Promise<void>,
 ): Promise<boolean> {
   const state = stateOf(vaultPath)
   let intent: number | null = null
@@ -189,7 +208,10 @@ export async function captured(
       failed(state, e)
     }
   }
-  if (intent === null) return write()
+  if (intent === null) {
+    await onMissed?.()
+    return write()
+  }
   try {
     return await writeNoted(state, intent, write)
   } finally {

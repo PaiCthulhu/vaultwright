@@ -1093,6 +1093,7 @@ export function ownWriteAt(vaultPath: string): number | null {
  * 409). `expectedVersion`, quando vem, é a versão que o cliente viu: outra é 409. Sem mudança
  * nenhuma, nada se grava e volta a versão atual. Arquivo ausente: cria `.vaultwright/` e o
  * arquivo. `diskBases`, quando vem, substitui as bases do último build no casamento da entrada.
+ * `onReplace` recebe os bytes trocados (null = arquivo ausente) e os gravados.
  * Só dentro do `withVaultLock` do vault.
  */
 export async function updateVaultwright(
@@ -1101,6 +1102,7 @@ export async function updateVaultwright(
   mutate: (base: MutableBase) => void,
   expectedVersion?: string,
   diskBases?: readonly string[],
+  onReplace?: (before: Buffer | null, after: Buffer) => void,
 ): Promise<{ version: string }> {
   const abs = path.join(vault.path, DIR, FILE)
   // As bases do último build, que é o que o build usa para casar as entradas; uma operação de
@@ -1133,16 +1135,13 @@ export async function updateVaultwright(
       }
       await checkPlainPaths(vault.path)
       // Outro escritor criou o arquivo no meio: recomeça e passa a ler o dele.
-      if (await writeNewFile(abs, bytes)) {
-        recordWrite(vault.path, abs, bytes)
-        return { version: sha1(bytes) }
-      }
+      if (!(await writeNewFile(abs, bytes))) continue
+    } else if (!(await replaceFileIfUnchanged(abs, bytes, snap.bytes, () => vaultwrightHooks.beforeCommit(abs)))) {
       continue
     }
-    if (await replaceFileIfUnchanged(abs, bytes, snap.bytes, () => vaultwrightHooks.beforeCommit(abs))) {
-      recordWrite(vault.path, abs, bytes)
-      return { version: sha1(bytes) }
-    }
+    recordWrite(vault.path, abs, bytes)
+    onReplace?.(snap.bytes, bytes)
+    return { version: sha1(bytes) }
   }
   throw new PropertyError(409, CONFIG_CHANGED)
 }

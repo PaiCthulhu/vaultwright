@@ -65,6 +65,12 @@ export interface PendingOperation {
   writing?: { path: string; value: PropertyValue }[]
   /** As de `remaining` que não se leram na análise: talvez nem sejam do grupo. Continuar as confere antes. */
   unread?: string[]
+  /**
+   * O que o histórico precisa saber de todas as rodadas (`lib/operation-history.ts`): os caminhos do
+   * disco das notas gravadas, sem `.md`, e se alguma gravação pode ter passado sem ele. Ausente numa
+   * pendência gravada antes do campo.
+   */
+  history?: { written: string[]; lost?: true }
   /** O início ainda confere as notas: nada foi gravado no vault, e o plano está vazio. */
   preparing?: true
   /** Instância de processo dona da operação. */
@@ -113,6 +119,8 @@ function parsePending(text: string): PendingOperation | null {
     (x.writing === undefined ||
       (Array.isArray(x.writing) && x.writing.every(w => isRecord(w) && typeof w.path === 'string' && isPropertyValue(w.value)))) &&
     (x.unread === undefined || isStringList(x.unread)) &&
+    (x.history === undefined ||
+      (isRecord(x.history) && isStringList(x.history.written) && (x.history.lost === undefined || x.history.lost === true))) &&
     (x.preparing === undefined || x.preparing === true) &&
     typeof x.owner === 'string' &&
     typeof x.stamp === 'number' &&

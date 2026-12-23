@@ -585,11 +585,11 @@ describe('operação em massa', () => {
     expect(db.calls).toBe(1)
   })
 
-  it('N notas gravadas custam N + 1 transações', async () => {
+  it('N notas gravadas custam N + 5 transações: o fecho da última e as 4 do registro da operação', async () => {
     db.calls = 0
     await start()
     await operationDone('v')
-    expect(db.calls).toBe(NOTES.length + 1)
+    expect(db.calls).toBe(NOTES.length + 5)
   })
 
   it('a rodada que lança também fecha a última nota gravada', async () => {
