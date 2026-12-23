@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   OPS_ERROR_KEYS, POLL_FAST_FOR_MS, POLL_FAST_MS, POLL_SLOW_MS, fetchBaseConfig, fetchOperation,
-  patchBaseConfig, previewOp, previewResume, resumeOp, startOp, watchOperation,
+  patchBaseConfig, previewOp, previewResume, previewUndo, resumeOp, startOp, startUndo, statusOf, watchOperation,
 } from '../../lib/property-ops-client'
 import { en } from '../../lib/i18n/en'
 import { ptBR } from '../../lib/i18n/pt-BR'
@@ -426,5 +426,98 @@ describe('429', () => {
 
     expect(fn).toHaveBeenCalledTimes(6)
     expect(onWait.mock.calls).toEqual([[true], [false], [true], [false], [true], [false]])
+  })
+})
+
+describe('desfazer', () => {
+  const OP = '11111111-1111-4111-8111-111111111111'
+  const UNDO: Record<string, unknown> = {
+    id: OP, base: 'Notes/My Base.base', op: { kind: 'delete', key: 'x' }, username: 'ana', at: 1798007728953,
+    whole: 2, keys: 0, kept: 1, keptNotes: [{ path: 'Games/N2', reason: 'key-edited' }], deleted: 0, done: 0, failing: 0,
+    files: [{ file: 'types', result: 'back' }, { file: 'config', result: 'kept', reason: 'notes', partial: true, dropsSettings: true }],
+  }
+  const BLOCK = { id: 'op-2', base: 'B.base', op: { kind: 'create', key: 'mood', format: 'text' }, username: 'ana', at: 1 }
+
+  it('prévia e pedido: endereço, corpo e sem seguir redirecionamento', async () => {
+    const status = { ...STATUS, undoOf: OP, back: 0, kept: 0, keptNotes: [], deleted: 0, files: [] }
+    const fn = mockFetch([200, UNDO], [202, status])
+    expect(await previewUndo('my vault', 'a&b')).toEqual({ ok: true, data: UNDO })
+    expect(await startUndo('my vault', OP)).toEqual({ ok: true, data: status })
+    expect(callOf(fn, 0)[0]).toBe('/api/vault/my%20vault/property-ops/undo?id=a%26b')
+    expect(callOf(fn, 0)[1].method).toBeUndefined()
+    expect(callOf(fn, 1)[0]).toBe('/api/vault/my%20vault/property-ops/undo')
+    expect(JSON.parse(callOf(fn, 1)[1].body as string)).toEqual({ id: OP })
+    for (const i of [0, 1]) expect(callOf(fn, i)[1].redirect).toBe('manual')
+  })
+
+  it('a recusa da prévia traz a operação que vem antes; op ilegível vira null', async () => {
+    mockFetch(
+      [200, { ...UNDO, refusal: { code: 'not-latest', blockedBy: BLOCK } }],
+      [200, { ...UNDO, op: {}, refusal: { code: 'not-latest', blockedBy: { ...BLOCK, op: null } } }],
+      [200, { ...UNDO, refusal: { code: 'not-latest', blockedBy: { id: 3 } } }],
+    )
+    expect(await previewUndo('v', OP)).toMatchObject({ ok: true, data: { refusal: { code: 'not-latest', blockedBy: BLOCK } } })
+    expect(await previewUndo('v', OP)).toMatchObject({ ok: true, data: { op: null, refusal: { blockedBy: { id: 'op-2', op: null } } } })
+    expect(await previewUndo('v', OP)).toMatchObject({ ok: true, data: { refusal: { code: 'not-latest' } } })
+  })
+
+  it('prévia sem forma: erro genérico', async () => {
+    const bad = [
+      { ...UNDO, whole: '2' }, { ...UNDO, keptNotes: [{ path: 1, reason: 'x' }] }, { ...UNDO, files: {} },
+      { ...UNDO, at: undefined }, { ...UNDO, refusal: 'x' }, null,
+    ]
+    mockFetch(...bad.map(b => [200, b] as [number, unknown]))
+    for (const b of bad) {
+      expect(await previewUndo('v', OP), JSON.stringify(b)).toMatchObject({ ok: false, errorKey: 'propertyOps.error.generic' })
+    }
+  })
+
+  it('cada recusa tem a sua chave', async () => {
+    const cases: [number, unknown, string][] = [
+      [409, { code: 'not-undoable' }, 'not-undoable'], [409, { code: 'not-latest', blockedBy: BLOCK }, 'not-latest'],
+      [409, { code: 'running' }, 'running'], [409, { code: 'pending' }, 'pending'],
+      [404, { code: 'no-operation' }, 'no-operation'], [404, {}, 'gone'],
+      [403, { code: 'disabled' }, 'disabled'], [403, {}, 'forbidden'],
+      [503, { code: 'unavailable' }, 'history'], [503, {}, 'unavailable'],
+    ]
+    mockFetch(...cases.map(([status, body]) => [status, body] as [number, unknown]))
+    for (const [status, body, key] of cases) {
+      const r = await startUndo('v', OP)
+      expect(r).toMatchObject({ ok: false, status, errorKey: 'propertyOps.error.' + key })
+      if (key === 'not-latest') expect(r).toMatchObject({ blockedBy: BLOCK })
+      else expect(r, JSON.stringify(body)).not.toHaveProperty('blockedBy')
+    }
+  })
+
+  it('429: a prévia e o pedido reenviam o mesmo', async () => {
+    vi.useFakeTimers()
+    const busy = [429, { retryAfterMs: 500 }] as [number, unknown]
+    const fn = mockFetch(busy, [200, UNDO], busy, [202, STATUS])
+    const onWait = vi.fn()
+    const preview = previewUndo('v', OP, { onWait })
+    await vi.advanceTimersByTimeAsync(600)
+    expect((await preview).ok).toBe(true)
+    const start = startUndo('v', OP, { onWait })
+    await vi.advanceTimersByTimeAsync(600)
+    expect((await start).ok).toBe(true)
+    expect(callOf(fn, 1)).toMatchObject([callOf(fn, 0)[0], {}])
+    expect(callOf(fn, 3)[1].body).toBe(callOf(fn, 2)[1].body)
+    expect(onWait.mock.calls).toEqual([[true], [false], [true], [false]])
+  })
+
+  it('estado com op vazio, null ou de outra coisa vale, sem o op', async () => {
+    const { op: _op, ...rest } = STATUS
+    void _op
+    const undo = { ...rest, undoOf: OP, back: 1, kept: 0, keptNotes: [], deleted: 0, files: [] }
+    const ops = [{}, null, { a: 1 }, { kind: 'rename', key: 'x' }, { kind: 'rename-option', key: 'x', to: 'y' }]
+    mockFetch(...ops.map(op => [200, { ...undo, op }] as [number, unknown]))
+    for (const op of ops) expect(await fetchOperation('v'), JSON.stringify(op)).toEqual({ ok: true, data: undo })
+    expect(statusOf({ ...undo, op: {} } as never)).toEqual(undo)
+  })
+
+  it('estado com campo do desfazer sem forma: erro genérico', async () => {
+    const bad = [{ undoOf: 1 }, { undoable: 'sim' }, { back: '1' }, { kept: null }, { keptNotes: [1] }, { files: [{ file: 'base' }] }, { deleted: [] }]
+    mockFetch(...bad.map(b => [200, { ...STATUS, ...b }] as [number, unknown]))
+    for (const b of bad) expect(await fetchOperation('v'), JSON.stringify(b)).toMatchObject({ ok: false })
   })
 })

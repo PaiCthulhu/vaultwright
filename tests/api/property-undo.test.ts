@@ -176,7 +176,7 @@ describe('quem pode', () => {
     const id = await run()
     v.vault.manageProperties = false
     for (const r of [await see(id), await undoIt(id), await post(undo, null, { raw: '{' })]) {
-      expect([r.status, r.json]).toEqual([403, { error: 'A gestão de propriedades está desligada neste vault' }])
+      expect([r.status, r.json]).toEqual([403, { error: 'A gestão de propriedades está desligada neste vault', code: 'disabled' }])
     }
     expect((await versions())[0].operation).toEqual({ id, op: RENAME, notes: 3, undoable: false })
   })

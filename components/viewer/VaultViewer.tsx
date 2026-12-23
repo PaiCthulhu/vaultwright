@@ -19,7 +19,7 @@ import type { TreeNode } from '@/lib/vault-tree'
 import type { VaultConfig } from '@/types'
 import type { HtmlSegment } from '@/lib/parse-html-segments'
 import type { TocEntry } from '@/lib/toc'
-import type { OpStatus } from '@/lib/property-ops'
+import type { OpStatusReply } from '@/lib/property-ops-api'
 import { pageCssClasses } from '@/lib/css-classes'
 
 interface VaultViewerProps {
@@ -44,7 +44,7 @@ interface VaultViewerProps {
   // tem. Também fora do `page`.
   canManageProperties?: boolean
   // A operação de estrutura do vault, lida no servidor só para quem gerencia, numa nota de base.
-  propertyOperation?: OpStatus
+  propertyOperation?: OpStatusReply
 }
 
 export function VaultViewer({

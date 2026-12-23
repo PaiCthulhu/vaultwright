@@ -25,7 +25,7 @@ export const MAX_KEY_CHARS = 1000
 export async function manageSession(slug: string): Promise<VaultSession | NextResponse> {
   const session = await editorSession(slug)
   if (session instanceof NextResponse) return session
-  if (session.vault.manageProperties !== true) return json({ error: REFUSAL_MESSAGES.disabled }, 403)
+  if (session.vault.manageProperties !== true) return json({ error: REFUSAL_MESSAGES.disabled, code: 'disabled' }, 403)
   return session
 }
 
