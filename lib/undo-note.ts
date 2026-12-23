@@ -26,7 +26,6 @@ import {
   renameFrontmatterKey,
   splitScalar,
 } from '@/lib/frontmatter-structure'
-import { withinLimits } from '@/lib/history-view'
 import { findKey, nfc, sameKey } from '@/lib/nfc'
 import type { OpPlan } from '@/lib/property-ops'
 import { decodeUtf8 } from '@/lib/vaultwright-store'
@@ -74,7 +73,6 @@ function readNote(bytes: Buffer): Note | null {
   }
   const read = readFrontmatterData(text)
   if (!read.ok) return read.reason === 'no-frontmatter' ? { text, data: {}, model: null, hasFrontmatter: false } : null
-  if (!withinLimits(read.data)) return null
   const model = readFrontmatterModel(text)
   return { text, data: read.data, model: model.ok ? model.model : null, hasFrontmatter: true }
 }

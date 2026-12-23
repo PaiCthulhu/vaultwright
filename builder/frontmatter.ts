@@ -77,6 +77,41 @@ export function frontmatterTooHeavy(content: string): boolean {
   return false
 }
 
+// Limites do frontmatter com os aliases do YAML expandidos: valores e caracteres. Aliases aninhados
+// crescem exponencialmente (poucas centenas de bytes dão bilhões de itens), e isto roda no servidor.
+// Uma nota de verdade fica muito abaixo.
+const MAX_VALUES = 20_000
+const MAX_CHARS = 1_000_000
+
+// O valor, expandido, cabe nos limites? Percorre sem copiar nada e para no limite; um alias que
+// aponta para si mesmo também chega a ele. Vem depois do `frontmatterTooHeavy`, que limita o que o
+// próprio parser expande: aqui se limita o que se expande ao ler o resultado. Dentro do
+// servidor, comparar, resumir, serializar e montar as linhas só recebem um frontmatter que passou aqui.
+export function withinLimits(root: unknown): boolean {
+  let values = 0
+  let chars = 0
+  const stack: unknown[] = [root]
+  while (stack.length > 0) {
+    const v = stack.pop()
+    values++
+    if (typeof v === 'string') chars += v.length
+    else if (ArrayBuffer.isView(v)) values += v.byteLength // `!!binary`: cada byte vira um valor
+    else if (typeof v === 'object' && v !== null) {
+      const keys = Array.isArray(v) ? null : Object.keys(v)
+      // Antes de empilhar: a pilha também não passa do limite.
+      if (values + stack.length + (keys ?? (v as unknown[])).length > MAX_VALUES) return false
+      if (keys) {
+        for (const k of keys) {
+          chars += k.length
+          stack.push((v as Record<string, unknown>)[k])
+        }
+      } else for (const item of v as unknown[]) stack.push(item)
+    }
+    if (values > MAX_VALUES || chars > MAX_CHARS) return false
+  }
+  return true
+}
+
 export function extractFrontmatter(content: string, filenameTitle: string): FrontmatterResult {
   try {
     const { data, content: body } = parseYamlFrontmatter(content)

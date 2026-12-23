@@ -1112,6 +1112,14 @@ describe('erros', () => {
     expect(read()).toBe(text)
   })
 
+  it('nota grande comum (60 mil caracteres, 10 mil itens, alguns aliases) continua editável', async () => {
+    const text = NOTE_TEXT.replace('status: ok', `status: ok\nlonga: [${Array(10_000).fill('abcd').join(',')}]\nx: &x [p, q]\ny: *x\ntexto: "${'t'.repeat(9_000)}"`)
+    write(`${NOTE}.md`, text)
+    const res = await edit('status', 'novo', 'ok')
+    expect(res.status).toBe(200)
+    expect(read()).toBe(text.replace('status: ok', 'status: "novo"'))
+  })
+
   it('nota que não é UTF-8: 422, sem gravar', async () => {
     const latin1 = Buffer.from('---\nstatus: ok\ntitulo: caf\xe9\n---\n', 'latin1')
     write(`${NOTE}.md`, latin1)

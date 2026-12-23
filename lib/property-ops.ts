@@ -35,7 +35,7 @@ import type { VaultConfig } from '@/types'
 import type { PropertyType, PropertyValue } from '@/builder/types'
 import type { BaseNote } from '@/builder/base-filter'
 import { baseTester, resolveBases, type BaseGroup } from '@/builder/bases'
-import { extractFrontmatter, frontmatterTooHeavy } from '@/builder/frontmatter'
+import { extractFrontmatter, frontmatterTooHeavy, withinLimits } from '@/builder/frontmatter'
 import { isInCommentsFolder, noteFamilyFields, resolveFamilies } from '@/builder/note-family'
 import { compareText, imageTarget, isHiddenProperty, valueCitesImage } from '@/builder/plugins/properties'
 import {
@@ -512,7 +512,7 @@ export interface VaultNote {
   block?: string
   /** A nota não pôde ser lida: o motivo (`note-unreadable`, com o código do sistema). `bytes` e `frontmatter` vêm vazios. */
   unread?: Unread
-  /** Frontmatter pesado demais para o parser: `frontmatter` vem vazio, e as propriedades não se sabem. */
+  /** Frontmatter pesado demais (`frontmatterTooHeavy`, `withinLimits`): `frontmatter` vem vazio, e as propriedades não se sabem. */
   heavy?: true
 }
 
@@ -534,8 +534,8 @@ const BLOCK_RE = /^\uFEFF?---[^\n]*\n([\s\S]*?)(?:\n---|$)/
 /** O frontmatter de uma nota como `vaultNotes` o dá. */
 export function noteFields(bytes: Buffer, title: string): Pick<VaultNote, 'frontmatter' | 'block' | 'heavy'> {
   const raw = bytes.toString('utf8').replace(/\r\n/g, '\n')
-  if (frontmatterTooHeavy(raw)) return { frontmatter: {}, block: BLOCK_RE.exec(raw)?.[1] ?? '', heavy: true }
-  const { frontmatter } = extractFrontmatter(raw, title)
+  const frontmatter = frontmatterTooHeavy(raw) ? null : extractFrontmatter(raw, title).frontmatter
+  if (!frontmatter || !withinLimits(frontmatter)) return { frontmatter: {}, block: BLOCK_RE.exec(raw)?.[1] ?? '', heavy: true }
   const block = Object.keys(frontmatter).length === 0 ? BLOCK_RE.exec(raw)?.[1] : undefined
   return { frontmatter, ...(block !== undefined ? { block } : {}) }
 }

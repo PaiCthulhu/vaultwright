@@ -674,6 +674,15 @@ describe('frontmatter pesado demais', () => {
     expect(insertFrontmatterKey(heavy, 'nova', { type: 'text', value: 'x' }, null)).toEqual({ ok: false, reason: 'too-heavy' })
   })
 
+  it('o que se expande depois de lido, ou cita a si mesmo, também não segue adiante', () => {
+    const levels = Array.from({ length: 5 }, (_, i) => `a${i + 1}: &a${i + 1} [*a${i}, *a${i}, *a${i}, *a${i}]`).join('\n')
+    for (const yaml of [`a0: &a0 [${'z,'.repeat(100)}z]\n${levels}`, 'r: &r [*r]', 'm: &m {x: *m}']) {
+      expect(readFrontmatterData(`---\n${yaml}\n---\n`)).toEqual({ ok: false, reason: 'too-heavy' })
+    }
+    // Uma lista não é mapa, por maior que seja.
+    expect(readFrontmatterData(`---\n[${'z,'.repeat(25_000)}z]\n---\n`)).toEqual({ ok: false, reason: 'not-a-map' })
+  })
+
   it('uma edição não deixa a nota pesada demais, e diz por quê', () => {
     const value = 'um *b* '.repeat(21).trim()
     expect(editFrontmatterValue('---\nstatus: ok\n---\n', 'status', { type: 'text', value })).toEqual({ ok: false, reason: 'too-heavy' })

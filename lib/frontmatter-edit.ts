@@ -2,7 +2,7 @@
 // novo. Só as linhas da chave mudam: o resto do arquivo (as outras chaves, comentários YAML,
 // ordem, aspas, CRLF, BOM e corpo) fica byte a byte. Quando o módulo não consegue garantir
 // isso, recusa com o motivo; nunca reescreve "o melhor possível". Puro: não toca em disco.
-import { frontmatterTooHeavy, parseYamlFrontmatter } from '@/builder/frontmatter'
+import { frontmatterTooHeavy, parseYamlFrontmatter, withinLimits } from '@/builder/frontmatter'
 import { LIST_PROPERTY_TYPES, normalizePropertyValue } from '@/builder/property-types'
 import type { PropertyType, PropertyValue } from '@/builder/types'
 
@@ -109,8 +109,8 @@ export function isPlainMap(x: unknown): x is Record<string, unknown> {
 }
 
 /**
- * Lê o frontmatter como o builder (só YAML), menos o pesado demais, que não chega ao parser: isto
- * roda no servidor. O BOM sai pelo gray-matter.
+ * Lê o frontmatter como o builder (só YAML), menos o pesado demais: isto roda no servidor.
+ * O que o parser expandiria não chega a ele, e o que se expandiria depois não sai daqui. O BOM sai pelo gray-matter.
  */
 export function readFrontmatterData(text: string): FrontmatterRead {
   const lf = text.replace(/\r\n/g, '\n')
@@ -124,7 +124,8 @@ export function readFrontmatterData(text: string): FrontmatterRead {
     const message = e instanceof Error ? e.message : String(e)
     return { ok: false, reason: message.includes('duplicated mapping key') ? 'duplicate-key' : 'unreadable' }
   }
-  return isPlainMap(data) ? { ok: true, data } : { ok: false, reason: 'not-a-map' }
+  if (!isPlainMap(data)) return { ok: false, reason: 'not-a-map' }
+  return withinLimits(data) ? { ok: true, data } : { ok: false, reason: 'too-heavy' }
 }
 
 // ─── Modelo de linhas ─────────────────────────────────────────────────────────
@@ -395,7 +396,10 @@ export type EditResult = { ok: true; text: string } | { ok: false; reason: EditR
 const refuse = (reason: EditRefusal): EditResult => ({ ok: false, reason })
 
 /** A recusa de um texto novo que não conferiu: a edição pode ter deixado o frontmatter pesado demais. */
-export const refuseOutput = (out: string): EditResult => refuse(frontmatterTooHeavy(out) ? 'too-heavy' : 'verify-failed')
+export function refuseOutput(out: string): EditResult {
+  const read = readFrontmatterData(out)
+  return refuse(!read.ok && read.reason === 'too-heavy' ? 'too-heavy' : 'verify-failed')
+}
 
 // ─── Modelo do frontmatter ────────────────────────────────────────────────────
 

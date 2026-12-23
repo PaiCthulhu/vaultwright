@@ -20,7 +20,7 @@ import type { VaultConfig } from '@/types'
 import type { PageComment, PageMeta } from '@/builder/types'
 import { isInCommentsFolder, noteFamilyFields, parentRef } from '@/builder/note-family'
 import { commentTime, toPageComment } from '@/builder/comments'
-import { frontmatterTooHeavy, parseYamlFrontmatter } from '@/builder/frontmatter'
+import { frontmatterTooHeavy, parseYamlFrontmatter, withinLimits } from '@/builder/frontmatter'
 import { renderComment, type CommentRenderOptions } from '@/builder/comment-render'
 import { isScannedPath } from '@/builder/scanner'
 import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
@@ -179,7 +179,7 @@ interface Note {
   abs: string
   frontmatter: Record<string, unknown>
   body: string
-  heavy?: true // frontmatter pesado demais para o parser: lido como ilegível
+  heavy?: true // frontmatter pesado demais: lido como ilegível
 }
 
 // Arquivo `.md` de uma nota do vault pelo caminho sem extensão, sem ler o conteúdo; `null`
@@ -213,16 +213,18 @@ function readNote(abs: string, notePath: string): Note | null {
 
 // Lê como o builder lê (CRLF → LF, frontmatter só em YAML pelo `parseYamlFrontmatter`,
 // corpo com trim). Frontmatter ilegível (YAML quebrado, outro motor) ou que não é um mapa
-// vira `{}` com o arquivo inteiro como corpo, como no `extractFrontmatter`. O pesado demais também,
-// sem chegar ao parser. O build ainda o lê, então quem diz se a nota aceita comentário é a página
+// vira `{}` com o arquivo inteiro como corpo, como no `extractFrontmatter`. O pesado demais também
+// (sem chegar ao parser, ou sem que o que ele leu siga adiante). O build ainda o lê, então quem diz se a nota aceita comentário é a página
 // dela no build: um comentário pesado não tem página, e não vira mãe de ninguém.
 function parseNote(text: string, abs: string, notePath: string): Note {
   const raw = text.replace(/\r\n/g, '\n')
-  if (frontmatterTooHeavy(raw)) return { path: notePath, abs, frontmatter: {}, body: raw.trim(), heavy: true }
+  const heavy: Note = { path: notePath, abs, frontmatter: {}, body: raw.trim(), heavy: true }
+  if (frontmatterTooHeavy(raw)) return heavy
   try {
     const parsed = parseYamlFrontmatter(raw)
     const data: unknown = parsed.data
     if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error('frontmatter não é um mapa')
+    if (!withinLimits(data)) return heavy
     return { path: notePath, abs, frontmatter: data as Record<string, unknown>, body: parsed.content.trim() }
   } catch {
     return { path: notePath, abs, frontmatter: {}, body: raw.trim() }
