@@ -2,7 +2,7 @@
 // novo. Só as linhas da chave mudam: o resto do arquivo (as outras chaves, comentários YAML,
 // ordem, aspas, CRLF, BOM e corpo) fica byte a byte. Quando o módulo não consegue garantir
 // isso, recusa com o motivo; nunca reescreve "o melhor possível". Puro: não toca em disco.
-import { parseYamlFrontmatter } from '@/builder/frontmatter'
+import { frontmatterTooHeavy, parseYamlFrontmatter } from '@/builder/frontmatter'
 import { LIST_PROPERTY_TYPES, normalizePropertyValue } from '@/builder/property-types'
 import type { PropertyType, PropertyValue } from '@/builder/types'
 
@@ -100,7 +100,7 @@ export const BOM = '\uFEFF'
 
 export type FrontmatterRead =
   | { ok: true; data: Record<string, unknown> }
-  | { ok: false; reason: 'no-frontmatter' | 'unreadable' | 'duplicate-key' | 'not-a-map' }
+  | { ok: false; reason: 'no-frontmatter' | 'too-heavy' | 'unreadable' | 'duplicate-key' | 'not-a-map' }
 
 export function isPlainMap(x: unknown): x is Record<string, unknown> {
   if (typeof x !== 'object' || x === null || Array.isArray(x)) return false
@@ -108,11 +108,15 @@ export function isPlainMap(x: unknown): x is Record<string, unknown> {
   return proto === Object.prototype || proto === null
 }
 
-/** Lê o frontmatter como o builder (só YAML). O BOM sai pelo gray-matter. */
+/**
+ * Lê o frontmatter como o builder (só YAML), menos o pesado demais, que não chega ao parser: isto
+ * roda no servidor. O BOM sai pelo gray-matter.
+ */
 export function readFrontmatterData(text: string): FrontmatterRead {
   const lf = text.replace(/\r\n/g, '\n')
   const bare = lf.startsWith(BOM) ? lf.slice(1) : lf
   if (!bare.startsWith('---') || bare.startsWith('----')) return { ok: false, reason: 'no-frontmatter' }
+  if (frontmatterTooHeavy(lf)) return { ok: false, reason: 'too-heavy' }
   let data: unknown
   try {
     data = parseYamlFrontmatter(lf).data
@@ -377,6 +381,7 @@ function verifyEdit(before: string, after: string, data: Record<string, unknown>
 
 export type EditRefusal =
   | 'no-frontmatter'
+  | 'too-heavy'
   | 'unreadable'
   | 'duplicate-key'
   | 'not-a-map'
@@ -388,6 +393,9 @@ export type EditRefusal =
 export type EditResult = { ok: true; text: string } | { ok: false; reason: EditRefusal }
 
 const refuse = (reason: EditRefusal): EditResult => ({ ok: false, reason })
+
+/** A recusa de um texto novo que não conferiu: a edição pode ter deixado o frontmatter pesado demais. */
+export const refuseOutput = (out: string): EditResult => refuse(frontmatterTooHeavy(out) ? 'too-heavy' : 'verify-failed')
 
 // ─── Modelo do frontmatter ────────────────────────────────────────────────────
 
@@ -503,5 +511,5 @@ export function editFrontmatterValue(text: string, key: string, next: EditNext):
 
   const replacement = formatLines(keyLines[at].prefix, next).map((line) => line + eol).join('')
   const out = bom + lines.slice(0, start).join('') + replacement + lines.slice(end).join('')
-  return verifyEdit(text, out, data, key, next) ? { ok: true, text: out } : refuse('verify-failed')
+  return verifyEdit(text, out, data, key, next) ? { ok: true, text: out } : refuseOutput(out)
 }

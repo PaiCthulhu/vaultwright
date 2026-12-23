@@ -91,6 +91,7 @@ export const propertyHooks: { beforeCommit: CommitHook; afterCommit: CommitHook 
 // A mensagem de cada recusa do `lib/frontmatter-edit.ts`.
 const REFUSAL_MESSAGES: Record<EditRefusal, string> = {
   'no-frontmatter': 'A nota não tem frontmatter',
+  'too-heavy': 'O frontmatter da nota é pesado demais para o app editar: texto ou aliases demais',
   unreadable: 'O frontmatter da nota não pôde ser lido',
   'duplicate-key': 'O frontmatter da nota tem chave repetida',
   'not-a-map': 'O frontmatter da nota não é um mapa de propriedades',

@@ -20,7 +20,7 @@ import type { VaultConfig } from '@/types'
 import type { PageComment, PageMeta } from '@/builder/types'
 import { isInCommentsFolder, noteFamilyFields, parentRef } from '@/builder/note-family'
 import { commentTime, toPageComment } from '@/builder/comments'
-import { parseYamlFrontmatter } from '@/builder/frontmatter'
+import { frontmatterTooHeavy, parseYamlFrontmatter } from '@/builder/frontmatter'
 import { renderComment, type CommentRenderOptions } from '@/builder/comment-render'
 import { isScannedPath } from '@/builder/scanner'
 import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
@@ -34,6 +34,7 @@ import {
 
 export const MAX_COMMENT_CHARS = 10_000
 const COMMENTS_DIR = '_comments'
+const NOT_REWRITTEN = 'O frontmatter do comentário não pôde ser regravado'
 const NAME_ATTEMPTS = 10
 // Uma cadeia de `parent` escrita à mão pode ser longa ou circular; a subida para aqui.
 const MAX_CHAIN = 50
@@ -178,6 +179,7 @@ interface Note {
   abs: string
   frontmatter: Record<string, unknown>
   body: string
+  heavy?: true // frontmatter pesado demais para o parser: lido como ilegível
 }
 
 // Arquivo `.md` de uma nota do vault pelo caminho sem extensão, sem ler o conteúdo; `null`
@@ -211,9 +213,12 @@ function readNote(abs: string, notePath: string): Note | null {
 
 // Lê como o builder lê (CRLF → LF, frontmatter só em YAML pelo `parseYamlFrontmatter`,
 // corpo com trim). Frontmatter ilegível (YAML quebrado, outro motor) ou que não é um mapa
-// vira `{}` com o arquivo inteiro como corpo, como no `extractFrontmatter`.
+// vira `{}` com o arquivo inteiro como corpo, como no `extractFrontmatter`. O pesado demais também,
+// sem chegar ao parser. O build ainda o lê, então quem diz se a nota aceita comentário é a página
+// dela no build: um comentário pesado não tem página, e não vira mãe de ninguém.
 function parseNote(text: string, abs: string, notePath: string): Note {
   const raw = text.replace(/\r\n/g, '\n')
+  if (frontmatterTooHeavy(raw)) return { path: notePath, abs, frontmatter: {}, body: raw.trim(), heavy: true }
   try {
     const parsed = parseYamlFrontmatter(raw)
     const data: unknown = parsed.data
@@ -275,6 +280,8 @@ function commentTarget(vault: VaultConfig, ig: VaultIgnore, p: string, invalidSt
   if (!safePagePath(p) || !isInCommentsFolder(p)) throw new CommentError(400, 'Caminho de comentário inválido')
   const note = findNote(vault, ig, p)
   if (!note || !isInCommentsFolder(note.path)) throw new CommentError(404, 'Comentário não encontrado')
+  // O build o mostra: um 404 no apagar faria a tela tomá-lo por apagado.
+  if (note.heavy) throw new CommentError(422, 'O frontmatter do comentário é pesado demais para o app ler')
   if (!isComment(note)) {
     throw new CommentError(
       invalidStatus,
@@ -440,8 +447,10 @@ export function editComment(
       )
     } catch (e) {
       if (e instanceof CommentError) throw e
-      throw new CommentError(422, 'O frontmatter do comentário não pôde ser regravado')
+      throw new CommentError(422, NOT_REWRITTEN)
     }
+    // As chaves extras, regravadas em bloco, podem crescer: o app não leria o que gravou.
+    if (frontmatterTooHeavy(content)) throw new CommentError(422, NOT_REWRITTEN)
     // Renderizado antes de gravar, como no criar: um render que lança deixa o arquivo como
     // estava (500 sem build).
     renderComment(input.body, opts)

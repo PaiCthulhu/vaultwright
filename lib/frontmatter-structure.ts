@@ -15,6 +15,7 @@ import {
   keyBlock,
   readFrontmatterData,
   readFrontmatterModel,
+  refuseOutput,
   sameList,
   sameYamlValue,
   scanKeyBlock,
@@ -121,7 +122,7 @@ function createFrontmatter(text: string, key: string, next: EditNext, lines: str
   const rest = text.slice(bom.length)
   const eol = /^[^\n]*\r\n/.test(rest) ? '\r\n' : '\n'
   const out = bom + `---${eol}` + lines.map((line) => line + eol).join('') + `---${eol}` + rest
-  return verifyInsert(text, out, {}, [key], key, next) ? { ok: true, text: out } : refuse('verify-failed')
+  return verifyInsert(text, out, {}, [key], key, next) ? { ok: true, text: out } : refuseOutput(out)
 }
 
 /**
@@ -158,13 +159,14 @@ export function insertFrontmatterKey(text: string, key: string, next: EditNext, 
     tries.push([blockEnd, at + 1])
   }
 
+  let out = text
   for (const [index, position] of tries) {
     const order = [...names]
     order.splice(position, 0, key)
-    const out = bom + lines.slice(0, index).join('') + chunk + lines.slice(index).join('')
+    out = bom + lines.slice(0, index).join('') + chunk + lines.slice(index).join('')
     if (verifyInsert(text, out, data, order, key, next)) return { ok: true, text: out }
   }
-  return refuse('verify-failed')
+  return refuseOutput(out)
 }
 
 // ─── Renomear, remover e duplicar ─────────────────────────────────────────────
@@ -324,12 +326,13 @@ export function duplicateFrontmatterKey(text: string, key: string, copy: string)
   const values = new Map<string, unknown>(keyLines.map((k) => [k.key, data[k.key]]))
   values.set(copy, data[key])
   // Logo depois do conteúdo do bloco; se as brancas do fim eram do valor, depois do bloco todo.
+  let out = text
   for (const cut of end < blockEnd ? [end, blockEnd] : [end]) {
     const chunk = [renamedLine(lines[start], keyLines[at].prefix, copy), ...lines.slice(start + 1, cut)].join('')
-    const out = bom + lines.slice(0, cut).join('') + chunk + lines.slice(cut).join('')
+    out = bom + lines.slice(0, cut).join('') + chunk + lines.slice(cut).join('')
     if (verifyStructure(text, out, order, values)) return { ok: true, text: out }
   }
-  return refuse('verify-failed')
+  return refuseOutput(out)
 }
 
 // ─── Texto cru de uma entrada ─────────────────────────────────────────────────
@@ -605,5 +608,5 @@ export function editListItems(
   const text2 = bom + lines.slice(0, start + 1).join('') + out.join('') + lines.slice(end).join('')
   const order = keyLines.map((k) => k.key)
   const values = new Map<string, unknown>(order.map((k) => [k, k === key ? next : data[k]]))
-  return verifyStructure(text, text2, order, values) ? { ok: true, text: text2 } : refuse('verify-failed')
+  return verifyStructure(text, text2, order, values) ? { ok: true, text: text2 } : refuseOutput(text2)
 }

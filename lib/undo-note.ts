@@ -3,7 +3,6 @@
 // na editada depois, só as chaves que a operação mudou voltam, com o texto YAML de antes, e o resto
 // sai byte a byte igual. Nada do que foi editado depois se perde: na dúvida, a nota fica como está.
 // Puro: não toca em disco nem em banco.
-import { frontmatterTooHeavy } from '@/builder/frontmatter'
 import { valueCitesImage } from '@/builder/plugins/properties'
 import { listItem } from '@/builder/property-types'
 import {
@@ -73,7 +72,6 @@ function readNote(bytes: Buffer): Note | null {
   } catch {
     return null
   }
-  if (frontmatterTooHeavy(text)) return null
   const read = readFrontmatterData(text)
   if (!read.ok) return read.reason === 'no-frontmatter' ? { text, data: {}, model: null, hasFrontmatter: false } : null
   if (!withinLimits(read.data)) return null

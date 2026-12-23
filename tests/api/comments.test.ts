@@ -48,12 +48,17 @@ vi.mock('@/lib/rebuild', async importActual => ({
 
 import { POST, PATCH, DELETE } from '@/app/api/vault/[slug]/comments/route'
 import { buildVault } from '@/builder/pipeline'
-import { extractFrontmatter } from '@/builder/frontmatter'
+import { extractFrontmatter, parseYamlFrontmatter } from '@/builder/frontmatter'
 import { commentVersion } from '@/lib/comment-version'
 import { commentHooks } from '@/lib/comment-store'
 import { renderComment } from '@/builder/comment-render'
 import { resetWriteLimit } from '@/lib/write-limit'
 
+// O parser real, espionado: o que a API de comentários lhe manda.
+vi.mock('@/builder/frontmatter', async importOriginal => {
+  const m = await importOriginal<typeof import('@/builder/frontmatter')>()
+  return { ...m, parseYamlFrontmatter: vi.fn(m.parseYamlFrontmatter) }
+})
 // O `renderComment` real, espionado: um teste o faz lançar.
 vi.mock('@/builder/comment-render', async importOriginal => {
   const m = await importOriginal<typeof import('@/builder/comment-render')>()
@@ -664,6 +669,64 @@ describe('PATCH: editar', () => {
     expect((await call('PATCH', { path: c.path, body: 'x' })).status).toBe(400)
     expect((await call('PATCH', { path: c.path, body: 'x', version: 5 })).status).toBe(400)
     expect(fm(c.path).body).toBe('v1')
+  })
+})
+
+describe('frontmatter pesado demais para o parser', () => {
+  const ALIASES = `a: &a x\nl:\n${'  - *a\n'.repeat(21)}`
+  const HEAVY_ERROR = 'O frontmatter do comentário é pesado demais para o app ler'
+  const heavyComment = (parent: string) =>
+    `---\nnote_type: comment\nparent: "[[${parent}]]"\nauthor: ana\n${ALIASES}---\ncorpo\n`
+  // Nenhum texto com os aliases chegou ao parser pela API (o build não passa por este espião).
+  const neverParsed = () => expect(vi.mocked(parseYamlFrontmatter).mock.calls.filter(([text]) => text.includes('*a'))).toEqual([])
+  beforeEach(() => {
+    vi.mocked(parseYamlFrontmatter).mockClear()
+  })
+
+  it('a mãe pesada recebe o comentário, e o build o anexa', async () => {
+    write(`${MOTHER}.md`, `---\nstatus: ok\n${ALIASES}---\nCorpo.\n`)
+    await build()
+    const c = await create(MOTHER)
+    const reply = await create(c.path)
+    neverParsed()
+    await build()
+    expect(builtPage(MOTHER).comments).toEqual([{ comment: c, replies: [reply] }])
+  })
+
+  it('um comentário pesado fora de _comments/ não é tomado por nota: 404, sem gravar', async () => {
+    write('Notas/C.md', heavyComment(MOTHER))
+    write('Notas/R.md', '---\nnote_type: comment\nparent: "[[Notas/C]]"\nauthor: ana\n---\nr\n')
+    await build()
+    const before = allFiles()
+    for (const parent of ['Notas/C', 'Notas/R']) expect((await call('POST', { parent, body: 'oi' })).status).toBe(404)
+    expect(allFiles()).toEqual(before)
+    neverParsed()
+  })
+
+  it('o arquivo pesado de _comments/ não se responde, não se edita nem se apaga, e não atrapalha os outros', async () => {
+    const p = '_comments/Notas/Minha Nota/x'
+    write(`${p}.md`, heavyComment(MOTHER))
+    expect((await call('POST', { parent: p, body: 'oi' })).status).toBe(404)
+    const patch = await call('PATCH', { path: p, body: 'novo', version: 'v' })
+    expect([patch.status, patch.json.error]).toEqual([422, HEAVY_ERROR])
+    const del = await call('DELETE', { path: p })
+    expect([del.status, del.json.error]).toEqual([422, HEAVY_ERROR])
+    expect(read(p)).toBe(heavyComment(MOTHER))
+    const c = await create(MOTHER)
+    expect((await call('PATCH', { path: c.path, body: 'novo', version: commentVersion(c) })).status).toBe(200)
+    expect((await call('DELETE', { path: c.path })).json).toEqual({ deleted: 1 })
+    neverParsed()
+  })
+
+  it('a edição não deixa o comentário pesado demais: 422, sem gravar', async () => {
+    const p = '_comments/Notas/Minha Nota/y'
+    // Regravada em bloco, a lista de itens curtos triplica de tamanho.
+    const text = `---\nnote_type: comment\nparent: "[[${MOTHER}]]"\nauthor: ana\nm: [${'z,'.repeat(12_500)}z]\n---\ncorpo\n`
+    write(`${p}.md`, text)
+    const version = commentVersion({ body: 'corpo', createdAt: null, updatedAt: null })
+    const res = await call('PATCH', { path: p, body: 'novo', version })
+    expect([res.status, res.json.error]).toEqual([422, 'O frontmatter do comentário não pôde ser regravado'])
+    expect(read(p)).toBe(text)
   })
 })
 

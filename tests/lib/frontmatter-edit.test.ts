@@ -6,6 +6,7 @@ import {
   validateEditValue,
   yamlString,
 } from '@/lib/frontmatter-edit'
+import { insertFrontmatterKey } from '@/lib/frontmatter-structure'
 import type { PropertyType, PropertyValue } from '@/builder/types'
 
 // ─── Auxiliares ───────────────────────────────────────────────────────────────
@@ -662,6 +663,24 @@ describe('editFrontmatterValue: fuzz determinístico', () => {
 })
 
 // ─── Leitura ──────────────────────────────────────────────────────────────────
+
+describe('frontmatter pesado demais', () => {
+  const heavy = `---\nstatus: ok\na: &a x\nl:\n${'  - *a\n'.repeat(21)}---\nCorpo\n`
+
+  it('não vai ao parser: a leitura, a edição e a chave nova recusam com o motivo', () => {
+    expect(readFrontmatterData(heavy)).toEqual({ ok: false, reason: 'too-heavy' })
+    expect(readFrontmatterData(heavy.replace(/\n/g, '\r\n'))).toEqual({ ok: false, reason: 'too-heavy' })
+    expect(editFrontmatterValue(heavy, 'status', { type: 'text', value: 'novo' })).toEqual({ ok: false, reason: 'too-heavy' })
+    expect(insertFrontmatterKey(heavy, 'nova', { type: 'text', value: 'x' }, null)).toEqual({ ok: false, reason: 'too-heavy' })
+  })
+
+  it('uma edição não deixa a nota pesada demais, e diz por quê', () => {
+    const value = 'um *b* '.repeat(21).trim()
+    expect(editFrontmatterValue('---\nstatus: ok\n---\n', 'status', { type: 'text', value })).toEqual({ ok: false, reason: 'too-heavy' })
+    expect(insertFrontmatterKey('---\nstatus: ok\n---\n', 'nova', { type: 'text', value }, null)).toEqual({ ok: false, reason: 'too-heavy' })
+    expect(insertFrontmatterKey('Corpo\n', 'nova', { type: 'text', value }, null)).toEqual({ ok: false, reason: 'too-heavy' })
+  })
+})
 
 describe('readFrontmatterData', () => {
   it('lê como o builder: CRLF, BOM e os motivos de recusa', () => {

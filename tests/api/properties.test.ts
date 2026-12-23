@@ -1040,6 +1040,7 @@ describe('erros', () => {
     ['chave repetida', '---\nstatus: ok\nstatus: ok\n---\n', 'O frontmatter da nota tem chave repetida'],
     ['outro motor', '---js\n{ status: "ok" }\n---\n', 'O frontmatter da nota não pôde ser lido'],
     ['lista em vez de mapa', '---\n- status\n---\n', 'O frontmatter da nota não é um mapa de propriedades'],
+    ['aliases demais', `---\nstatus: ok\na: &a x\nl:\n${'  - *a\n'.repeat(21)}---\n`, 'O frontmatter da nota é pesado demais para o app editar: texto ou aliases demais'],
   ])('frontmatter ilegível no disco (%s): 422, sem gravar', async (_, text, error) => {
     write(`${NOTE}.md`, text)
     const res = await edit('status', 'novo', 'ok')

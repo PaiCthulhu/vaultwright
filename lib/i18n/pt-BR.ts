@@ -210,6 +210,7 @@ export const ptBR: Record<string, string> = {
   'propertyOps.op.failed': 'Notas gravadas: {written}; falharam: {failed}',
   'propertyOps.op.incomplete': 'A operação parou no meio; notas gravadas até aqui: {written}',
   'propertyOps.failure.no-frontmatter': 'A nota não tem frontmatter',
+  'propertyOps.failure.too-heavy': 'O frontmatter da nota é pesado demais para o app editar: texto ou aliases demais',
   'propertyOps.failure.unreadable': 'O frontmatter da nota não pôde ser lido',
   'propertyOps.failure.duplicate-key': 'O frontmatter da nota tem chave repetida',
   'propertyOps.failure.not-a-map': 'O frontmatter da nota não é um mapa de propriedades',

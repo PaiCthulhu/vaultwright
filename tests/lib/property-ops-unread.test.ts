@@ -244,6 +244,51 @@ describe('nota do grupo que não se lê', () => {
   })
 })
 
+describe('nota com frontmatter pesado demais para o parser', () => {
+  const HEAVY = `status: todo\na: &a x\nl:\n${'  - *a\n'.repeat(21)}`
+  const failure = { path: 'Games/B', reason: 'too-heavy' }
+
+  it('é falha com o motivo, as outras seguem, e o Continuar a refaz quando ela muda', async () => {
+    v.write('Games/B.md', note(HEAVY))
+    const p = await previewOperation(v.vault, BASE, RENAME)
+    expect(p).toMatchObject({ total: 2, changed: 2, skipped: [{ reason: 'unreadable', count: 1 }] })
+    expect(p.refusal).toBeUndefined()
+    expect(await run(RENAME)).toMatchObject({ state: 'incomplete', total: 3, done: 2, failures: [failure] })
+    expect(v.read('Games/B.md')).toBe(note(HEAVY))
+    expect(v.read('Games/A.md')).toBe(note('estado: todo\n'))
+    // Ela ainda cita a chave: a declaração velha fica.
+    expect(types()).toEqual({ status: 'text', estado: 'text' })
+    expect((await resume()).failures).toEqual([failure])
+    v.write('Games/B.md', note('status: todo\n'))
+    expect((await resume()).state).toBe('done')
+    expect(v.read('Games/B.md')).toBe(note('estado: todo\n'))
+    expect(types()).toEqual({ estado: 'text' })
+  })
+
+  it('fica pesada com a operação parada: o Continuar não a lê', async () => {
+    block('Games/B.md')
+    await run(DUP)
+    release()
+    v.write('Games/B.md', note(HEAVY))
+    expect((await resume()).failures).toEqual([failure])
+    expect((await abandonOperation(v.vault)).failures).toContainEqual(failure)
+  })
+
+  it('base com filtro por propriedade: a que pode ser do grupo não some da conta', async () => {
+    v.write(BASE, 'filters:\n  and:\n    - file.inFolder("Games")\n    - status == "todo"\n')
+    v.write('Games/B.md', note(HEAVY))
+    expect((await run(DUP)).failures).toEqual([failure])
+  })
+
+  it('fora do grupo não impede criar nem renomear', async () => {
+    v.write('Other/O.md', note(HEAVY))
+    v.write('.viewerignore', 'Hidden/\n')
+    v.write('Hidden/H.md', note(HEAVY))
+    expect((await previewOperation(v.vault, BASE, { kind: 'create', key: 'mood', format: 'text' })).refusal).toBeUndefined()
+    expect(await run(RENAME)).toMatchObject({ state: 'done', total: 3, failures: [] })
+  })
+})
+
 describe('nota de fora do grupo que não se lê', () => {
   beforeEach(() => {
     v.write('Other/O.md', note('Nota: 5\n'))

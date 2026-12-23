@@ -40,9 +40,9 @@ export function parseYamlFrontmatter(content: string): matter.GrayMatterFile<str
 }
 
 // Limites do `frontmatterTooHeavy`. No pior caso medido logo abaixo deles, uma leitura leva cerca
-// de 0,6 s e 70 MB; com 256 mil caracteres seriam 2,4 s e 200 MB.
+// de 0,15 s; com 100 aliases levava 0,6 s e 70 MB.
 export const MAX_FRONTMATTER_CHARS = 64 * 1024
-export const MAX_FRONTMATTER_ALIASES = 100
+export const MAX_FRONTMATTER_ALIASES = 20
 
 // O que faz o js-yaml copiar: um alias (`*nome` onde o YAML pode ler um) e a chave de fusão (`<<`, a
 // tag `!!merge` ou uma tag literal `!<…>`, com a chave escrita de outro jeito), que copia o mapa mesmo

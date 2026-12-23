@@ -282,7 +282,7 @@ describe('renderVersion', () => {
       expect(r.ms).toBeLessThan(1_000)
     }, 60_000)
 
-  // São 3 leituras do frontmatter pesado; a pior levou 0,6 s cada uma ao medir.
+  // São 3 leituras do frontmatter pesado; a pior levou 0,15 s cada uma ao medir.
   it.each(KINDS)('logo abaixo dos limites, a pior carga continua barata: %s', kind => {
     const r = heavy(kind, MAX_FRONTMATTER_CHARS - 200, MAX_FRONTMATTER_ALIASES)
     expect(r.chars).toBeLessThanOrEqual(MAX_FRONTMATTER_CHARS)

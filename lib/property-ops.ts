@@ -35,7 +35,7 @@ import type { VaultConfig } from '@/types'
 import type { PropertyType, PropertyValue } from '@/builder/types'
 import type { BaseNote } from '@/builder/base-filter'
 import { baseTester, resolveBases, type BaseGroup } from '@/builder/bases'
-import { extractFrontmatter } from '@/builder/frontmatter'
+import { extractFrontmatter, frontmatterTooHeavy } from '@/builder/frontmatter'
 import { isInCommentsFolder, noteFamilyFields, resolveFamilies } from '@/builder/note-family'
 import { compareText, imageTarget, isHiddenProperty, valueCitesImage } from '@/builder/plugins/properties'
 import {
@@ -282,6 +282,7 @@ export type FailureCode =
 /** O texto pt-BR de cada código: o que o script imprime e a chave do mapa reverso de `failureOf`. */
 export const FAILURE_MESSAGES: Record<FailureCode, string> = {
   'no-frontmatter': 'A nota não tem frontmatter',
+  'too-heavy': 'O frontmatter da nota é pesado demais para o app editar: texto ou aliases demais',
   unreadable: 'O frontmatter da nota não pôde ser lido',
   'duplicate-key': 'O frontmatter da nota tem chave repetida',
   'not-a-map': 'O frontmatter da nota não é um mapa de propriedades',
@@ -495,9 +496,9 @@ const citesImage = (raw: unknown): boolean =>
   (typeof raw === 'string' && imageTarget(raw) !== null) ||
   (Array.isArray(raw) && raw.some(item => typeof item === 'string' && imageTarget(item) !== null))
 
-/** O motivo de uma nota que não se leu: sempre `note-unreadable`, e o código do sistema, quando há. */
+/** O motivo de uma nota que não se leu: `note-unreadable`, com o código do sistema quando há, ou `too-heavy`. */
 interface Unread {
-  reason: 'note-unreadable'
+  reason: 'note-unreadable' | 'too-heavy'
   detail?: string
 }
 
@@ -511,6 +512,8 @@ export interface VaultNote {
   block?: string
   /** A nota não pôde ser lida: o motivo (`note-unreadable`, com o código do sistema). `bytes` e `frontmatter` vêm vazios. */
   unread?: Unread
+  /** Frontmatter pesado demais para o parser: `frontmatter` vem vazio, e as propriedades não se sabem. */
+  heavy?: true
 }
 
 const READ_BATCH = 32
@@ -529,8 +532,9 @@ export function slicer(): () => Promise<void> {
 const BLOCK_RE = /^\uFEFF?---[^\n]*\n([\s\S]*?)(?:\n---|$)/
 
 /** O frontmatter de uma nota como `vaultNotes` o dá. */
-export function noteFields(bytes: Buffer, title: string): Pick<VaultNote, 'frontmatter' | 'block'> {
+export function noteFields(bytes: Buffer, title: string): Pick<VaultNote, 'frontmatter' | 'block' | 'heavy'> {
   const raw = bytes.toString('utf8').replace(/\r\n/g, '\n')
+  if (frontmatterTooHeavy(raw)) return { frontmatter: {}, block: BLOCK_RE.exec(raw)?.[1] ?? '', heavy: true }
   const { frontmatter } = extractFrontmatter(raw, title)
   const block = Object.keys(frontmatter).length === 0 ? BLOCK_RE.exec(raw)?.[1] : undefined
   return { frontmatter, ...(block !== undefined ? { block } : {}) }
@@ -568,11 +572,11 @@ function toBaseNote(n: { path: string; title: string; frontmatter: Record<string
 }
 
 // As notas que viram página e são listadas, como o pipeline do build: sem filhas e sem
-// `_comments/`. A não lida fica de fora, mas entra na conta das famílias: a aba dela continua aba.
+// `_comments/`. A não lida (e a pesada demais) fica de fora, mas entra na conta das famílias: a aba dela continua aba.
 function listedNotes(shown: readonly VaultNote[]): BaseNote[] {
   const families = resolveFamilies(shown.map(n => ({ path: n.path, title: n.title, frontmatter: n.frontmatter })))
   return shown
-    .filter(n => n.unread === undefined && !families.hidden.has(n.path) && !isInCommentsFolder(n.path))
+    .filter(n => n.unread === undefined && !n.heavy && !families.hidden.has(n.path) && !isInCommentsFolder(n.path))
     .map(toBaseNote)
 }
 
@@ -659,7 +663,7 @@ async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
   let hidden = 0
   if (group.supported) {
     const hiddenNotes = every
-      .filter(n => n.unread === undefined && !isInCommentsFolder(n.path) && !isShown(n.path))
+      .filter(n => n.unread === undefined && !n.heavy && !isInCommentsFolder(n.path) && !isShown(n.path))
       .map(toBaseNote)
     if (hiddenNotes.length > 0) {
       const g = resolveBases([{ path: basePath, text: bases.texts.get(basePath) ?? null }], hiddenNotes).groups[0]
@@ -668,8 +672,9 @@ async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
   }
 
   // As não lidas: o caminho diz se a nota é do grupo quando o filtro não lê propriedade. A que talvez
-  // seja entra nas duas contas.
-  const unreadNotes = every.filter(n => n.unread !== undefined)
+  // seja entra nas duas contas. A pesada demais também não se sabe se é do grupo, mas fora dele não
+  // impede nada, como a de frontmatter ilegível: o bloco cru diz se ela usa a chave.
+  const unreadNotes = every.filter(n => n.unread !== undefined || n.heavy)
   const unread = new Map<string, Unread>()
   let unreadOutside = 0
   let unreadConflicts = 0
@@ -685,7 +690,8 @@ async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
       const conflict = shown && accepted === true && others.some(accepts => accepts(note) === true)
       if (!shown && accepted === true) hidden++
       if (conflict) unreadConflicts++
-      if (shown && !conflict && accepted !== false) unread.set(n.path, n.unread!)
+      if (shown && !conflict && accepted !== false) unread.set(n.path, n.unread ?? { reason: 'too-heavy' })
+      if (n.heavy) continue
       if (!shown || conflict || accepted !== true) unreadOutside++
     }
   }
@@ -712,7 +718,7 @@ async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
     usesKey: key => users.some(n => noteUsesKey(n, key)),
     unread,
     unreadOutside,
-    anyUnread: unreadNotes.length > 0,
+    anyUnread: every.some(n => n.unread !== undefined),
   }
 }
 
@@ -908,8 +914,8 @@ function decideOp(a: Analysis, op: PropertyOp): Decision {
     if (!sameAsSelf && inGroup(name)) return refuse('exists')
     // A nota do grupo que não se leu pode ter o nome novo: a operação falharia nela, e o tipo que o
     // `types.json` ganharia podia não bater com o valor dela. Recusar aqui cobre também o
-    // `other-type`, que vem depois.
-    const unread = a.unread.size
+    // `other-type`, que vem depois. A pesada demais só falha, como a de frontmatter ilegível.
+    const unread = [...a.unread.values()].filter(u => u.reason === 'note-unreadable').length
     if (!sameAsSelf && unread > 0) {
       return refuse('exists', `pode existir em ${unread} ${unread === 1 ? 'nota que não pôde ser lida' : 'notas que não puderam ser lidas'}`)
     }

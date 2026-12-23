@@ -33,7 +33,7 @@ const REFUSALS = new Set([
 // Os códigos de `FailureCode` que a faixa traduz (`propertyOps.failure.<código>`); um dicionário
 // completo é provado por teste contra `FAILURE_MESSAGES`.
 const FAILURES: ReadonlySet<string> = new Set<FailureCode>([
-  'no-frontmatter', 'unreadable', 'duplicate-key', 'not-a-map', 'missing-key', 'anchor', 'unsupported',
+  'no-frontmatter', 'too-heavy', 'unreadable', 'duplicate-key', 'not-a-map', 'missing-key', 'anchor', 'unsupported',
   'verify-failed', 'two-spellings', 'new-name-taken', 'nested-value', 'image-value', 'list-not-rewritable',
   'not-text', 'text-line-break', 'text-too-long', 'not-number', 'not-boolean', 'not-date', 'not-datetime',
   'not-list', 'item-line-break', 'item-empty', 'item-too-long', 'item-repeated', 'note-missing',

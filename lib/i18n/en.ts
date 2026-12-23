@@ -211,6 +211,7 @@ export const en: Record<string, string> = {
   'propertyOps.op.failed': 'Notes written: {written}; failed: {failed}',
   'propertyOps.op.incomplete': 'The operation stopped halfway; notes written so far: {written}',
   'propertyOps.failure.no-frontmatter': 'The note has no frontmatter',
+  'propertyOps.failure.too-heavy': "The note's frontmatter is too heavy for the app to edit: too much text or too many aliases",
   'propertyOps.failure.unreadable': "The note's frontmatter could not be read",
   'propertyOps.failure.duplicate-key': "The note's frontmatter has a repeated key",
   'propertyOps.failure.not-a-map': "The note's frontmatter is not a map of properties",

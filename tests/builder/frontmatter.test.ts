@@ -152,6 +152,12 @@ describe('extractTags', () => {
 })
 
 describe('frontmatterTooHeavy', () => {
+  it('passa com 20 aliases e recusa com 21', () => {
+    const aliases = (n: number) => `---\na: &a x\nl:\n${'  - *a\n'.repeat(n)}---\n`
+    expect(frontmatterTooHeavy(aliases(20))).toBe(false)
+    expect(frontmatterTooHeavy(aliases(21))).toBe(true)
+  })
+
   const note = (yaml: string, body = 'corpo\n') => `---\n${yaml}\n---\n${body}`
   const many = (token: string, n = MAX_FRONTMATTER_ALIASES + 1) => Array(n).fill(token).join('\n')
 
