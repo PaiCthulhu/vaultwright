@@ -1,0 +1,281 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`saída do build > sai byte a byte igual ao snapshot 1`] = `
+"=== assets.json
+["Imagens/capa (1).png"]
+=== graph.json
+{
+  "nodes": [
+    {
+      "id": "Banner sem h1",
+      "label": "Banner sem h1",
+      "tags": []
+    },
+    {
+      "id": "Banner",
+      "label": "Banner",
+      "tags": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "id": "Mesmo título",
+      "label": "Mesmo título",
+      "tags": []
+    },
+    {
+      "id": "Nome",
+      "label": "R&D <x> $& $'",
+      "tags": []
+    },
+    {
+      "id": "Outro h1",
+      "label": "Outro h1",
+      "tags": []
+    },
+    {
+      "id": "Quebrada",
+      "label": "Quebrada",
+      "tags": []
+    },
+    {
+      "id": "Script",
+      "label": "Script",
+      "tags": []
+    },
+    {
+      "id": "Sem título no corpo",
+      "label": "Sem título no corpo",
+      "tags": []
+    },
+    {
+      "id": "Título vazio",
+      "label": "Título vazio",
+      "tags": []
+    }
+  ],
+  "edges": [
+    {
+      "source": "Mesmo título",
+      "target": "Banner"
+    },
+    {
+      "source": "Sem título no corpo",
+      "target": "Banner"
+    }
+  ]
+}
+=== pages-index.json
+[{"path":"Banner sem h1","title":"Banner sem h1","file":"Banner sem h1","tags":[]},{"path":"Banner","title":"Banner","file":"Banner","tags":["a","b"]},{"path":"Mesmo título","title":"Mesmo título","file":"Mesmo título","tags":[]},{"path":"Nome","title":"R&D <x> $& $'","file":"Nome","tags":[]},{"path":"Outro h1","title":"Outro h1","file":"Outro h1","tags":[]},{"path":"Quebrada","title":"Quebrada","file":"Quebrada","tags":[]},{"path":"Script","title":"Script","file":"Script","tags":[]},{"path":"Sem título no corpo","title":"Sem título no corpo","file":"Sem título no corpo","tags":[]},{"path":"Título vazio","title":"Título vazio","file":"Título vazio","tags":[]}]
+=== pages/Banner sem h1.json
+{
+  "path": "Banner sem h1",
+  "title": "Banner sem h1",
+  "frontmatter": {
+    "banner": "[[Imagens/capa (1).png]]"
+  },
+  "allFields": {
+    "banner": "[[Imagens/capa (1).png]]"
+  },
+  "html": "<div class=\\"vault-banner\\" style=\\"height: 500px; background-image: url('/vault-assets/v/Imagens/capa%20%281%29.png'); background-position: center 50%; background-size: cover; background-repeat: no-repeat;\\"><div class=\\"vault-banner-gradient\\"></div><h1 class=\\"vault-banner-title\\">Banner sem h1</h1></div><article class=\\"vault-content\\"><p>texto</p></article>",
+  "outlinks": [],
+  "tags": [],
+  "css": ""
+}
+=== pages/Banner.json
+{
+  "path": "Banner",
+  "title": "Banner",
+  "frontmatter": {
+    "cover": "capa (1).png",
+    "cover_y": "20%",
+    "cover_height": 300,
+    "tags": [
+      "a",
+      "b"
+    ]
+  },
+  "allFields": {
+    "cover": "capa (1).png",
+    "cover_y": "20%",
+    "cover_height": 300,
+    "tags": [
+      "a",
+      "b"
+    ]
+  },
+  "html": "<div class=\\"vault-banner\\" style=\\"height: 300px; background-image: url('/vault-assets/v/Imagens/capa%20%281%29.png'); background-position: center 20%; background-size: cover; background-repeat: no-repeat;\\"><div class=\\"vault-banner-gradient\\"></div><h1 class=\\"vault-banner-title\\" id=\\"banner\\">Banner</h1></div><article class=\\"vault-content\\"><div class=\\"vault-properties-slot\\"></div><div class=\\"vault-comments-slot\\"></div><figure class=\\"vault-figure\\"><img src=\\"/vault-assets/v/Imagens/capa (1).png\\" alt=\\"legenda\\"><figcaption>legenda</figcaption></figure></article>",
+  "outlinks": [],
+  "tags": [
+    "a",
+    "b"
+  ],
+  "css": "",
+  "properties": [
+    {
+      "key": "cover_height",
+      "type": "number",
+      "value": 300,
+      "html": "300"
+    },
+    {
+      "key": "tags",
+      "type": "tags",
+      "value": [
+        "a",
+        "b"
+      ],
+      "html": "<span class=\\"vault-prop-chip\\" data-color=\\"brown\\">a</span><span class=\\"vault-prop-chip\\" data-color=\\"gray\\">b</span>"
+    }
+  ],
+  "commentable": true
+}
+=== pages/Mesmo título.json
+{
+  "path": "Mesmo título",
+  "title": "Mesmo título",
+  "frontmatter": {
+    "status": "ativo"
+  },
+  "allFields": {
+    "status": "ativo"
+  },
+  "html": "<article class=\\"vault-content\\"><h1 class=\\"vault-page-title\\" id=\\"mesmo-título\\">Mesmo título</h1><div class=\\"vault-properties-slot\\"></div><div class=\\"vault-comments-slot\\"></div><h2 id=\\"seção\\">Seção</h2>\\n<div class=\\"vault-callout\\" data-callout=\\"info\\"><div class=\\"vault-callout-title\\"><span class=\\"vault-callout-icon\\">ℹ️</span><span class=\\"vault-callout-title-inner\\">Aviso</span></div><div class=\\"vault-callout-content\\"><p><a href=\\"/vault/v/Banner\\">o banner</a></p></div></div></article>",
+  "outlinks": [
+    "Banner"
+  ],
+  "tags": [],
+  "css": "",
+  "properties": [
+    {
+      "key": "status",
+      "type": "text",
+      "value": "ativo",
+      "html": "ativo"
+    }
+  ],
+  "commentable": true
+}
+=== pages/Nome.json
+{
+  "path": "Nome",
+  "title": "R&D <x> $& $'",
+  "frontmatter": {
+    "nome": "R&D <x> $& $'",
+    "data": "2026-01-02T00:00:00.000Z"
+  },
+  "allFields": {
+    "nome": "R&D <x> $& $'",
+    "data": "2026-01-02T00:00:00.000Z"
+  },
+  "html": "<article class=\\"vault-content\\"><h1 class=\\"vault-page-title\\" id=\\"rd---\\">R&amp;D &lt;x> $&amp; $'</h1><div class=\\"vault-properties-slot\\"></div><div class=\\"vault-comments-slot\\"></div><p>corpo</p></article>",
+  "outlinks": [],
+  "tags": [],
+  "css": "",
+  "properties": [
+    {
+      "key": "nome",
+      "type": "text",
+      "value": "R&D <x> $& $'",
+      "html": "R&amp;D &lt;x&gt; $&amp; $&#39;"
+    },
+    {
+      "key": "data",
+      "type": "date",
+      "value": "2026-01-02",
+      "html": "02/01/2026"
+    }
+  ],
+  "commentable": true
+}
+=== pages/Outro h1.json
+{
+  "path": "Outro h1",
+  "title": "Outro h1",
+  "frontmatter": {},
+  "allFields": {},
+  "html": "<article class=\\"vault-content\\"><h1 class=\\"vault-page-title\\">Outro h1</h1><h1 id=\\"diferente\\">Diferente</h1>\\n<p>texto</p></article>",
+  "outlinks": [],
+  "tags": [],
+  "css": ""
+}
+=== pages/Quebrada.json
+{
+  "path": "Quebrada",
+  "title": "Quebrada",
+  "frontmatter": {},
+  "allFields": {},
+  "html": "<article class=\\"vault-content\\"><h1 class=\\"vault-page-title\\">Quebrada</h1><hr>\\n<h2 id=\\"a-\\">a: [</h2>\\n<h1 id=\\"quebrada\\">Quebrada</h1></article>",
+  "outlinks": [],
+  "tags": [],
+  "css": ""
+}
+=== pages/Script.json
+{
+  "path": "Script",
+  "title": "Script",
+  "frontmatter": {
+    "x": 1
+  },
+  "allFields": {
+    "x": 1
+  },
+  "html": "<article class=\\"vault-content\\"><h1 class=\\"vault-page-title\\" id=\\"a&#x3C;/h1&#x3E;$&#x26;b\\">Script</h1><div class=\\"vault-properties-slot\\"></div><div class=\\"vault-comments-slot\\"></div><p>fim</p></article>",
+  "outlinks": [],
+  "tags": [],
+  "css": "",
+  "properties": [
+    {
+      "key": "x",
+      "type": "number",
+      "value": 1,
+      "html": "1"
+    }
+  ],
+  "commentable": true
+}
+=== pages/Sem título no corpo.json
+{
+  "path": "Sem título no corpo",
+  "title": "Sem título no corpo",
+  "frontmatter": {},
+  "allFields": {},
+  "html": "<article class=\\"vault-content\\"><h1 class=\\"vault-page-title\\">Sem título no corpo</h1><p>só texto com <a href=\\"/vault/v/Banner\\">Banner</a> e <span class=\\"vault-dead-link\\">Nada</span></p></article>",
+  "outlinks": [
+    "Banner"
+  ],
+  "tags": [],
+  "css": ""
+}
+=== pages/Título vazio.json
+{
+  "path": "Título vazio",
+  "title": "Título vazio",
+  "frontmatter": {
+    "nome": "  "
+  },
+  "allFields": {
+    "nome": "  "
+  },
+  "html": "<article class=\\"vault-content\\"><h1 class=\\"vault-page-title\\" id=\\"título-vazio\\">Título vazio</h1><div class=\\"vault-properties-slot\\"></div><div class=\\"vault-comments-slot\\"></div></article>",
+  "outlinks": [],
+  "tags": [],
+  "css": "",
+  "properties": [
+    {
+      "key": "nome",
+      "type": "text",
+      "value": null,
+      "html": ""
+    }
+  ],
+  "commentable": true
+}
+=== property-relations.json
+{}
+=== property-values.json
+{"tags":["a","b"]}
+=== tree.json
+[{"name":"Banner","path":"Banner","folderPath":null,"isFolder":false,"children":[],"tags":["a","b"]},{"name":"Banner sem h1","path":"Banner sem h1","folderPath":null,"isFolder":false,"children":[],"tags":[]},{"name":"Mesmo título","path":"Mesmo título","folderPath":null,"isFolder":false,"children":[],"tags":[]},{"name":"Outro h1","path":"Outro h1","folderPath":null,"isFolder":false,"children":[],"tags":[]},{"name":"Quebrada","path":"Quebrada","folderPath":null,"isFolder":false,"children":[],"tags":[]},{"name":"R&D <x> $& $'","path":"Nome","folderPath":null,"isFolder":false,"children":[],"tags":[]},{"name":"Script","path":"Script","folderPath":null,"isFolder":false,"children":[],"tags":[]},{"name":"Sem título no corpo","path":"Sem título no corpo","folderPath":null,"isFolder":false,"children":[],"tags":[]},{"name":"Título vazio","path":"Título vazio","folderPath":null,"isFolder":false,"children":[],"tags":[]}]"
+`;
