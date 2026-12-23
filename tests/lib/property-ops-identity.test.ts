@@ -21,7 +21,7 @@ import {
   startOperation,
   type PropertyOp,
 } from '@/lib/property-ops'
-import { agePending, forgetOpsState, makeRoot, makeVault, note, tree, type TestVault } from './property-ops-fixture'
+import { agePending, forgetOpsState, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from './property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
 const ALL_LOST = { confirmedLost: 1_000_000 }
@@ -47,7 +47,7 @@ afterEach(() => {
   opHooks.beforeNote = () => {}
   vi.restoreAllMocks()
   forgetOpsState()
-  fs.rmSync(root, { recursive: true, force: true })
+  removeRoot(root)
 })
 
 const pendingPath = () => path.join(root, 'data', 'v', 'pending-operation.json')

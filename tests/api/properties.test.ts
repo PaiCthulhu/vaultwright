@@ -52,7 +52,9 @@ import { PATCH } from '@/app/api/vault/[slug]/properties/route'
 import { buildVault } from '@/builder/pipeline'
 import { MAX_EDIT_ATTEMPTS, propertyHooks } from '@/lib/property-store'
 import { afterPropertyWrite } from '@/lib/property-api'
+import { withHistory } from '@/lib/history-store'
 import { resetWriteLimit } from '@/lib/write-limit'
+import { isHistoryFile, removeRoot } from '../lib/property-ops-fixture'
 
 const NOTE = 'Notas/Minha Nota'
 const NOTE_TEXT = [
@@ -88,11 +90,12 @@ const noteFile = (p = NOTE) => path.join(vaultDir, `${p}.md`)
 const read = (p = NOTE) => fs.readFileSync(noteFile(p), 'utf-8')
 const bytes = (p = NOTE) => fs.readFileSync(noteFile(p))
 
-// Todos os arquivos dentro do vault (caminho relativo com `/`), para provar onde se escreveu.
+// Todos os arquivos dentro do vault, menos os do histórico (caminho relativo com `/`), para provar
+// onde se escreveu.
 function allFiles(dir = vaultDir, rel = ''): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>
     e.isDirectory() ? allFiles(path.join(dir, e.name), `${rel}${e.name}/`) : [`${rel}${e.name}`],
-  )
+  ).filter(f => !isHistoryFile(f))
 }
 const snapshot = () => allFiles().sort().map(f => [f, fs.readFileSync(path.join(vaultDir, f), 'latin1')])
 
@@ -151,7 +154,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks()
-  fs.rmSync(root, { recursive: true, force: true })
+  removeRoot(root)
 })
 
 describe('quem pode', () => {
@@ -954,6 +957,12 @@ describe('sucesso', () => {
     const want = Buffer.from(crlf.replace('status: ok # fim de linha\r\n', 'status: "novo"\r\n'), 'utf8')
     expect(bytes('Notas/Crlf').equals(want)).toBe(true)
     expect(bytes('Notas/Crlf').subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(true)
+  })
+
+  it('a edição entra no histórico com o nome do usuário no banco, no caminho canônico', async () => {
+    expect((await patch({ path: NOTE, key: 'status', value: 'novo', expected: 'ok' })).status).toBe(200)
+    const { versions } = withHistory(vaultDir, h => h.versions(NOTE, { limit: 10 }))
+    expect(versions.map(x => [x.source, x.username])).toEqual([['app', 'ana'], ['external', null]])
   })
 
   it('só a nota muda no vault: nada de temporário nem de _comments/', async () => {

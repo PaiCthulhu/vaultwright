@@ -23,7 +23,7 @@ import {
   type PropertyOp,
   type RefusalCode,
 } from '@/lib/property-ops'
-import { forgetOpsState, makeRoot, makeVault, note, tree, type TestVault } from './property-ops-fixture'
+import { forgetOpsState, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from './property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
 
@@ -83,7 +83,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   forgetOpsState()
-  fs.rmSync(root, { recursive: true, force: true })
+  removeRoot(root)
 })
 
 const refusal = async (op: PropertyOp, base = BASE, t = v) => (await previewOperation(t.vault, base, op)).refusal

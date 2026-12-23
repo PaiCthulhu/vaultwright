@@ -15,7 +15,7 @@ vi.mock('@/lib/vault-config', () => ({ getVaultBySlug: (slug: string) => vaults.
 
 import { main } from '@/scripts/properties'
 import { opHooks, operationDone, startOperation } from '@/lib/property-ops'
-import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, tree, type TestVault } from '../lib/property-ops-fixture'
+import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from '../lib/property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
 let root: string
@@ -67,7 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   forgetOpsState()
-  fs.rmSync(root, { recursive: true, force: true })
+  removeRoot(root)
 })
 
 describe('scripts/properties.ts', () => {

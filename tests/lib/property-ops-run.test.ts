@@ -15,6 +15,7 @@ vi.mock('@/lib/rebuild', async importActual => ({
 
 import { buildVault } from '@/builder/pipeline'
 import { readFrontmatterData } from '@/lib/frontmatter-edit'
+import { closeHistory } from '@/lib/history-store'
 import {
   OperationLostChanged,
   OperationRefused,
@@ -32,7 +33,7 @@ import {
 } from '@/lib/property-ops'
 import { editProperty } from '@/lib/property-store'
 import { STAMP_EVERY_MS, isStale } from '@/lib/property-pending'
-import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, tree, type TestVault } from './property-ops-fixture'
+import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from './property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
 /** Continuar que aceita qualquer perda (os testes que não tratam da perda). */
@@ -106,7 +107,7 @@ afterEach(() => {
   opHooks.beforePending = () => {}
   vi.restoreAllMocks()
   forgetOpsState()
-  fs.rmSync(root, { recursive: true, force: true })
+  removeRoot(root)
 })
 
 async function run(t: TestVault, op: PropertyOp, confirmedLost = 1000): Promise<OpStatus> {
@@ -1175,6 +1176,8 @@ describe('segunda rodada de correção', () => {
       })
 
       it('a pasta do vault ausente: lista o que não se conferiu, e a pendência sai', async () => {
+        // O Windows não renomeia uma pasta com o banco do histórico aberto.
+        closeHistory()
         fs.renameSync(v.dir, `${v.dir}-off`)
         const s = await abandonOperation(v.vault)
         fs.renameSync(`${v.dir}-off`, v.dir)

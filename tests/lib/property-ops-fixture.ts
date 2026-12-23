@@ -3,6 +3,7 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { closeHistory } from '@/lib/history-store'
 import type { VaultConfig } from '@/types'
 
 export interface TestVault {
@@ -16,6 +17,12 @@ export interface TestVault {
 
 export function makeRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'propops-'))
+}
+
+/** Apaga a pasta do teste. O histórico fecha antes: o Windows não apaga um banco aberto. */
+export function removeRoot(root: string): void {
+  closeHistory()
+  fs.rmSync(root, { recursive: true, force: true })
 }
 
 export function makeVault(root: string, slug: string, extra: Partial<VaultConfig> = {}): TestVault {
@@ -45,15 +52,19 @@ export function makeVault(root: string, slug: string, extra: Partial<VaultConfig
   }
 }
 
-/** Todos os arquivos sob `dir`, caminho relativo → conteúdo em hex. */
+/** Arquivo do histórico de versões, que toda escrita numa nota muda (`lib/history-store.ts`). */
+export const isHistoryFile = (rel: string): boolean => /(^|\/)\.vaultwright\/(history\.db[^/]*|\.gitignore)$/.test(rel)
+
+/** Todos os arquivos sob `dir`, menos os do histórico: caminho relativo → conteúdo em hex. */
 export function tree(dir: string): Record<string, string> {
   const out: [string, string][] = []
   const walk = (d: string) => {
     if (!fs.existsSync(d)) return
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name)
+      const rel = path.relative(dir, p).split(path.sep).join('/')
       if (e.isDirectory()) walk(p)
-      else out.push([path.relative(dir, p).split(path.sep).join('/'), fs.readFileSync(p).toString('hex')])
+      else if (!isHistoryFile(rel)) out.push([rel, fs.readFileSync(p).toString('hex')])
     }
   }
   walk(dir)

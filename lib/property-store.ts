@@ -65,6 +65,7 @@ import {
   type EditRefusal,
 } from '@/lib/frontmatter-edit'
 import { insertFrontmatterKey, insertionAfter, reorderFrontmatterKeys } from '@/lib/frontmatter-structure'
+import { captured } from '@/lib/history-capture'
 import { safePagePath, scannedVaultFile } from '@/lib/pending-page'
 import { getBases, pageFilePath } from '@/lib/vault'
 import { MALFORMED_REREAD_MS, updateVaultwright } from '@/lib/vaultwright-store'
@@ -273,11 +274,12 @@ export interface EditedProperty {
 /**
  * Troca o valor de `key`, uma propriedade que já existe na nota `path`. `expected` é o valor
  * que o cliente viu (a linha do build); se o disco tem outro, é 409 com a linha atual.
- * `confirm` libera a troca de um valor que não é do tipo da propriedade (mismatch).
+ * `confirm` libera a troca de um valor que não é do tipo da propriedade (mismatch). `username` é
+ * quem editou, para o histórico.
  */
 export function editProperty(
   vault: VaultConfig,
-  input: { path: string; key: string; value: unknown; expected: unknown; confirm: boolean },
+  input: { path: string; key: string; value: unknown; expected: unknown; confirm: boolean; username?: string },
 ): Promise<EditedProperty> {
   return withVaultLock(vault.slug, async () => {
     const { key } = input
@@ -405,8 +407,10 @@ export function editProperty(
       }
 
       const abs = file.abs
-      const replaced = await replaceFileIfUnchanged(abs, Buffer.from(output, 'utf8'), original, () =>
-        propertyHooks.beforeCommit(abs),
+      const content = Buffer.from(output, 'utf8')
+      const meta = { source: 'app', username: input.username } as const
+      const replaced = await captured(vault.path, notePath, original, content, meta, () =>
+        replaceFileIfUnchanged(abs, content, original, () => propertyHooks.beforeCommit(abs)),
       )
       if (!replaced) continue
 
