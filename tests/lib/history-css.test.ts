@@ -36,8 +36,14 @@ describe('app/history.css', () => {
     expect(loose).toEqual([])
   })
 
+  it('desligado, o botão continua legível: muda de cor, e não de opacidade', () => {
+    const off = rules.find(r => r.selector.includes('.vault-history-btn[aria-disabled="true"]') && !r.selector.includes(':hover'))!
+    expect(off.body).toContain('color: var(--text-muted)')
+    expect(off.body).not.toContain('opacity')
+  })
+
   it('todo controle da janela tem foco visível', () => {
     const focus = rules.filter(r => r.selector.includes(':focus-visible') && r.body.includes('outline: 2px solid var(--accent)')).map(r => r.selector).join()
-    for (const c of ['.vault-history-btn', '.vault-history-switch button', '.vault-history-item', '.vault-history-frame', '.vault-history-open']) expect(focus, c).toContain(c)
+    for (const c of ['.vault-history-btn', '.vault-history-switch button', '.vault-history-item', '.vault-history-undo', '.vault-history-frame', '.vault-history-open']) expect(focus, c).toContain(c)
   })
 })

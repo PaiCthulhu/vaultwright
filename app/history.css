@@ -84,13 +84,19 @@
   background: var(--accent-strong);
   filter: brightness(1.1);
 }
-.vault-history .vault-history-btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+/* Desligado perde o ouro, e não a opacidade: o texto continua legível nos dois temas. */
+.vault-history .vault-history-btn[aria-disabled="true"] {
+  color: var(--text-muted);
+  background: transparent;
+  border-color: var(--border);
+  cursor: default;
+}
 
 .vault-history :is(.vault-history-btn, .vault-history-switch button):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.vault-history .vault-history-item:focus-visible {
+.vault-history :is(.vault-history-item, .vault-history-undo):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -174,7 +180,8 @@
 }
 .vault-history .vault-history-item:hover { background: var(--accent-bg); }
 .vault-history .vault-history-item[aria-current] { color: var(--accent-text); background: var(--accent-bg); }
-.vault-history .vault-history-when { display: flex; align-items: center; gap: 0.4rem; }
+/* Pela linha de base: a etiqueta fica na primeira linha quando o texto quebra. */
+.vault-history .vault-history-when { display: flex; align-items: baseline; gap: 0.4rem; }
 .vault-history .vault-history-when > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 /* A estrela do item ativo, como na árvore. */
 .vault-history .vault-history-item[aria-current] .vault-history-when::after {
@@ -182,7 +189,8 @@
   flex: none;
   width: 9px;
   height: 9px;
-  margin-left: auto;
+  align-self: flex-start;
+  margin: 0.4em 0 0 auto;
   background: var(--accent);
   clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
 }
@@ -194,11 +202,28 @@
   border: 1px solid var(--border);
   border-radius: 4px;
 }
-/* Uma linha: o texto encolhe, o "e mais N" não. */
-.vault-history .vault-history-summary { display: flex; gap: 0.3rem; font-size: 0.82rem; color: var(--text-muted); }
-.vault-history .vault-history-summary > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vault-history .vault-history-summary.is-whole > span:first-child { white-space: normal; overflow-wrap: anywhere; }
+/* Até duas linhas, para o valor novo caber; o "e mais N" fica sempre. */
+.vault-history .vault-history-summary { display: flex; align-items: flex-end; gap: 0.3rem; font-size: 0.82rem; color: var(--text-muted); }
+.vault-history .vault-history-summary > span:first-child {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.vault-history .vault-history-summary.is-whole > span:first-child { display: block; }
 .vault-history .vault-history-count { flex: none; }
+.vault-history .vault-history-undo {
+  margin: 0 0.6rem 0.4rem;
+  font: 400 0.82rem/1.45 var(--font-ui);
+  color: var(--accent-text);
+  text-decoration: underline;
+  user-select: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.vault-history .vault-history-undo:hover { text-decoration: none; }
 .vault-history .vault-history-load { display: block; width: 100%; margin-top: 0.75rem; }
 
 /* ── O seletor das telas em que só cabe uma metade ── */
@@ -238,6 +263,9 @@
     -webkit-line-clamp: 2;
   }
   .vault-history .vault-history-long { display: none; }
+  /* Com a confirmação aberta só ela decide: o resto dos controles sai e dá lugar à versão. */
+  .vault-history .vault-history-head:has(~ .vault-history-confirm) .vault-history-restore,
+  .vault-history .vault-history-confirm ~ .vault-history-body .vault-history-tools { display: none; }
   .vault-history .vault-history-back { display: block; }
   .vault-history .vault-history-list { width: 100%; border-left: 0; }
   .vault-history .vault-history-body[data-view="list"] .vault-history-main,

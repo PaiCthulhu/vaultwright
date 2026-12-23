@@ -88,8 +88,14 @@ function focusStop(el: HTMLElement | undefined): void {
   if (el instanceof HTMLIFrameElement) el.contentDocument?.body.focus()
 }
 
-function Shell({ opener, title, controls, strip, body, onEscape, restoreRef }: {
+function giveBack(opener: HTMLElement | null, leaving?: RefObject<boolean>): void {
+  if (!leaving?.current) opener?.focus()
+}
+
+function Shell({ opener, leaving, title, controls, strip, body, onEscape, restoreRef }: {
   opener: HTMLElement | null
+  /** Vira true quando a janela fecha para dar lugar a outra coisa: o foco não volta a quem a abriu. */
+  leaving?: RefObject<boolean>
   title: string
   controls: ReactNode
   strip: ReactNode
@@ -103,8 +109,8 @@ function Shell({ opener, title, controls, strip, body, onEscape, restoreRef }: {
   // Entra na janela ao abrir e volta a quem a abriu ao fechar.
   useEffect(() => {
     rootRef.current?.focus()
-    return () => opener?.focus()
-  }, [opener])
+    return () => giveBack(opener, leaving)
+  }, [opener, leaving])
 
   // O que tinha o foco saiu da tela (a confirmação, a versão trocada, a lista no celular): o foco,
   // que cairia no body, vai para o Restaurar, senão para o item escolhido, senão para a janela.
@@ -174,13 +180,15 @@ function Shell({ opener, title, controls, strip, body, onEscape, restoreRef }: {
 
 // ─── A lista, por dia ─────────────────────────────────────────────────────────
 
-function DayList<T extends { at: number }>({ label, items, idOf, selected, onChoose, renderItem }: {
+function DayList<T extends { at: number }>({ label, items, idOf, selected, onChoose, renderItem, renderAction }: {
   label: string
   items: T[]
   idOf: (item: T) => string
   selected: string | null
   onChoose: (item: T) => void
   renderItem: (item: T) => ReactNode
+  /** O que age sobre a versão além de escolhê-la, abaixo dela. */
+  renderAction?: (item: T) => ReactNode
 }) {
   const { t, locale } = useI18n()
   const [now] = useState(() => Date.now())
@@ -222,7 +230,6 @@ function DayList<T extends { at: number }>({ label, items, idOf, selected, onCho
             {group.items.map(item => {
               const id = idOf(item)
               return (
-                // O `li` é o lugar do que age sobre a versão além de escolhê-la.
                 <li key={id}>
                   <button
                     type="button" className="vault-history-item" aria-current={id === selected || undefined}
@@ -230,6 +237,7 @@ function DayList<T extends { at: number }>({ label, items, idOf, selected, onCho
                   >
                     {renderItem(item)}
                   </button>
+                  {renderAction?.(item)}
                 </li>
               )
             })}
@@ -358,9 +366,14 @@ interface WindowProps {
   onClose: () => void
   /** A nota voltou: o caminho dela no disco. */
   onRestored: (path: string) => void
+  /**
+   * Desfazer a operação `id`. Sem ela, nada oferece isso. A janela pede para fechar e chama em seguida,
+   * no mesmo evento, e não mexe no foco: ele é de quem recebe, depois que a janela sair.
+   */
+  onUndoOperation?: (id: string) => void
 }
 
-function NoteHistory({ slug, opener, path, title, onClose, onRestored }: WindowProps & { path: string; title: string }) {
+function NoteHistory({ slug, opener, path, title, onClose, onRestored, onUndoOperation }: WindowProps & { path: string; title: string }) {
   const { t, locale } = useI18n()
   const [now] = useState(() => Date.now())
   const first = useRequest('list', signal => fetchHistory(slug, path, undefined, signal))
@@ -385,6 +398,15 @@ function NoteHistory({ slug, opener, path, title, onClose, onRestored }: WindowP
   const [mobileView, setMobileView] = useState<'list' | 'note'>('list')
   const restore = useRestore(slug, onRestored)
   const restoreRef = useRef<HTMLButtonElement>(null)
+
+  const leaving = useRef(false)
+
+  function undo(id: string) {
+    if (restore.phase === 'busy') return
+    leaving.current = true
+    onClose()
+    onUndoOperation?.(id)
+  }
 
   async function loadMore() {
     if (loadingMore || next === null) return
@@ -420,7 +442,7 @@ function NoteHistory({ slug, opener, path, title, onClose, onRestored }: WindowP
 
   return (
     <Shell
-      opener={opener} title={title} restoreRef={restoreRef} onEscape={restore.phase === 'confirm' ? restore.cancel : onClose}
+      opener={opener} leaving={leaving} title={title} restoreRef={restoreRef} onEscape={restore.phase === 'confirm' ? restore.cancel : onClose}
       controls={
         <HeadButtons
           restoreRef={restoreRef} label={t('history.restore')} short={t('history.confirmYes')}
@@ -479,6 +501,11 @@ function NoteHistory({ slug, opener, path, title, onClose, onRestored }: WindowP
                 <DayList
                   label={t('history.list')} items={versions} idOf={v => String(v.id)} onChoose={choose}
                   selected={selected === null ? null : String(selected)}
+                  renderAction={({ operation }) => (onUndoOperation && operation?.undoable ? (
+                    <button type="button" className="vault-history-undo" onClick={() => undo(operation.id)}>
+                      {t('history.undoOperation')}
+                    </button>
+                  ) : null)}
                   renderItem={v => (
                     <VersionLine
                       version={v} oldest={next === null && v === versions.at(-1)}

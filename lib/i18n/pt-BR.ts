@@ -391,6 +391,7 @@ export const ptBR: Record<string, string> = {
   'history.raw': 'As propriedades desta nota não podem ser lidas. Este é o texto dela.',
   'history.restore': 'Restaurar esta versão',
   'history.recover': 'Recuperar a nota',
+  'history.undoOperation': 'Desfazer a operação…',
   'history.recoverShort': 'Recuperar',
   'history.restoring': 'Restaurando…',
   'history.waiting': 'O servidor está ocupado. Tentando de novo…',

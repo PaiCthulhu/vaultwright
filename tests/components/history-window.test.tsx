@@ -86,7 +86,7 @@ afterEach(() => {
 const onRestored = vi.fn()
 const onClosed = vi.fn()
 // Como o VaultViewer a usa: um botão abre, a janela fecha pelo estado dele.
-function Host({ mode = 'note' }: { mode?: 'note' | 'deleted' }) {
+function Host({ mode = 'note', onUndo }: { mode?: 'note' | 'deleted'; onUndo?: (id: string) => void }) {
   const [open, setOpen] = useState<HTMLElement | null>(null)
   return (
     <>
@@ -94,16 +94,16 @@ function Host({ mode = 'note' }: { mode?: 'note' | 'deleted' }) {
       {open && (
         <HistoryWindow
           slug="v" opener={open} note={mode === 'note' ? { path: NOTE, title: 'Minha Nota' } : null}
-          onClose={() => { onClosed(); setOpen(null) }} onRestored={onRestored}
+          onClose={() => { onClosed(); setOpen(null) }} onRestored={onRestored} onUndoOperation={onUndo}
         />
       )}
     </>
   )
 }
-async function open(mode?: 'note' | 'deleted') {
+async function open(mode?: 'note' | 'deleted', onUndo?: (id: string) => void) {
   onRestored.mockReset()
   onClosed.mockReset()
-  const r = render(<Host mode={mode} />)
+  const r = render(<Host mode={mode} onUndo={onUndo} />)
   const opener = r.getByText('abrir') // sem focus(): no Safari o clique num botão não o põe
   fireEvent.click(opener)
   await flush()
@@ -210,6 +210,28 @@ describe('o quadro de cada metade', () => {
     expect($('.vault-history .vault-history-note')).toBeNull()
   })
 
+  it('o corpo leva o tema do Obsidian, que a página põe no `body`, e o segue', async () => {
+    document.body.className = 'theme-dark outra'
+    list = { ...LIST, versions: [item(3)] }
+    await open()
+    expect(inside('current').className).toBe('vault-history-frame is-single theme-dark')
+    await act(async () => { document.body.className = 'theme-light'; await Promise.resolve() })
+    expect(inside('current').className).toBe('vault-history-frame is-single theme-light')
+    document.body.className = ''
+  })
+
+  it('trocar o número de metades não tira o tema', async () => {
+    document.body.className = 'theme-dark'
+    auto = url => (url.pathname.endsWith('/version') ? views[url.searchParams.get('id')!] as [number, unknown] : null)
+    await open() // a lista ainda não chegou: a atual está sozinha
+    expect(inside('current').className).toBe('vault-history-frame is-single theme-dark')
+    await waiting('').answer(200, LIST)
+    await flush()
+    expect(inside('current').className).toBe('vault-history-frame theme-dark')
+    expect(inside('version').className).toBe('vault-history-frame theme-dark')
+    document.body.className = ''
+  })
+
   it('segue o tema da página', async () => {
     document.documentElement.className = 'dark'
     await open()
@@ -221,7 +243,9 @@ describe('o quadro de cada metade', () => {
   it('trocar de versão guarda o quadro e volta ao começo dele', async () => {
     await open()
     const before = frame('version')
-    inside('version').scrollTop = 300
+    // Como o Chrome: escondido, o quadro ignora a rolagem e, ao voltar, tem a de antes.
+    let top = 300
+    Object.defineProperty(inside('version'), 'scrollTop', { get: () => top, set: v => { if (!before.hidden) top = v } })
     await click(items()[2])
     expect(frame('version')).toBe(before)
     expect(inside('version').scrollTop).toBe(0)
@@ -235,6 +259,46 @@ describe('o quadro de cada metade', () => {
     await open()
     expect([...inside('version').querySelectorAll('style')].map(s => s.textContent)).toEqual(['.x { color: red }', 'button { display: none }'])
     expect($('.vault-history style')).toBeNull()
+  })
+})
+
+describe('desfazer uma operação', () => {
+  const operation = (undoable: boolean) => ({ id: 'op-1', op: { kind: 'rename', key: 'a', to: 'b' }, notes: 2, undoable }) as never
+  const undo = () => $$('.vault-history-undo')
+
+  it('só com quem a receba, e só na que pode ser desfeita', async () => {
+    list = { ...LIST, versions: [item(3, { source: 'operation', operation: operation(true) }), item(2, { source: 'operation', operation: operation(false) }), item(1)] }
+    await open()
+    expect(undo()).toEqual([])
+    cleanup()
+    await open('note', vi.fn())
+    expect(undo().map(b => b.textContent)).toEqual(['Desfazer a operação…'])
+    expect(undo()[0].closest('li')).toBe(items()[0].closest('li'))
+  })
+
+  it('fecha a janela e chama, sem tomar o foco de quem recebeu', async () => {
+    list = { ...LIST, versions: [item(3, { source: 'operation', operation: operation(true) }), item(2)] }
+    const target = document.body.appendChild(document.createElement('button'))
+    const onUndo = vi.fn(() => target.focus())
+    await open('note', onUndo)
+    await click(undo()[0])
+    expect(onUndo).toHaveBeenCalledExactlyOnceWith('op-1')
+    expect(onClosed).toHaveBeenCalledTimes(1)
+    expect($('.vault-history')).toBeNull()
+    expect(document.activeElement).toBe(target)
+    target.remove()
+  })
+
+  it('não age enquanto uma restauração grava', async () => {
+    list = { ...LIST, versions: [item(3, { source: 'operation', operation: operation(true) }), item(2)] }
+    const onUndo = vi.fn()
+    await open('note', onUndo)
+    await click(button('Restaurar esta versão'))
+    auto = () => null
+    await click(button('Restaurar'))
+    await click(undo()[0])
+    expect(onUndo).not.toHaveBeenCalled()
+    expect($('.vault-history')).not.toBeNull()
   })
 })
 

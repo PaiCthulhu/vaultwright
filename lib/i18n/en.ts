@@ -392,6 +392,7 @@ export const en: Record<string, string> = {
   'history.raw': "The properties of this note can't be read. This is its text.",
   'history.restore': 'Restore this version',
   'history.recover': 'Recover the note',
+  'history.undoOperation': 'Undo the operation…',
   'history.recoverShort': 'Recover',
   'history.restoring': 'Restoring…',
   'history.waiting': 'The server is busy. Trying again…',
