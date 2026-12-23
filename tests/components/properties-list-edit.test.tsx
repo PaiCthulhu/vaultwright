@@ -1407,7 +1407,7 @@ describe('seleção múltipla: editar a opção pelo seletor', () => {
 
     // O editor sozinho, mesmo recebendo a gestão, não põe "…" numa relação.
     const ops: BaseOps = {
-      slug: 'my-vault', base: BASE, status: null, shown: null, config: config as unknown as BaseConfigState,
+      slug: 'my-vault', base: BASE, status: null, shown: null, watchError: null, config: config as unknown as BaseConfigState,
       started: vi.fn(), refresh: vi.fn(), dismiss: vi.fn(),
       loadConfig: vi.fn(async () => null), changeConfig: vi.fn(async () => null),
       waiting: false, retry: () => ({ signal: new AbortController().signal, onWait: () => {} }),

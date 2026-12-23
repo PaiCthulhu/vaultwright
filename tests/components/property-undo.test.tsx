@@ -157,9 +157,9 @@ describe('a prévia', () => {
     expect(strip(el)?.querySelector('.vault-prop-op-title')?.textContent).toBe('Desfazer: Renomear "rating" para "score"')
     expect(strip(el)?.querySelector('.vault-prop-op-made')?.textContent).toMatch(/^Feita por ana em 20\/12\/2026.*, na base Notes\/My Base\.base$/)
     expect(lines(el)).toEqual([
-      '1 nota volta inteira',
+      '1 nota volta a ser como antes da operação',
       '2 notas voltam só nesta propriedade; o que mudou depois no resto delas fica',
-      '1 nota fica como está Ver quais',
+      '1 nota não muda Ver quais',
       '1 nota foi apagada depois e não volta',
       '2 notas já estão como antes',
       '1 nota vai falhar e ficar para o Continuar',
@@ -173,8 +173,10 @@ describe('a prévia', () => {
     expect(isUserBusy(document, 0, 1e12)).toBe(true)
   })
 
-  it('sem nada fora do comum: uma linha só; nenhuma nota que volte também é dito', async () => {
-    expect(lines(await previewed())).toEqual(['3 notas voltam inteiras'])
+  it('sem nada fora do comum: uma linha das notas e uma por arquivo que muda; nenhuma nota que volte também é dito', async () => {
+    expect(lines(await previewed({ ...PREVIEW, files: [{ file: 'base', result: 'same' }] }))).toEqual(['3 notas voltam a ser como antes da operação'])
+    cleanup()
+    expect(lines(await previewed())).toEqual(['3 notas voltam a ser como antes da operação', '.obsidian/types.json: volta inteiro'])
     cleanup()
     // Só a configuração muda (trocar o tipo sem converter nada): é ela que se diz que volta.
     expect(lines(await previewed({ ...PREVIEW, whole: 0 }))).toEqual(['Nenhuma nota volta', '.obsidian/types.json: volta inteiro'])
@@ -360,6 +362,177 @@ describe('recusas e erros', () => {
   })
 })
 
+describe('ajustes feitos depois', () => {
+  const DROPS = { ...PREVIEW, files: [{ file: 'config', result: 'back', dropsSettings: true }] }
+  const WARNING = 'Saem também os ajustes feitos depois nesta propriedade: opções, cores e visibilidade'
+  const CHANGED = 'Há ajustes feitos depois nesta propriedade que também sairiam; confira a prévia nova'
+
+  it('com o aviso à mostra, o pedido leva a confirmação', async () => {
+    const el = await previewed(DROPS)
+    reply(202, UNDOING)
+    await click(el, 'Desfazer a operação')
+    expect(calls.at(-1)?.body).toEqual({ id: 'op-1', confirmedDrops: true })
+  })
+
+  it('409 settings-changed: mostra a prévia nova com o aviso, e confirmar de novo vale por ela', async () => {
+    const el = await previewed()
+    expect(lines(el)).not.toContain(WARNING)
+    reply(409, { code: 'settings-changed', preview: DROPS })
+    await click(el, 'Desfazer a operação')
+    expect(calls.at(-1)?.body).toEqual({ id: 'op-1' })
+    expect(alertText(el)).toBe(CHANGED)
+    expect(lines(el)).toContain(WARNING)
+    expect(document.activeElement).toBe(button(el, 'Cancelar'))
+    reply(202, UNDOING)
+    await click(el, 'Desfazer a operação')
+    expect(calls.at(-1)?.body).toEqual({ id: 'op-1', confirmedDrops: true })
+    expect(strip(el)?.textContent).toContain('Desfazendo')
+  })
+
+  it('Continuar: o mesmo, com a prévia do que falta', async () => {
+    const left = { total: 3, changed: 2, lost: 0, failing: 0, kept: 0, left: 2, outside: 0, skipped: [], warnings: [] }
+    const { container } = render(view(edit({ ...UNDOING, state: 'incomplete' })))
+    reply(200, left)
+    await click(container, 'Continuar')
+    reply(409, { code: 'settings-changed', preview: { ...left, dropsSettings: true } })
+    await click(container, 'Confirmar')
+    expect(calls.at(-1)?.body).toEqual({ action: 'continue', confirmedLost: 0, id: 'undo-1' })
+    expect(alertText(container)).toBe(CHANGED)
+    expect(lines(container)).toEqual(['2 notas voltam', WARNING])
+    reply(202, UNDOING)
+    await click(container, 'Confirmar')
+    expect(calls.at(-1)?.body).toEqual({ action: 'continue', confirmedLost: 0, id: 'undo-1', confirmedDrops: true })
+  })
+})
+
+describe('a prévia quando a operação da faixa muda embaixo dela', () => {
+  it('uma parada que aparece e some não remonta a prévia: o foco e o Esc seguem', async () => {
+    const { container, rerender } = render(view(edit()))
+    reply(200, { ...PREVIEW, kept: 1, keptNotes: [{ path: 'Games/N2', reason: 'hidden' }] })
+    act(() => { openUndoPreview('op-1') })
+    await flush()
+    const list = button(container, 'Ver quais')!
+    act(() => list.focus())
+    rerender(view(edit({ ...RUNNING, id: 'op-9', state: 'incomplete' })))
+    await flush()
+    expect(strip(container)?.textContent).toContain('parou')
+    expect(document.activeElement).toBe(list)
+    rerender(view(edit()))
+    await flush()
+    expect(document.activeElement).toBe(list)
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await flush()
+    expect(strip(container)).toBeNull()
+    expect(document.activeElement).toBe(title(container))
+  })
+
+  it('a operação que rodava termina com a prévia aberta: o mesmo botão, com o foco', async () => {
+    vi.useFakeTimers()
+    const { container } = render(view(edit(RUNNING)))
+    replies.push({ status: 200, body: PREVIEW }, { status: 200, body: DONE })
+    await act(async () => { openUndoPreview('op-1'); await vi.advanceTimersByTimeAsync(10) })
+    const cancel = button(container, 'Cancelar')!
+    expect(document.activeElement).toBe(cancel)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+    expect(strip(container)?.textContent).not.toContain('Notas gravadas')
+    expect(document.activeElement).toBe(cancel)
+    expect(button(container, 'Cancelar')).toBe(cancel)
+  })
+
+  it('o botão com o foco some sem confirmação aberta: o foco vai para a faixa, e com ela, para o título', async () => {
+    const { container, rerender } = render(view(edit({ ...UNDOING, state: 'incomplete' })))
+    act(() => button(container, 'Continuar')!.focus())
+    rerender(view(edit(UNDOING)))
+    await flush()
+    expect(document.activeElement).toBe(strip(container))
+    cleanup()
+    const other = render(view(edit({ ...UNDOING, state: 'incomplete' })))
+    act(() => button(other.container, 'Continuar')!.focus())
+    other.rerender(view(edit()))
+    await flush()
+    expect(strip(other.container)).toBeNull()
+    expect(document.activeElement).toBe(title(other.container))
+  })
+
+  it('o foco que já tinha saído da faixa fica onde está', async () => {
+    const { container, rerender } = render(view(edit({ ...UNDOING, state: 'incomplete' })))
+    act(() => button(container, 'Continuar')!.focus())
+    act(() => title(container)!.focus())
+    rerender(view(edit(UNDOING)))
+    await flush()
+    expect(document.activeElement).toBe(title(container))
+  })
+})
+
+describe('a prévia recusada porque outra operação roda', () => {
+  const REFUSED = { ...PREVIEW, refusal: { code: 'running' } }
+
+  it('é pedida de novo quando ela termina, uma vez', async () => {
+    vi.useFakeTimers()
+    const { container } = render(view(edit()))
+    replies.push({ status: 200, body: REFUSED }, { status: 200, body: { ...RUNNING, id: 'op-9' } })
+    await act(async () => { openUndoPreview('op-1'); await vi.advanceTimersByTimeAsync(10) })
+    expect(alertText(container)).toBe('Há uma operação em andamento neste vault')
+    replies.push({ status: 200, body: { ...DONE, id: 'op-9' } }, { status: 200, body: PREVIEW })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+    expect(button(container, 'Desfazer a operação')).toBeTruthy()
+    expect(calls.filter(c => c.url.includes('/undo?id=op-1'))).toHaveLength(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(calls).toHaveLength(4)
+  })
+
+  it('já terminada na releitura: pede de novo só uma vez, sem laço', async () => {
+    const { container } = render(view(edit()))
+    for (let i = 0; i < 6; i++) replies.push({ status: 200, body: REFUSED }, { status: 200, body: { ...DONE, id: 'op-9' } })
+    act(() => { openUndoPreview('op-1') })
+    await flush()
+    await flush()
+    expect(calls.filter(c => c.url.includes('/undo?id=op-1'))).toHaveLength(2)
+    expect(alertText(container)).toBe('Há uma operação em andamento neste vault')
+  })
+
+  it('não tira o foco de quem está noutro lugar da página', async () => {
+    vi.useFakeTimers()
+    const { container } = render(view(edit()))
+    replies.push({ status: 200, body: REFUSED }, { status: 200, body: { ...RUNNING, id: 'op-9' } })
+    await act(async () => { openUndoPreview('op-1'); await vi.advanceTimersByTimeAsync(10) })
+    act(() => title(container)!.focus())
+    replies.push({ status: 200, body: { ...DONE, id: 'op-9' } }, { status: 200, body: PREVIEW })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+    expect(button(container, 'Desfazer a operação')).toBeTruthy()
+    expect(document.activeElement).toBe(title(container))
+  })
+})
+
+describe('a faixa de qualquer operação', () => {
+  it('a lista de falhas tem limite, e os caminhos longos saem cortados', async () => {
+    const failures = Array.from({ length: MAX_LISTED + 3 }, (_, i) => ({ path: i === 0 ? 'P'.repeat(900) : `Games/N${i}`, reason: 'untreated' }))
+    for (const s of [{ ...DONE, failures }, { ...UNDONE, abandoned: true as const, failures }]) {
+      const el = await finished(s)
+      const items = [...strip(el)!.querySelectorAll('.vault-prop-op-failures li')].map(li => li.textContent!)
+      expect(items).toHaveLength(MAX_LISTED + 1)
+      expect(items[0].length).toBeLessThan(200)
+      expect(items.at(-1)).toBe('e mais 3')
+      cleanup()
+    }
+  })
+
+  for (const [status, text] of [
+    [401, 'Sua sessão expirou; entre de novo'], [403, 'Você não pode mudar as propriedades deste vault'],
+  ] as const) {
+    it(`o acompanhamento que acaba com ${status}: a faixa diz que não sabe mais o andamento`, async () => {
+      vi.useFakeTimers()
+      const { container } = render(view(edit(RUNNING)))
+      reply(status, {})
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+      expect(strip(container)?.querySelector('[role="status"]')?.textContent).toBe('O andamento da operação não chega mais a esta página')
+      expect(alertText(container)).toBe(text)
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      expect(calls).toHaveLength(1)
+    })
+  }
+})
+
 describe('rodando, terminado e parado', () => {
   it('dois cliques mandam um pedido só; roda com o texto do desfazer e o foco na faixa', async () => {
     const el = await previewed()
@@ -380,9 +553,9 @@ describe('rodando, terminado e parado', () => {
       ...UNDONE, written: 1, back: 2, kept: 1, keptNotes: [{ path: 'Games/N2', reason: 'key-edited' }], deleted: 1,
       files: [{ file: 'base', result: 'back' }, { file: 'types', result: 'same' }, { file: 'config', result: 'kept', reason: 'edited', dropsSettings: true }],
     })
-    expect(strip(el)?.querySelector('[role="status"]')?.textContent).toBe('Operação desfeita; 2 notas voltaram')
+    expect(strip(el)?.querySelector('[role="status"]')?.textContent).toBe('Operação desfeita; 2 notas estão como antes dela')
     expect(lines(el)).toEqual([
-      '1 nota ficou como estava Ver quais',
+      '1 nota não mudou Ver quais',
       '1 nota foi apagada depois da operação e não voltou',
       'Notes/My Base.base: voltou inteiro',
       '.vaultwright/properties.json: ficou como estava; foi editado depois',
@@ -398,7 +571,7 @@ describe('rodando, terminado e parado', () => {
 
   it('plurais: nenhuma, uma e várias', async () => {
     for (const [back, text] of [
-      [0, 'Operação desfeita; nenhuma nota precisou voltar'], [1, 'Operação desfeita; 1 nota voltou'], [2, 'Operação desfeita; 2 notas voltaram'],
+      [0, 'Desfazer terminado; nenhuma nota voltou'], [1, 'Operação desfeita; 1 nota está como antes dela'], [2, 'Operação desfeita; 2 notas estão como antes dela'],
     ] as const) {
       const el = await finished({ ...UNDONE, back })
       expect(strip(el)?.querySelector('[role="status"]')?.textContent).toBe(text)
@@ -411,11 +584,11 @@ describe('rodando, terminado e parado', () => {
   it('parado: Continuar diz o que falta e manda o id do desfazer', async () => {
     const { container } = render(view(edit(STOPPED)))
     expect(strip(container)?.textContent).toBe(
-      'Desfazer: Renomear "rating" para "score"O desfazer parou no meio; 1 nota voltou até aquiContinuarAbandonar')
+      'Desfazer: Renomear "rating" para "score"O desfazer parou no meio; 1 nota está como antes da operaçãoContinuarAbandonar')
     reply(200, { total: 3, changed: 2, lost: 0, failing: 0, kept: 1, left: 3, outside: 0, skipped: [], warnings: [] })
     await click(container, 'Continuar')
     expect(strip(container)?.textContent).toContain('Continuar o desfazer')
-    expect(lines(container)).toEqual(['2 notas voltam', '1 nota fica como está'])
+    expect(lines(container)).toEqual(['2 notas voltam', '1 nota não muda'])
     reply(202, UNDOING)
     await click(container, 'Confirmar')
     expect(calls.at(-1)?.body).toEqual({ action: 'continue', confirmedLost: 0, id: 'undo-1' })
@@ -428,25 +601,50 @@ describe('rodando, terminado e parado', () => {
     await click(container, 'Abandonar')
     expect(strip(container)?.textContent).toContain('Abandonar o desfazer')
     expect(strip(container)?.textContent).toContain('2 notas ficam como estão agora. A configuração da base também, e a operação ainda pode ser desfeita.')
-    reply(200, { ...STOPPED, state: 'done', failures: [{ path: 'Games/N2', reason: 'untreated' }] })
+    reply(200, { ...STOPPED, state: 'done', abandoned: true, undoable: true, failures: [{ path: 'Games/N2', reason: 'untreated' }] })
     await click(container, 'Confirmar')
     expect(calls.at(-1)?.body).toEqual({ action: 'abandon', id: 'undo-1' })
-    expect(strip(container)?.querySelector('[role="status"]')?.textContent).toBe('Desfazer abandonado; 1 nota voltou')
-    expect(lines(container)).toEqual(['A operação continua no histórico'])
+    expect(strip(container)?.querySelector('[role="status"]')?.textContent).toBe('Desfazer abandonado; 1 nota está como antes da operação')
+    expect(lines(container)).toEqual(['A operação ainda pode ser desfeita'])
     expect(strip(container)?.querySelector('[aria-label="Não voltaram"]')?.textContent).toBe('Games/N2: Não tratada')
-    expect(button(container, 'Desfazer')).toBeUndefined()
+    // O botão abre de novo a prévia da operação, e não a do desfazer abandonado.
+    reply(200, PREVIEW)
+    await click(container, 'Desfazer')
+    expect(calls.at(-1)?.url).toBe('/api/vault/my-vault/property-ops/undo?id=op-1')
+    expect(button(container, 'Desfazer a operação')).toBeTruthy()
   })
 
-  it('abandonado quando só faltava a configuração não se diz desfeito', async () => {
-    const el = await finished({ ...UNDONE, files: [] })
-    expect(strip(el)?.querySelector('[role="status"]')?.textContent).toBe('Desfazer abandonado; 3 notas voltaram')
+  it('abandonado sem se saber se dá para desfazer: só diz que ela continua no histórico, sem botão', async () => {
+    const el = await finished({ ...UNDONE, abandoned: true, back: 1 })
+    expect(lines(el)).toEqual(['.obsidian/types.json: voltou inteiro', 'A operação continua no histórico'])
+    expect(button(el, 'Desfazer')).toBeUndefined()
   })
 
-  it('caiu preparando (prévia sem kept, tudo zerado): Continuar avisa que nada foi gravado, e o aviso fica', async () => {
+  it('abandonado ou desfeito é o servidor que diz, sem inferir das falhas nem dos arquivos', async () => {
+    const text = (el: HTMLElement) => strip(el)?.querySelector('[role="status"]')?.textContent
+    expect(text(await finished({ ...UNDONE, abandoned: true }))).toBe('Desfazer abandonado; 3 notas estão como antes da operação')
+    cleanup()
+    expect(text(await finished({ ...UNDONE, files: [] }))).toBe('Operação desfeita; 3 notas estão como antes dela')
+  })
+
+  it('parado antes de começar: diz isso, e oferece só o Abandonar, que funciona', async () => {
+    const { container } = render(view(edit({ ...STOPPED, preparing: true, done: 0, total: 0, back: 0 })))
+    expect(strip(container)?.querySelector('[role="status"]')?.textContent).toBe('O desfazer parou antes de começar; nenhuma nota voltou')
+    expect(button(container, 'Continuar')).toBeUndefined()
+    await click(container, 'Abandonar')
+    expect(strip(container)?.textContent).toContain('Nada mudou ainda, e a operação ainda pode ser desfeita.')
+    expect(calls).toEqual([])
+    reply(200, { ...STOPPED, state: 'done', done: 0, total: 0, back: 0, abandoned: true, undoable: true })
+    await click(container, 'Confirmar')
+    expect(strip(container)?.querySelector('[role="status"]')?.textContent).toBe('Desfazer abandonado; nenhuma nota voltou')
+    expect(button(container, 'Desfazer')).toBeTruthy()
+  })
+
+  it('de um servidor sem `preparing`: Continuar avisa que nada foi gravado, e o aviso fica', async () => {
     const { container } = render(view(edit({ ...STOPPED, done: 0, total: 0, back: 0 })))
     reply(200, { total: 0, changed: 0, lost: 0, failing: 0, left: 0, outside: 0, skipped: [], warnings: [] })
     await click(container, 'Continuar')
-    expect(lines(container)).toEqual(['Nenhuma nota falta voltar'])
+    expect(lines(container)).toEqual(['Não falta voltar nenhuma nota'])
     reply(409, { code: 'not-started', undoOf: 'op-1' })
     reply(200, IDLE)
     await click(container, 'Confirmar')
@@ -486,7 +684,7 @@ describe('a entrada da janela do histórico', () => {
     expect(container.querySelector('details')?.open).toBe(true)
     expect(document.activeElement).toBe(button(container, 'Cancelar'))
     await flush()
-    expect(lines(container)).toEqual(['3 notas voltam inteiras'])
+    expect(lines(container)).toEqual(['3 notas voltam a ser como antes da operação', '.obsidian/types.json: volta inteiro'])
     await click(container, 'Cancelar')
     expect(strip(container)).toBeNull()
     expect(document.activeElement).toBe(title(container))
@@ -507,7 +705,7 @@ describe('a entrada da janela do histórico', () => {
   it('em inglês', async () => {
     const el = await requested({ ...PREVIEW, whole: 1 }, undefined, 'en')
     expect(strip(el)?.textContent).toContain('Undo: Rename "rating" to "score"')
-    expect(lines(el)).toEqual(['1 note goes back whole'])
+    expect(lines(el)).toEqual(['1 note goes back to how it was before the operation', '.obsidian/types.json: goes back whole'])
   })
 
   it('sai com o bloco', () => {

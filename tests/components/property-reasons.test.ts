@@ -16,7 +16,7 @@ const CONFIG = {
 
 function opsWith(config: BaseConfigState | null, status: OpStatus | null = null): BaseOps {
   return {
-    slug: 'my-vault', base: BASE, status, shown: null, config,
+    slug: 'my-vault', base: BASE, status, shown: null, watchError: null, config,
     started: vi.fn(), refresh: vi.fn(), dismiss: vi.fn(),
     loadConfig: vi.fn(async () => null), changeConfig: vi.fn(async () => null),
     waiting: false, retry: () => ({ signal: new AbortController().signal, onWait: () => {} }),

@@ -24,7 +24,7 @@ const KEY_PREFIX = 'propertyOps.error.'
 /** Toda chave de erro que as chamadas podem devolver. */
 export const OPS_ERROR_KEYS: readonly string[] = [
   'network', 'session', 'forbidden', 'gone', 'no-pending', 'conflict', 'options', 'lost', 'operation', 'running',
-  'pending', 'other-operation', 'not-started', 'not-started-undo', 'not-undoable', 'not-latest', 'no-operation', 'disabled',
+  'pending', 'other-operation', 'not-started', 'not-started-undo', 'not-undoable', 'not-latest', 'settings-changed', 'no-operation', 'disabled',
   'refused', 'invalid', 'unavailable', 'history', 'busy', 'generic',
 ].map(k => KEY_PREFIX + k)
 
@@ -48,14 +48,16 @@ export interface OpsFailure {
   status: number // 0 = rede ou tempo esgotado; 401 também cobre o redirecionamento para o login
   errorKey: string
   /** O código da recusa (`exists`, `filter`…, `lost`, `operation`, `running`, `pending`, `other-operation`, `not-started`, `no-pending`,
-   *  `not-latest`, `not-undoable`, `no-operation`). */
+   *  `not-latest`, `not-undoable`, `settings-changed`, `no-operation`). */
   code?: string
   /** O detalhe da recusa, como o servidor o escreveu (texto, nunca HTML). */
   detail?: string
   /** No 409 `not-latest`: a operação a desfazer antes. */
   blockedBy?: BlockedBy
-  /** No 409 de perda maior: a prévia nova. */
+  /** No 409 de perda maior, e no `settings-changed` de Continuar: a prévia nova. */
   preview?: OpPreview
+  /** No 409 `settings-changed` do início de um desfazer: a prévia nova. */
+  undoPreview?: UndoPreviewReply
   /** No 409 da configuração: a versão e a base atuais (e as opções, quando vêm). */
   version?: string
   base?: BaseConfigJson
@@ -109,6 +111,7 @@ export function isOpStatus(v: unknown): v is OpStatusReply {
   return isObject(v) && typeof v.state === 'string' && STATES.has(v.state) && isCount(v.done) &&
     optionalCount(v.written) && isCount(v.total) && (v.base === undefined || typeof v.base === 'string') && (v.id === undefined || typeof v.id === 'string') &&
     (v.op === undefined || v.op === null || isObject(v.op)) && optionalText(v.undoOf) && optionalFlag(v.undoable) &&
+    optionalFlag(v.preparing) && optionalFlag(v.abandoned) &&
     optionalCount(v.back) && optionalCount(v.kept) && optionalCount(v.deleted) &&
     (v.keptNotes === undefined || isKeptNotes(v.keptNotes)) && (v.files === undefined || isUndoneFiles(v.files)) &&
     Array.isArray(v.failures) &&
@@ -118,7 +121,7 @@ export function isOpStatus(v: unknown): v is OpStatusReply {
 
 export function isOpPreview(v: unknown): v is OpPreview {
   return isObject(v) && isCount(v.total) && isCount(v.changed) && isCount(v.lost) && isCount(v.outside) &&
-    optionalCount(v.failing) && optionalCount(v.left) && optionalCount(v.kept) &&
+    optionalCount(v.failing) && optionalCount(v.left) && optionalCount(v.kept) && optionalFlag(v.dropsSettings) &&
     Array.isArray(v.skipped) && v.skipped.every(s => isObject(s) && typeof s.reason === 'string' && isCount(s.count)) &&
     Array.isArray(v.warnings) && v.warnings.every(w => typeof w === 'string') &&
     (v.refusal === undefined || (isObject(v.refusal) && typeof v.refusal.code === 'string'))
@@ -171,7 +174,7 @@ function errorKey(status: number, code: string | undefined, undo: boolean): stri
     case 404: return KEY_PREFIX + (code === 'no-pending' || code === 'no-operation' ? code : 'gone')
     case 409:
       if (code === 'lost' || code === 'operation' || code === 'running' || code === 'pending' || code === 'options' ||
-          code === 'other-operation' || code === 'not-undoable' || code === 'not-latest') {
+          code === 'other-operation' || code === 'not-undoable' || code === 'not-latest' || code === 'settings-changed') {
         return KEY_PREFIX + code
       }
       if (code === 'not-started') return KEY_PREFIX + (undo ? 'not-started-undo' : code)
@@ -228,6 +231,7 @@ async function call<T>(
   const blockedBy = blockedByOf(data?.blockedBy)
   if (blockedBy) fail.blockedBy = blockedBy
   if (data && isOpPreview(data.preview)) fail.preview = previewOf(data.preview)
+  else if (data && isUndoPreview(data.preview)) fail.undoPreview = undoPreviewOf(data.preview)
   if (data && typeof data.version === 'string') fail.version = data.version
   if (data && isBaseJson(data.base)) fail.base = data.base
   if (data && isOptionLists(data.options)) fail.options = data.options
@@ -257,22 +261,28 @@ export const startOp = (
 export const previewUndo = (slug: string, id: string, busy?: BusyOptions): Promise<OpsResult<UndoPreviewReply>> =>
   call(root(slug) + '/property-ops/undo?id=' + encodeURIComponent(id), {}, ANALYSIS_TIMEOUT_MS, [200], isUndoPreview, undoPreviewOf, busy ?? {})
 
-export const startUndo = (slug: string, id: string, busy?: BusyOptions): Promise<OpsResult<OpStatusReply>> =>
-  call(root(slug) + '/property-ops/undo', post({ id }), ANALYSIS_TIMEOUT_MS, [202], isOpStatus, statusOf, busy ?? {})
+// O campo só vai quando a prévia à mostra avisou que saem também ajustes feitos depois da operação.
+const drops = (confirmed: boolean) => (confirmed ? { confirmedDrops: true } : {})
+
+/** Começa a desfazer. `confirmedDrops`: a prévia à mostra avisou dos ajustes que saem (sem isso, 409 `settings-changed`). */
+export const startUndo = (slug: string, id: string, busy?: BusyOptions, confirmedDrops = false): Promise<OpsResult<OpStatusReply>> =>
+  call(root(slug) + '/property-ops/undo', post({ id, ...drops(confirmedDrops) }), ANALYSIS_TIMEOUT_MS, [202], isOpStatus, statusOf, busy ?? {})
 
 /**
  * Continuar leva a perda confirmada na prévia do que falta; Abandonar, só a ação. Os dois levam o
  * `id` da operação que a tela leu (`null` para a pendência sem identidade): se a pendência atual é
- * outra, o servidor recusa com 409 `other-operation`.
+ * outra, o servidor recusa com 409 `other-operation`. `confirmedDrops`, no Continuar de um desfazer: como em `startUndo`.
  */
-export function resumeOp(slug: string, action: 'continue', confirmedLost: number, id: string | null, busy?: BusyOptions): Promise<OpsResult<OpStatusReply>>
+export function resumeOp(
+  slug: string, action: 'continue', confirmedLost: number, id: string | null, busy?: BusyOptions, confirmedDrops?: boolean,
+): Promise<OpsResult<OpStatusReply>>
 export function resumeOp(slug: string, action: 'abandon', id: string | null, busy?: BusyOptions): Promise<OpsResult<OpStatusReply>>
 export function resumeOp(
   slug: string, action: 'continue' | 'abandon', a: number | string | null, b?: string | null | BusyOptions,
-  c?: BusyOptions,
+  c?: BusyOptions, confirmedDrops = false,
 ): Promise<OpsResult<OpStatusReply>> {
   const isContinue = action === 'continue'
-  const body = isContinue ? { action, confirmedLost: a, id: b } : { action, id: a }
+  const body = isContinue ? { action, confirmedLost: a, id: b, ...drops(confirmedDrops) } : { action, id: a }
   const busy = isContinue ? c : (typeof b === 'object' && b !== null ? b : undefined)
   return call(root(slug) + '/property-ops/resume', post(body), ANALYSIS_TIMEOUT_MS, [200, 202], isOpStatus, statusOf, busy ?? {})
 }

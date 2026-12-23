@@ -10,7 +10,7 @@ import { useI18n } from '@/components/i18n/I18nProvider'
 import { useBusyOptions } from '@/components/shared/useBusyOptions'
 import { useUnmountSignal } from '@/components/shared/useUnmountSignal'
 import {
-  UndoConfirm, UndoResult, abandonText, remainingLines, undoSpec, undoStatusText, undoWhat,
+  MAX_LISTED, MAX_PATH, UndoConfirm, UndoResult, abandonText, clip, remainingLines, undoSpec, undoStatusText, undoWhat, undoableId,
 } from '@/components/viewer/UndoOperation'
 import { onUndoRequest } from '@/components/viewer/undo-request'
 import type { CreatableFormat, FailureCode, OpPreview, OpStatus, PropertyOp } from '@/lib/property-ops'
@@ -115,6 +115,8 @@ export interface BaseOps {
   status: OpStatusReply | null
   /** O que a faixa desta base mostra, ou null. */
   shown: OpStatusReply | null
+  /** Por que o andamento da que rodava deixou de chegar (sessão, permissão): a chave do erro, ou null. */
+  watchError: string | null
   started(status: OpStatusReply): void
   /** Relê o estado da operação no servidor (outra aba ou o script pode tê-la mudado). */
   refresh(): void
@@ -157,14 +159,17 @@ export function useBaseOps(slug: string, manage: { base: string; operation?: OpS
   if (running && !follow) setFollow(true)
 
   const enabled = manage !== undefined
+  const [watchError, setWatchError] = useState<string | null>(null)
   useEffect(() => {
-    if (!running || !enabled) return
-    return watchOperation(slug, s => setStatus(s))
-  }, [running, slug, enabled])
+    if (!running || !enabled || watchError !== null) return
+    return watchOperation(slug, s => setStatus(s), setWatchError)
+  }, [running, slug, enabled, watchError])
 
   const refresh = useCallback(() => {
     void fetchOperation(slug).then(r => {
-      if (r.ok) setStatus(r.data.state === 'idle' ? null : r.data)
+      if (!r.ok) return
+      setStatus(r.data.state === 'idle' ? null : r.data)
+      setWatchError(null)
     })
   }, [slug])
 
@@ -216,9 +221,10 @@ export function useBaseOps(slug: string, manage: { base: string; operation?: OpS
   if (mine && (mine.state === 'running' || mine.state === 'incomplete')) shown = mine
   else if (mine?.state === 'done' && follow && !dismissed) shown = mine
   return {
-    slug, base, status, shown, config, loadConfig, changeConfig, refresh, retry, waiting: waitCount > 0,
+    slug, base, status, shown, watchError: running ? watchError : null, config, loadConfig, changeConfig, refresh, retry, waiting: waitCount > 0,
     started(s) {
       setStatus(s)
+      setWatchError(null)
       setStartedId(s.id ?? null)
       setFollow(true)
       setDismissed(false)
@@ -233,7 +239,12 @@ export function useBaseOps(slug: string, manage: { base: string; operation?: OpS
 
 // Cada pedido recebe as opções do reenvio no 429 (`BaseOps.retry`), e as passa ao cliente.
 // `P` é a prévia: a de uma operação ou a de um desfazer (`undoSpec`).
-type AnyPreview = { refusal?: { code: string }; lost?: number }
+type AnyPreview = { refusal?: { code: string }; lost?: number; dropsSettings?: boolean; files?: readonly { dropsSettings?: boolean }[] }
+
+// A prévia avisou que saem também ajustes feitos depois da operação? (Só a de um desfazer.)
+const warnsOfDrops = (p: AnyPreview | null): boolean =>
+  p !== null && (p.dropsSettings === true || (p.files ?? []).some(f => f.dropsSettings))
+
 export interface FlowSpec<P extends AnyPreview = OpPreview> {
   title: string
   /** Só no desfazer: a operação que se quer desfazer. */
@@ -247,7 +258,8 @@ export interface FlowSpec<P extends AnyPreview = OpPreview> {
   loadNote?: (busy: BusyOptions) => Promise<string>
   /** Operação de opção: `exists` e `name` falam da opção. */
   option?: boolean
-  start: (confirmedLost: number, busy: BusyOptions) => Promise<OpsResult<OpStatusReply>>
+  /** `confirmedDrops`: a prévia à mostra avisou dos ajustes que saem junto com um desfazer. */
+  start: (confirmedLost: number, busy: BusyOptions, confirmedDrops: boolean) => Promise<OpsResult<OpStatusReply>>
   /** O estado relido depois de um início sem resposta é o deste início? Sem isto, vale a regra das operações. */
   accepted?: (now: OpStatusReply, before: OpStatusReply | null) => boolean
   /** A falha do início que vira a recusa da prévia (sem Confirmar), em vez de um erro. */
@@ -358,7 +370,7 @@ export function useOpFlow<P extends AnyPreview = OpPreview>(ops: BaseOps, after?
     const before = ops.status
     const { busy, block } = request()
     setFlow({ ...f, phase: 'starting', error: null })
-    const r = await f.spec.start(f.preview?.lost ?? 0, busy)
+    const r = await f.spec.start(f.preview?.lost ?? 0, busy, warnsOfDrops(f.preview))
     if (block.aborted) return
     const begun = (s: OpStatusReply) => {
       ops.started(s)
@@ -394,13 +406,14 @@ export function useOpFlow<P extends AnyPreview = OpPreview>(ops: BaseOps, after?
           JSON.stringify(now.op) === JSON.stringify(before.op)) return unknown()
       }
     }
-    if (r.status === 404 || (r.status === 409 && !r.preview)) ops.refresh()
+    const renewed = (f.spec.undoId === undefined ? r.preview : r.undoPreview) as P | undefined
+    if (r.status === 404 || (r.status === 409 && !renewed)) ops.refresh()
     if (ref.current?.spec !== f.spec) return
     const refusal = f.spec.refusal?.(r)
     if (refusal && f.preview) return setFlow({ ...f, phase: 'confirm', preview: { ...f.preview, refusal }, error: null })
-    // Perda maior que a confirmada: a prévia nova entra no lugar, e confirmar de novo vale por ela. Só
-    // uma operação a traz: um desfazer não perde valor.
-    setFlow({ ...f, phase: 'confirm', preview: (r.preview as P | undefined) ?? f.preview, error: textOf(f.spec, r) })
+    // Perda maior que a confirmada, ou ajustes que a prévia de um desfazer não mostrou: a prévia nova entra
+    // no lugar, e confirmar de novo vale por ela.
+    setFlow({ ...f, phase: 'confirm', preview: renewed ?? f.preview, error: textOf(f.spec, r) })
   }
 
   // Desistir fecha a confirmação e interrompe a espera de um 429.
@@ -423,7 +436,10 @@ export function OpConfirm({ flow, onConfirm, onCancel }: { flow: Flow; onConfirm
       {flow.phase === 'analyzing' ? <p role="status">{t('propertyOps.confirm.analyzing')}</p> : null}
       {(flow.note ?? flow.spec.note) ? <p>{flow.note ?? flow.spec.note}</p> : null}
       {p && flow.spec.lines ? (
-        <ul className="vault-prop-op-counts">{flow.spec.lines(p).map(line => <li key={line}>{line}</li>)}</ul>
+        <ul className="vault-prop-op-counts">
+          {flow.spec.lines(p).map(line => <li key={line}>{line}</li>)}
+          {p.dropsSettings ? <li className="vault-prop-op-lost">{t('propertyOps.undo.drops')}</li> : null}
+        </ul>
       ) : p ? (
         <ul className="vault-prop-op-counts">
           <li>{t('propertyOps.confirm.changed', { changed: p.changed, total: p.total })}</li>
@@ -471,6 +487,12 @@ function closeTarget(from: HTMLElement | null, op: PropertyOp | undefined): HTML
   return block.querySelector<HTMLElement>('summary.vault-properties-summary')
 }
 
+// O foco está na faixa, ou em lugar nenhum: pode ser posto nela sem tirar ninguém de onde está.
+function strayFocus(strip: HTMLElement | null): boolean {
+  const now = document.activeElement
+  return !now || now === document.body || (strip?.contains(now) ?? false)
+}
+
 // A confirmação aberta é a prévia de um desfazer, e não a de Continuar ou Abandonar.
 const isUndoFlow = (f: Flow<OpPreview | UndoPreviewReply>): f is Flow<UndoPreviewReply> => f.spec.undoId !== undefined
 
@@ -490,13 +512,17 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
   // A confirmação que fechou sozinha (abaixo) com o foco nela: ele vai para a faixa, ou para o título
   // do bloco quando a faixa sumiu junto.
   const refocus = useRef(false)
-  const titleRef = useRef<HTMLElement | null>(null)
+  // A âncora existe sempre: a faixa pode não estar à mostra, e é por ela que se acha o bloco.
+  const anchorRef = useRef<HTMLSpanElement>(null)
+  // Para onde vai o foco que ficou sem lugar: a faixa, ou o título do bloco sem ela.
+  const home = () => stripRef.current ??
+    anchorRef.current?.closest('details.vault-properties')?.querySelector<HTMLElement>('summary.vault-properties-summary')
   useEffect(() => {
     if (flow) return
     if (refocus.current) {
       refocus.current = false
       const now = document.activeElement
-      if (!now || now === document.body) (stripRef.current ?? titleRef.current)?.focus()
+      if (!now || now === document.body) home()?.focus()
       return
     }
     if (!opener.current) return
@@ -506,17 +532,16 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     if (target) return target.focus()
     // Sem o botão (a operação mudou, ou a prévia veio de fora): a faixa, ou o título do bloco.
     const now = document.activeElement
-    if (!now || now === document.body) (stripRef.current ?? titleRef.current)?.focus()
+    if (!now || now === document.body) home()?.focus()
   }, [flow])
   // Ao mostrar a confirmação (e a cada fase dela), o foco vai para o Cancelar, como no menu: o
   // botão que a abriu sumiu, e o Confirmar fica desabilitado enquanto começa.
   const phase = flow?.phase ?? null
   const undoId = flow?.spec.undoId
+  // A prévia que se refez sozinha não tira o foco de quem está noutro lugar da página.
+  const quiet = useRef(false)
   useEffect(() => {
-    if (!phase) return
-    // Só troca quando acha: a faixa pode ter sumido no mesmo render (a releitura e a volta da
-    // confirmação juntas), e o título guardado antes é o destino do foco.
-    titleRef.current = stripRef.current?.closest('details.vault-properties')?.querySelector<HTMLElement>('summary.vault-properties-summary') ?? titleRef.current
+    if (!phase || (quiet.current && !strayFocus(stripRef.current))) return
     stripRef.current?.querySelector<HTMLElement>('.vault-prop-op-actions .vault-prop-btn:not(.is-primary)')?.focus()
   }, [phase, undoId])
   // O aviso de que a operação parada mudou (409 `other-operation`) ou sumiu (404 `no-pending`): a chave
@@ -544,8 +569,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     if (!flow || flow.phase === 'starting' || openedFor.current === null || openedFor.current === shownKey) return
     openedFor.current = null
     opener.current = null
-    const now = document.activeElement
-    refocus.current = !now || now === document.body || (stripRef.current?.contains(now) ?? false)
+    refocus.current = strayFocus(stripRef.current)
     cancel()
   }, [flow, shownKey, cancel])
   // Outra operação começou com a prévia de um desfazer aberta (o menu, ou outra aba): as contas não
@@ -556,21 +580,41 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     if (!flow || !isUndoFlow(flow) || flow.phase !== 'confirm' || !flow.preview || flow.preview.refusal) return
     if (runningKey === null || runningKey === undoOpenedIn.current) return
     opener.current = null
-    const now = document.activeElement
-    refocus.current = !now || now === document.body || (stripRef.current?.contains(now) ?? false)
+    refocus.current = strayFocus(stripRef.current)
     cancel()
   }, [flow, runningKey, cancel])
+  // A operação do vault que se conhecia ao pedir a prévia, e se alguma rodou desde então.
+  const known = ops.status?.id ?? null
+  const askedWith = useRef<{ id: string | null; ran: boolean }>({ id: null, ran: false })
   const openUndo = (id: string, from: 'undo' | 'request' | null) => {
     if (from) opener.current = from
     setNotice(null)
     setNoticeFor(undefined)
     openedFor.current = null
     undoOpenedIn.current = runningKey
+    askedWith.current = { id: known, ran: runningKey !== null }
+    quiet.current = false
     void ask(undoSpec(ops.slug, id) as FlowSpec<OpPreview | UndoPreviewReply>)
   }
-  // A janela do histórico pede a prévia de uma operação (`openUndoPreview`). A âncora existe sempre: a
-  // faixa pode não estar à mostra, e é por ela que se acha o bloco, que vem fechado.
-  const anchorRef = useRef<HTMLSpanElement>(null)
+  // A recusa porque outra operação roda vale só enquanto ela roda: quando termina, a prévia é pedida de
+  // novo. Se a releitura já a traz terminada, pede uma vez só: outra recusa igual seria um laço.
+  const refused = flow && isUndoFlow(flow) && flow.phase === 'confirm' && flow.preview?.refusal?.code === 'running' ? flow : null
+  const askedAgain = useRef<string | null>(null)
+  useEffect(() => {
+    if (!flow) askedAgain.current = null
+    if (!refused) return
+    const id = refused.spec.undoId!
+    if (runningKey !== null) {
+      askedWith.current.ran = true
+      return
+    }
+    const { id: before, ran } = askedWith.current
+    if (!ran && (known === before || askedAgain.current === id)) return
+    askedAgain.current = ran ? null : id
+    openUndo(id, null)
+    quiet.current = true
+  })
+  // A janela do histórico pede a prévia de uma operação (`openUndoPreview`), num bloco que vem fechado.
   const requestRef = useRef<(id: string) => void>(() => {})
   useEffect(() => {
     requestRef.current = id => {
@@ -580,7 +624,17 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     }
   })
   useEffect(() => onUndoRequest(id => requestRef.current(id)), [])
-  const anchor = <span ref={anchorRef} hidden />
+  // O controle da faixa que tinha o foco sumiu com o que ela mostrava (a operação mudou): o foco não fica
+  // no `body`. Quem saiu dele por conta própria não é trazido de volta.
+  const focused = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!focused.current || focused.current.isConnected) return
+    // A confirmação vai fechar por si (a operação dela sumiu), e quem a fecha põe o foco.
+    if (flow && !stripRef.current) return
+    focused.current = null
+    const now = document.activeElement
+    if (!now || now === document.body) home()?.focus()
+  })
 
   const s = ops.shown
   const closeNotice = () => {
@@ -597,42 +651,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
   const undoConfirm = flow && isUndoFlow(flow) ? (
     <UndoConfirm flow={flow} onConfirm={() => void confirm()} onCancel={cancel} onOpen={id => openUndo(id, null)} />
   ) : null
-  // Sem operação à mostra, ou com o resultado de uma, a prévia ocupa a faixa sozinha.
-  if (undoConfirm && (!s || s.state === 'done')) {
-    return (
-      <>
-        {anchor}
-        <div ref={stripRef} tabIndex={-1} className="vault-prop-op is-confirming" onKeyDown={onKeyDown}>{undoConfirm}</div>
-      </>
-    )
-  }
-  if (!s) {
-    if (!notice || flow) return anchor
-    return (
-      <>
-        {anchor}
-        <div ref={stripRef} tabIndex={-1} className="vault-prop-op">
-          <p className="vault-prop-error" role="alert">{t(notice)}</p>
-          <div className="vault-prop-op-actions">
-            <button type="button" className="vault-prop-btn" onClick={closeNotice}>{t('propertyOps.op.close')}</button>
-          </div>
-        </div>
-      </>
-    )
-  }
-  // Um desfazer nunca fala com o texto da operação que ele desfaz.
-  const undoing = s.undoOf !== undefined
-  const failed = s.failures.length
-  // `done` são as notas conferidas (o progresso); `written`, as gravadas (o resultado).
-  const vars = { done: s.done, total: s.total, written: s.written, failed }
-  // `done` com falhas só vem do Abandonar: as notas deixadas e os passos de configuração que não
-  // se fizeram. Não há o que refazer ali (refazer a operação inteira duplicaria de novo).
-  const text = undoing ? undoStatusText(t, s) : s.state === 'running' ? t('propertyOps.op.running', vars)
-    : failed > 0 && s.state === 'done' ? t('propertyOps.op.notCompleted', vars)
-      : failed > 0 ? t('propertyOps.op.failed', vars)
-      : s.state === 'incomplete' ? t('propertyOps.op.incomplete', vars)
-        : t('propertyOps.op.done', vars)
-
+  const undoing = s?.undoOf !== undefined
   // O 409 `other-operation`, o 409 `not-started` (a pendência sai) e o 404 `no-pending` deixam o aviso; o `useOpFlow` já relê o estado (404,
   // e 409 sem prévia). Vale para o pedido e para a prévia do que falta, lida ao abrir a confirmação: a
   // operação que sumiu antes do clique já responde 404 `no-pending` ali.
@@ -646,7 +665,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     }
     return r
   }
-  const resume = () => void ask({
+  const resume = (s: OpStatusReply) => void ask({
     title: t(undoing ? 'propertyOps.undo.continue' : 'propertyOps.confirm.continue'),
     ...(undoing && {
       lines: p => remainingLines(t, p),
@@ -655,13 +674,15 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     // A recusa de um renomear opção (o nome novo virou opção enquanto parada) fala da opção.
     option: s.op !== undefined && isOptionOp(s.op),
     preview: busy => withNotice(previewResume(ops.slug, busy)),
-    start: (lost, busy) => withNotice(resumeOp(ops.slug, 'continue', lost, s.id ?? null, busy)),
+    start: (lost, busy, drops) => withNotice(resumeOp(ops.slug, 'continue', lost, s.id ?? null, busy, drops)),
   })
   // Quantas notas ficam sem a operação vem da prévia do que falta (`left`: as que não estão no
   // estado final). Sem ela, um texto sem número.
-  const abandon = () => void ask({
+  const abandon = (s: OpStatusReply) => void ask({
     title: t(undoing ? 'propertyOps.undo.abandon' : 'propertyOps.confirm.abandon'),
-    loadNote: async busy => {
+    // Parado antes de decidir as notas: não há o que contar.
+    ...(s.preparing && { note: t('propertyOps.undo.leftNothing') }),
+    loadNote: s.preparing ? undefined : async busy => {
       const r = await withNotice(previewResume(ops.slug, busy))
       if (!r.ok && (r.status === 404 || r.status === 409) && !unmounted().aborted) ops.refresh()
       if (undoing) return abandonText(t, r.ok ? r.data.left : undefined)
@@ -671,42 +692,46 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     },
     start: (_lost, busy) => withNotice(resumeOp(ops.slug, 'abandon', s.id ?? null, busy)),
   })
-  const { op } = s
-  // `undoable` ausente não quer dizer que não dá: sem botão e sem texto.
-  const undoable = s.state === 'done' && !undoing && s.undoable === true ? s.id ?? null : null
+  const undoable = s ? undoableId(s) : null
   const close = () => {
-    closeTarget(stripRef.current, op)?.focus()
+    closeTarget(stripRef.current, s?.op)?.focus()
     setNotice(null)
     setNoticeFor(undefined)
     ops.dismiss()
   }
 
+  // Uma árvore só, com ou sem operação à mostra: a prévia aberta fica no mesmo lugar quando a operação
+  // embaixo dela aparece, termina ou some, e não perde o foco. Com a prévia, um resultado sai da frente.
+  const full = s !== null && !(undoConfirm && s.state === 'done') ? s : null
+  const alone = !full && notice !== null && !flow
   return (
     <>
-      {anchor}
-      <div
-        ref={stripRef} tabIndex={-1} className={'vault-prop-op' + (flow ? ' is-confirming' : '')} onKeyDown={onKeyDown}
-      >
-        {undoing ? <p className="vault-prop-op-what">{undoWhat(t, s, !sameBase(s.base, ops.base))}</p>
-          : op ? <p className="vault-prop-op-what">{kindText(t, op)}</p> : null}
-        <p className="vault-prop-op-text" role="status">{text}</p>
-        {undoing ? <UndoResult s={s} /> : null}
-        {failed > 0 ? (
-          <ul
-            className="vault-prop-op-failures"
-            aria-label={t(s.state !== 'done' ? 'propertyOps.op.failures'
-              : undoing ? 'propertyOps.undo.notBack' : 'propertyOps.op.notCompletedList')}
-          >
-            {s.failures.map((f, i) => <li key={i}>{`${f.path}: ${reasonText(t, f)}`}</li>)}
-          </ul>
-        ) : null}
-        {notice && !flow ? <p className="vault-prop-error" role="alert">{t(notice)}</p> : null}
-        {undoConfirm ?? (flow ? (
-          <OpConfirm flow={flow as Flow} onConfirm={() => void confirm()} onCancel={cancel} />
-        ) : (
-          <div className="vault-prop-op-actions">
-            {s.state === 'incomplete' ? (
-              <>
+      <span ref={anchorRef} hidden />
+      {full || undoConfirm || alone ? (
+        <div
+          ref={stripRef} tabIndex={-1} className={'vault-prop-op' + (flow ? ' is-confirming' : '')} onKeyDown={onKeyDown}
+          onFocus={e => {
+            focused.current = e.target
+          }}
+          onBlur={e => {
+            // Trocar de janela também dispara isto, com o foco ainda no controle.
+            if (document.activeElement !== e.target) focused.current = null
+          }}
+        >
+          {full ? <OperationText s={full} base={ops.base} watchError={ops.watchError} /> : null}
+          {notice && !flow ? <p className="vault-prop-error" role="alert">{t(notice)}</p> : null}
+          {undoConfirm}
+          {full && flow && !undoConfirm ? (
+            <OpConfirm flow={flow as Flow} onConfirm={() => void confirm()} onCancel={cancel} />
+          ) : null}
+          {alone ? (
+            <div className="vault-prop-op-actions">
+              <button type="button" className="vault-prop-btn" onClick={closeNotice}>{t('propertyOps.op.close')}</button>
+            </div>
+          ) : null}
+          {full && !flow ? (
+            <div className="vault-prop-op-actions">
+              {full.state === 'incomplete' && !full.preparing ? (
                 <button
                   ref={resumeRef} type="button" className="vault-prop-btn is-primary"
                   onClick={() => {
@@ -714,11 +739,13 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
                     setNotice(null)
                     setNoticeFor(undefined)
                     openedFor.current = shownKey
-                    resume()
+                    resume(full)
                   }}
                 >
-                  {t(failed > 0 ? 'propertyOps.op.retry' : 'propertyOps.op.continue')}
+                  {t(full.failures.length > 0 ? 'propertyOps.op.retry' : 'propertyOps.op.continue')}
                 </button>
+              ) : null}
+              {full.state === 'incomplete' ? (
                 <button
                   ref={abandonRef} type="button" className="vault-prop-btn"
                   onClick={() => {
@@ -726,24 +753,63 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
                     setNotice(null)
                     setNoticeFor(undefined)
                     openedFor.current = shownKey
-                    abandon()
+                    abandon(full)
                   }}
                 >
                   {t('propertyOps.op.abandon')}
                 </button>
-              </>
-            ) : null}
-            {undoable !== null ? (
-              <button ref={undoRef} type="button" className="vault-prop-btn" onClick={() => openUndo(undoable, 'undo')}>
-                {t('propertyOps.undo.button')}
-              </button>
-            ) : null}
-            {s.state === 'done' ? (
-              <button type="button" className="vault-prop-btn" onClick={close}>{t('propertyOps.op.close')}</button>
-            ) : null}
-          </div>
-        ))}
-      </div>
+              ) : null}
+              {undoable !== null ? (
+                <button ref={undoRef} type="button" className="vault-prop-btn" onClick={() => openUndo(undoable, 'undo')}>
+                  {t('propertyOps.undo.button')}
+                </button>
+              ) : null}
+              {full.state === 'done' ? (
+                <button type="button" className="vault-prop-btn" onClick={close}>{t('propertyOps.op.close')}</button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+/** O que a operação é, como está e o que falhou. */
+function OperationText({ s, base, watchError }: { s: OpStatusReply; base: string; watchError: string | null }) {
+  const { t } = useI18n()
+  // Um desfazer nunca fala com o texto da operação que ele desfaz.
+  const undoing = s.undoOf !== undefined
+  const failed = s.failures.length
+  // `done` são as notas conferidas (o progresso); `written`, as gravadas (o resultado).
+  const vars = { done: s.done, total: s.total, written: s.written, failed }
+  // `done` com falhas só vem do Abandonar: as notas deixadas e os passos de configuração que não
+  // se fizeram. Não há o que refazer ali (refazer a operação inteira duplicaria de novo).
+  const text = watchError ? t('propertyOps.op.unwatched')
+    : undoing ? undoStatusText(t, s) : s.state === 'running' ? t('propertyOps.op.running', vars)
+      : failed > 0 && s.state === 'done' ? t('propertyOps.op.notCompleted', vars)
+        : failed > 0 ? t('propertyOps.op.failed', vars)
+          : s.state === 'incomplete' ? t('propertyOps.op.incomplete', vars)
+            : t('propertyOps.op.done', vars)
+  return (
+    <>
+      {undoing ? <p className="vault-prop-op-what">{undoWhat(t, s, !sameBase(s.base, base))}</p>
+        : s.op ? <p className="vault-prop-op-what">{kindText(t, s.op)}</p> : null}
+      <p className="vault-prop-op-text" role="status">{text}</p>
+      {watchError ? <p className="vault-prop-error" role="alert">{t(watchError)}</p> : null}
+      {undoing ? <UndoResult s={s} /> : null}
+      {failed > 0 ? (
+        <ul
+          className="vault-prop-op-failures"
+          aria-label={t(s.state !== 'done' ? 'propertyOps.op.failures'
+            : undoing ? 'propertyOps.undo.notBack' : 'propertyOps.op.notCompletedList')}
+        >
+          {s.failures.slice(0, MAX_LISTED).map((f, i) => (
+            <li key={i}>{`${clip(f.path, MAX_PATH)}: ${clip(reasonText(t, f), MAX_PATH)}`}</li>
+          ))}
+          {failed > MAX_LISTED ? <li>{t('propertyOps.undo.more', { n: failed - MAX_LISTED })}</li> : null}
+        </ul>
+      ) : null}
     </>
   )
 }

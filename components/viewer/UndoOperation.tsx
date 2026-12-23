@@ -17,7 +17,7 @@ type KeptNote = UndoPreviewReply['keptNotes'][number]
 
 const KEY = 'propertyOps.undo.'
 const MAX_NAME = 80
-const MAX_PATH = 160
+export const MAX_PATH = 160
 /** Quantas notas uma lista mostra; o resto vira "e mais N". */
 export const MAX_LISTED = 20
 
@@ -27,10 +27,8 @@ const TYPES = new Set([
 const REFUSALS = new Set(['running', 'pending', 'not-undoable', 'not-latest'])
 const REASONS = new Set(['key-edited', 'unreadable', 'unsafe', 'hidden'])
 const FILE_REASONS = new Set(['edited', 'unreadable', 'unsafe', 'notes', 'missing'])
-// Os três arquivos que uma rodada inteira trata.
-const CONFIG_FILES = 3
 
-function clip(text: string, max = MAX_NAME): string {
+export function clip(text: string, max = MAX_NAME): string {
   if (text.length <= max) return text
   const chars = Array.from(text)
   return chars.length <= max ? text : chars.slice(0, max - 1).join('') + '…'
@@ -75,6 +73,10 @@ function dateText(locale: string, at: number): string {
 const fileName = (file: string, base: string): string =>
   file === 'base' ? clip(base, MAX_PATH) : file === 'types' ? '.obsidian/types.json' : '.vaultwright/properties.json'
 
+/** Os arquivos com linha própria, na prévia e no fim: os que mudam, e os que ficam por algum motivo. */
+const listedFiles = (files: readonly UndoneFile[]): UndoneFile[] => files.filter(f => f.result !== 'same' || f.partial)
+const dropsSettings = (files: readonly UndoneFile[]): boolean => files.some(f => f.dropsSettings)
+
 // `will` = a prévia, `did` = o que já aconteceu.
 function fileText(t: TFunc, when: 'will' | 'did', f: UndoneFile, base: string): string {
   const result = f.result === 'back' || f.result === 'fields' ? f.result : 'kept'
@@ -91,7 +93,7 @@ export function undoSpec(slug: string, id: string): FlowSpec<UndoPreviewReply> {
     title: '',
     undoId: id,
     preview: busy => previewUndo(slug, id, busy),
-    start: (_lost, busy) => startUndo(slug, id, busy),
+    start: (_lost, busy, drops) => startUndo(slug, id, busy, drops),
     // Pedir de novo é seguro: o servidor recusa o que já foi desfeito. Só conta como aceito o desfazer
     // desta operação que não é o que já se conhecia (um abandonado antes tem o mesmo `undoOf`).
     accepted: (now, before) => now.undoOf === id && now.id !== before?.id,
@@ -135,20 +137,17 @@ function NoteList({ text, notes, total }: { text: string; notes: readonly KeptNo
 
 function UndoCounts({ p }: { p: UndoPreviewReply }) {
   const { t } = useI18n()
-  // O arquivo que volta inteiro só tem linha quando nenhuma nota volta: aí é ele o que muda.
-  const noNotes = p.whole + p.keys === 0
-  const files = p.files.filter(f => f.result === 'kept' || f.result === 'fields' || f.partial || (noNotes && f.result === 'back'))
   return (
     <ul className="vault-prop-op-counts">
-      {noNotes ? <li>{t(KEY + 'none')}</li> : null}
+      {p.whole + p.keys === 0 ? <li>{t(KEY + 'none')}</li> : null}
       {p.whole > 0 ? <li>{counted(t, 'whole', p.whole)}</li> : null}
       {p.keys > 0 ? <li>{counted(t, 'keys', p.keys)}</li> : null}
       {p.kept > 0 ? <NoteList text={counted(t, 'keep', p.kept)} notes={p.keptNotes} total={p.kept} /> : null}
       {p.deleted > 0 ? <li>{counted(t, 'gone', p.deleted)}</li> : null}
       {p.done > 0 ? <li>{counted(t, 'asBefore', p.done)}</li> : null}
       {p.failing > 0 ? <li>{counted(t, 'failing', p.failing)}</li> : null}
-      {files.map(f => <li key={f.file}>{fileText(t, 'will', f, p.base)}</li>)}
-      {p.files.some(f => f.dropsSettings) ? <li className="vault-prop-op-lost">{t(KEY + 'drops')}</li> : null}
+      {listedFiles(p.files).map(f => <li key={f.file}>{fileText(t, 'will', f, p.base)}</li>)}
+      {dropsSettings(p.files) ? <li className="vault-prop-op-lost">{t(KEY + 'drops')}</li> : null}
     </ul>
   )
 }
@@ -200,10 +199,12 @@ export function UndoConfirm({ flow, onConfirm, onCancel, onOpen }: {
   )
 }
 
-// Um `done` também vem do Abandonar: com o que não voltou em `failures` ou, quando só faltava a
-// configuração, com os arquivos por tratar fora de `files`.
-const wasAbandoned = (s: OpStatusReply): boolean =>
-  s.state === 'done' && (s.failures.length > 0 || (s.files ?? []).length < CONFIG_FILES)
+// Um `done` também vem do Abandonar.
+const wasAbandoned = (s: OpStatusReply): boolean => s.state === 'done' && s.abandoned === true
+
+/** A operação que o botão Desfazer da faixa oferece, ou null. Sem `undoable` não se sabe: sem botão. */
+export const undoableId = (s: OpStatusReply): string | null =>
+  s.state !== 'done' || s.undoable !== true ? null : s.undoOf === undefined ? s.id ?? null : wasAbandoned(s) ? s.undoOf : null
 
 /** O que a faixa diz que está sendo desfeito; com a base, quando não é a da nota aberta. */
 export function undoWhat(t: TFunc, s: OpStatusReply, otherBase: boolean): string {
@@ -215,6 +216,8 @@ export function undoStatusText(t: TFunc, s: OpStatusReply): string {
   if (s.state === 'running') {
     return s.total === 0 ? t(KEY + 'runningNone') : t(KEY + (s.total === 1 ? 'runningOne' : 'runningMany'), { done: s.done, n: s.total })
   }
+  if (s.preparing) return t(KEY + 'stoppedEarly')
+  // `back` conta também as que já estavam como antes: o texto diz como estão, e não que voltaram.
   return countedOrNone(t, s.state === 'incomplete' ? 'stopped' : wasAbandoned(s) ? 'abandoned' : 'done', s.back ?? 0)
 }
 
@@ -225,8 +228,8 @@ export function UndoResult({ s }: { s: OpStatusReply }) {
   const kept = s.kept ?? 0
   const deleted = s.deleted ?? 0
   const all = s.files ?? []
-  const files = all.filter(f => f.result !== 'same' || f.partial)
-  const drops = all.some(f => f.dropsSettings)
+  const files = listedFiles(all)
+  const drops = dropsSettings(all)
   const abandoned = wasAbandoned(s)
   if (kept + deleted + files.length === 0 && !drops && !abandoned) return null
   return (
@@ -235,7 +238,7 @@ export function UndoResult({ s }: { s: OpStatusReply }) {
       {deleted > 0 ? <li>{counted(t, 'deleted', deleted)}</li> : null}
       {files.map(f => <li key={f.file}>{fileText(t, 'did', f, s.base ?? '')}</li>)}
       {drops ? <li>{t(KEY + 'dropped')}</li> : null}
-      {abandoned ? <li>{t(KEY + 'stays')}</li> : null}
+      {abandoned ? <li>{t(KEY + (undoableId(s) === null ? 'stays' : 'stillUndoable'))}</li> : null}
     </ul>
   )
 }

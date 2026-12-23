@@ -489,6 +489,26 @@ describe('desfazer', () => {
     }
   })
 
+  it('a confirmação dos ajustes vai no pedido e no Continuar só quando é verdadeira', async () => {
+    const fn = mockFetch([202, STATUS], [202, STATUS], [202, STATUS])
+    await startUndo('v', OP, undefined, true)
+    await resumeOp('v', 'continue', 0, 'u', undefined, true)
+    await resumeOp('v', 'continue', 0, 'u')
+    expect([0, 1, 2].map(i => JSON.parse(callOf(fn, i)[1].body as string))).toEqual([
+      { id: OP, confirmedDrops: true },
+      { action: 'continue', confirmedLost: 0, id: 'u', confirmedDrops: true },
+      { action: 'continue', confirmedLost: 0, id: 'u' },
+    ])
+  })
+
+  it('409 settings-changed traz a prévia nova, a do desfazer ou a do que falta', async () => {
+    const left = { total: 1, changed: 1, lost: 0, failing: 0, outside: 0, skipped: [], warnings: [], dropsSettings: true }
+    mockFetch([409, { code: 'settings-changed', preview: { ...UNDO, op: {} } }], [409, { code: 'settings-changed', preview: left }])
+    const errorKey = 'propertyOps.error.settings-changed'
+    expect(await startUndo('v', OP)).toEqual({ ok: false, status: 409, code: 'settings-changed', errorKey, undoPreview: { ...UNDO, op: null } })
+    expect(await resumeOp('v', 'continue', 0, 'u')).toEqual({ ok: false, status: 409, code: 'settings-changed', errorKey, preview: left })
+  })
+
   it('429: a prévia e o pedido reenviam o mesmo', async () => {
     vi.useFakeTimers()
     const busy = [429, { retryAfterMs: 500 }] as [number, unknown]
@@ -516,7 +536,7 @@ describe('desfazer', () => {
   })
 
   it('estado com campo do desfazer sem forma: erro genérico', async () => {
-    const bad = [{ undoOf: 1 }, { undoable: 'sim' }, { back: '1' }, { kept: null }, { keptNotes: [1] }, { files: [{ file: 'base' }] }, { deleted: [] }]
+    const bad = [{ undoOf: 1 }, { undoable: 'sim' }, { back: '1' }, { kept: null }, { keptNotes: [1] }, { files: [{ file: 'base' }] }, { deleted: [] }, { abandoned: 'sim' }, { preparing: 1 }]
     mockFetch(...bad.map(b => [200, { ...STATUS, ...b }] as [number, unknown]))
     for (const b of bad) expect(await fetchOperation('v'), JSON.stringify(b)).toMatchObject({ ok: false })
   })
