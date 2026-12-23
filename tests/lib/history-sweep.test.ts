@@ -432,6 +432,9 @@ describe('sweepVault', () => {
     put('A', 'a2')
     await sweep()
     expect(db(h => h.last('A'))).toMatchObject({ source: 'operation', username: 'ana', operationId: 'op1' })
+    // E o antes e o depois entram na operação.
+    const [pair] = db(h => h.operationNotes('op1').map(n => [n.path, `${h.content(n.before)}`, `${h.content(n.after)}`]))
+    expect(pair).toEqual(['A', 'a', 'a2'])
   })
 
   it('intenção sem escrita só é descartada depois de 60 s, e não enquanto houver nota por ler', async () => {
