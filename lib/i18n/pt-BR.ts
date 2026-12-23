@@ -356,6 +356,9 @@ export const ptBR: Record<string, string> = {
   'dv.itemsMany': '{count} itens',
   'dv.unsupported': 'Consulta Dataview que o viewer não sabe mostrar:',
 
+  // ── Histórico de versões ──
+  'history.dataviewOff': 'Conteúdo gerado pelo Dataview: não aparece em versões antigas',
+
   // ── Lista de vaults ──
   'vaultList.title': 'Seus Vaults',
   'vaultList.subtitle': 'Selecione um vault para começar a explorar',
