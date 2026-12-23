@@ -84,6 +84,8 @@ export const undoHooks: { beforeFile: (file: OperationFile) => void | Promise<vo
 
 const HISTORY_FILE = '.vaultwright/history.db'
 const REAPPEAR_MS = 250
+/** Erros de leitura que passam sozinhos. */
+const PASSING: ReadonlySet<string> = new Set(['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'ETIMEDOUT'])
 const FILES: readonly OperationFile[] = ['base', 'types', 'config']
 const relOf = (file: OperationFile, op: StoredOperation): string =>
   file === 'base' ? op.base : file === 'types' ? TYPES_FILE : CONFIG_FILE
@@ -186,8 +188,10 @@ export function loadUndo(vault: VaultConfig, id: string): Undoing {
 
 // ─── Erros ────────────────────────────────────────────────────────────────────
 
-// O histórico parou de responder (e não é só um conteúdo estragado): nenhuma outra nota passaria.
-const isDown = (e: unknown): boolean => e instanceof HistoryUnavailable && !(e instanceof DamagedContent) && !isCorrupt(e)
+// Um conteúdo guardado está estragado: tentar de novo não adianta, e o que dependia dele fica como está.
+const isDamaged = (e: unknown): boolean => e instanceof DamagedContent || (e instanceof HistoryUnavailable && isCorrupt(e))
+// O histórico parou de responder: nenhuma outra nota passaria.
+const isDown = (e: unknown): boolean => e instanceof HistoryUnavailable && !isDamaged(e)
 
 // Uma nota do vault não se leu agora, e sem ela não se sabe se alguém usa o nome que sairia.
 class UnreadNote extends Error {
@@ -225,6 +229,8 @@ interface NoteContext {
   plan: OpPlan
   /** As notas da operação pelo conteúdo que ela deixou. */
   byAfter: ReadonlyMap<string, OperationNote[]>
+  /** Só na prévia: o caminho novo das que mudaram de lugar sem o histórico saber. */
+  moved?: ReadonlyMap<string, string>
   /** As trocas que uma rodada anterior anunciou, pelo número da nota. */
   writing: ReadonlyMap<number, UndoWriting>
 }
@@ -254,6 +260,17 @@ function isHidden({ vaultPath, ig }: NoteContext, note: string): boolean {
   }
 }
 
+// A nota saiu do lugar dela? O caminho não existe mais, ou o que está nele não é nem o que a operação
+// deixou nem o de antes.
+async function isDisplaced({ vaultPath, moved }: NoteContext, { path: old, before, after }: OperationNote): Promise<boolean> {
+  const note = moved?.get(old) ?? old
+  if (isGone(vaultPath, note)) return true
+  const bytes = await readBytes(path.join(vaultPath, ...`${note}.md`.split('/')))
+  if (!bytes) throw new UnreadNote(note)
+  const hash = hashOf(bytes)
+  return hash !== after && hash !== before
+}
+
 // O mesmo cálculo para a rodada e para a prévia. `retry`: esta rodada já viu a nota, e a troca
 // anunciada antes dela não conta mais.
 async function planNote(ctx: NoteContext, pair: OperationNote, note: string, retry = false): Promise<NotePlan> {
@@ -267,14 +284,18 @@ async function planNote(ctx: NoteContext, pair: OperationNote, note: string, ret
   const writing = retry ? undefined : ctx.writing.get(pair.noteId)
   if (writing?.to === hash) return { kind: 'same' }
 
-  // Duas notas que trocaram de nome entre duas varreduras: o conteúdo diz de qual delas é o par.
+  // Duas notas que trocaram de nome entre duas varreduras: o conteúdo diz de qual delas é o par. Só vale
+  // o de uma que saiu do lugar: a que segue no dela é outra nota, e esta foi editada até ficar igual.
   let own = pair
   if (hash !== pair.after && hash !== pair.before) {
-    const others = ctx.byAfter.get(hash) ?? []
+    const others: OperationNote[] = []
+    for (const n of ctx.byAfter.get(hash) ?? []) if (await isDisplaced(ctx, n)) others.push(n)
     if (others.length > 1) return { kind: 'kept', reason: 'unsafe' }
     own = others[0] ?? pair
   }
-  const sides = stored(vaultPath, h => ({ before: h.content(own.before), after: h.content(own.after) }))
+  // O lado que a nota tem agora não precisa do banco, onde pode estar danificado.
+  const side = (h: HistoryDb, want: string) => (want === hash ? disk.bytes : h.content(want))
+  const sides = stored(vaultPath, h => ({ before: side(h, own.before), after: side(h, own.after) }))
   const r = undoNote(sides.before, sides.after, disk.bytes, ctx.plan, own.mixed)
   if (r.kind === 'same' || r.kind === 'kept') return r
   // Mudada por alguém depois do anúncio: pode já ter voltado, e o que se desfaria seria o dessa pessoa.
@@ -324,16 +345,16 @@ function configPlanner({ vault, op, plan, allBases, noteLeft, returning, left }:
   const name = created ?? renamed
 
   // Quem usa o nome nas notas do vault, as escondidas e as de YAML quebrado inclusive. `recent`: alguém
-  // passou a usar depois de a operação começar. A que não se lê por falta de permissão conta como uso;
-  // a que falhou agora (`unread`) não prova nada.
+  // passou a usar depois de a operação começar. A que não se lê conta como uso, para o desfazer acabar;
+  // só a que falhou por um motivo que passa (`unread`) não prova nada, e fica para Continuar.
   const noteUse = lazy(async () => {
     const use: { any: boolean; recent: boolean; unread?: string } = { any: false, recent: false }
     for await (const n of vaultNotes(vault.path)) {
       if (returning?.has(n.path)) continue
       if (n.unread) {
         const { detail } = n.unread
-        if (detail === 'EACCES' || detail === 'EPERM') return { any: true, recent: true }
-        use.unread ??= detail ? `${n.path}: ${detail}` : n.path
+        if (detail === undefined || !PASSING.has(detail)) return { any: true, recent: true }
+        use.unread ??= `${n.path}: ${detail}`
       } else if (noteUsesKey(n, name!)) {
         use.any = true
         if (!usedBefore(vault.path, n, name!, op.startedAt)) return { any: true, recent: true }
@@ -351,7 +372,13 @@ function configPlanner({ vault, op, plan, allBases, noteLeft, returning, left }:
   const inBases = async (when: 'any' | 'recent'): Promise<boolean> => {
     const now = await otherBasesWith({ vault, config: null, base: op.base, allBases }, name!)
     if (when === 'any' || now.length === 0) return now.length > 0
-    const { before } = fileSides(vault, op, 'config')
+    let before: Buffer | null
+    try {
+      before = fileSides(vault, op, 'config').before
+    } catch (e) {
+      if (isDamaged(e)) return true // não se sabe se já geriam
+      throw e
+    }
     const then = { ...EMPTY_PROPERTY_CONFIG, ...(before && parseSnapshot(before)?.config) }
     return now.some(b => baseView(then, b, allBases).declared(name!) === undefined)
   }
@@ -462,9 +489,12 @@ interface NoteCounts {
   returning: Set<string>
 }
 
-async function countNotes(vault: VaultConfig, ctx: NoteContext, pairs: readonly OperationNote[]): Promise<NoteCounts> {
+// `all`: todas as notas da operação; contam-se as de `ids`, ou todas.
+async function countNotes(vault: VaultConfig, base: NoteContext, all: readonly OperationNote[], ids?: ReadonlySet<number>): Promise<NoteCounts> {
   const c: NoteCounts = { whole: 0, keys: 0, done: 0, deleted: 0, failing: 0, keptNotes: [], returning: new Set() }
-  const { gone, moved } = await movedNotes(vault, pairs)
+  const { gone, moved } = await movedNotes(vault, all)
+  const ctx: NoteContext = { ...base, moved }
+  const pairs = ids ? all.filter(n => ids.has(n.noteId)) : all
   const pause = slicer()
   for (const pair of pairs) {
     await pause()
@@ -484,7 +514,8 @@ async function countNotes(vault: VaultConfig, ctx: NoteContext, pairs: readonly 
       }
     } catch (e) {
       if (isDown(e)) throw e
-      c.failing++
+      if (isDamaged(e)) c.keptNotes.push({ path: note, reason: 'unreadable' })
+      else c.failing++
     }
   }
   return c
@@ -539,7 +570,7 @@ export async function previewContinueUndo(vault: VaultConfig, pending: PendingOp
   })
   if (!op || !plan) throw new OperationRefused('not-undoable')
   const ids = op.state === 'undone' ? new Set<number>() : remainingIds(pending)
-  const c = await countNotes(vault, noteContext(vault.path, plan, notes, pending), notes.filter(n => ids.has(n.noteId)))
+  const c = await countNotes(vault, noteContext(vault.path, plan, notes, pending), notes, ids)
   const changed = c.whole + c.keys
   return {
     total: ids.size, changed, lost: 0, failing: c.failing, kept: c.keptNotes.length,
@@ -663,6 +694,15 @@ function alreadyBack(vaultPath: string, note: string, undoId: string | undefined
   return stored(vaultPath, h => h.versions(note, { limit: 100 }).versions.some(v => v.source === 'undo' && v.operationId === undoId))
 }
 
+// O mesmo, só para a conta das gravadas: sem o histórico, a nota fica fora dela.
+function wroteBack(vaultPath: string, note: string, undoId: string | undefined): boolean {
+  try {
+    return alreadyBack(vaultPath, note, undoId)
+  } catch {
+    return false
+  }
+}
+
 // `save` grava a pendência, e lança se não gravou. `ctx` leva os anúncios das rodadas anteriores.
 async function undoOne(
   r: UndoRound, ctx: NoteContext, pair: OperationNote | undefined, p: string, save: () => Promise<void>,
@@ -685,6 +725,8 @@ async function undoOne(
     if (resumed && alreadyBack(vault.path, p, pending.id)) return { kind: 'written', path: p }
     for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
       const plan = await planNote(ctx, pair, p, attempt > 0)
+      // Uma rodada anterior anunciou a troca, e ela aconteceu.
+      if (plan.kind === 'same' && ctx.writing.has(pair.noteId)) return { kind: 'written', path: p }
       if (plan.kind !== 'write') return plan
       const { note, bytes } = plan
       settle()
@@ -705,6 +747,7 @@ async function undoOne(
     return { kind: 'fail', reason: 'note-changed' satisfies FailureCode }
   } catch (e) {
     if (isLost(e)) throw e
+    if (isDamaged(e)) return { kind: 'kept', reason: 'unreadable' }
     return { kind: 'fail', ...undoFailure(e), ...(isDown(e) && { down: true }) }
   } finally {
     if (announced && !unsure) settle()
@@ -758,8 +801,10 @@ export async function runUndo(r: UndoRound): Promise<OpStatus> {
     await persist()
     // Desfeita, só faltava a pendência sair: uma anotação dela que tenha se perdido não vale mais.
     const finished = undoing.op.state === 'undone'
-    if (finished) pending.remaining = []
-    else if (r.resumed) await followNotes(r).catch(historyFailed)
+    if (finished) {
+      pending.written.push(...pending.remaining.filter(p => wroteBack(vault.path, p, pending.id)))
+      pending.remaining = []
+    } else if (r.resumed) await followNotes(r).catch(historyFailed)
 
     const ctx = noteContext(vault.path, undoing.plan, undoing.notes, pending)
     const pairs = new Map(undoing.notes.map(n => [n.noteId, n]))
@@ -877,6 +922,10 @@ async function undoFiles({ vault, pending, undoing: { op, plan } }: UndoRound, s
     } catch (e) {
       if (isLost(e)) throw e
       if (announced && !unsure) settle()
+      if (isDamaged(e)) {
+        undo.files = [...undo.files.filter(f => f.file !== file), { ...merged(before, { file, result: 'kept', reason: 'unreadable' }), final: true }]
+        continue
+      }
       failures.push({ path: rel, ...undoFailure(e) })
     }
   }
@@ -916,22 +965,24 @@ export async function abandonUndo(vault: VaultConfig, slot: Slot, pending: Pendi
     let undoing: Undoing | null = null
     try {
       undoing = loadUndo(vault, pending.undoOf!)
-      if (undoing.op.state === 'undone') pending.remaining = []
     } catch {
       // Segue sem saber o que já voltou.
     }
     const ctx = undoing && noteContext(vault.path, undoing.plan, undoing.notes, pending)
     const pairs = new Map(undoing?.notes.map(n => [n.noteId, n]))
     const ids = new Map(pending.undo!.notes.map(n => [n.path, n.id]))
+    const finished = undoing?.op.state === 'undone'
     const left: PendingFailure[] = []
     for (const p of pending.remaining) {
       if (persist.lost) break
       const pair = pairs.get(ids.get(p) ?? NaN)
       try {
         // A nota gravada logo antes de uma queda ainda está em `remaining`.
-        const isBack = undoing && ctx && pair && !pair.deleted &&
-          (alreadyBack(vault.path, pair.path, pending.id) || (await planNote(ctx, pair, pair.path)).kind === 'same')
-        if (isBack) continue
+        const wrote = undoing && pair && alreadyBack(vault.path, pair.path, pending.id)
+        const isSame = undoing && ctx && pair && !pair.deleted && !wrote && !finished &&
+          (await planNote(ctx, pair, pair.path)).kind === 'same'
+        if (wrote || (isSame && ctx.writing.has(pair.noteId))) pending.written.push(pair.path)
+        if (wrote || isSame || finished) continue
       } catch (e) {
         if (isDown(e)) undoing = null
       }
