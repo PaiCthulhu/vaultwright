@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import { useRouter } from 'next/navigation'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import { Topbar } from '@/components/shared/Topbar'
 import { SidebarPanel } from './SidebarPanel'
@@ -9,6 +10,8 @@ import { PageStatusNotice } from './PageStatusNotice'
 import { PageWatcher } from './PageWatcher'
 import { GraphPanel } from './GraphPanel'
 import { GlobalGraph } from './GlobalGraph'
+import { HistoryButton, focusNextHistoryButton } from './HistoryButton'
+import { HistoryWindow } from './HistoryWindow'
 import { DrawerOverlay } from './DrawerOverlay'
 import { PanelResizer, PanelRail } from './PanelResizer'
 import { MobilePanelFab } from './MobilePanelFab'
@@ -45,6 +48,8 @@ interface VaultViewerProps {
   canManageProperties?: boolean
   // A operação de estrutura do vault, lida no servidor só para quem gerencia, numa nota de base.
   propertyOperation?: OpStatus
+  // Quem vê edita e a página é de uma nota: há o botão do histórico. Também fora do `page`.
+  noteHistory?: boolean
 }
 
 export function VaultViewer({
@@ -63,11 +68,15 @@ export function VaultViewer({
   canEditProperties,
   canManageProperties,
   propertyOperation,
+  noteHistory,
 }: VaultViewerProps) {
   const { t } = useI18n()
+  const router = useRouter()
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [graphOpen, setGraphOpen] = useState(false)
   const [globalGraph, setGlobalGraph] = useState(false)
+  // A janela do histórico: a nota aberta ou as apagadas do vault, e o botão que a abriu.
+  const [history, setHistory] = useState<{ view: 'note' | 'deleted'; opener: HTMLElement } | null>(null)
   const {
     layout,
     hydrated,
@@ -92,19 +101,30 @@ export function VaultViewer({
   // ContentPanel's memoized segments stay stable across re-renders.
   const articleClass = ['vault-article', ...pageCssClasses(page.frontmatter)].join(' ')
 
+  // A nota voltou ao disco e o build já foi pedido. O servidor devolve a página com o aviso de
+  // pendente, que a atualiza quando o build acaba.
+  function onRestored(path: string) {
+    setHistory(null)
+    if (path === page.path) return router.refresh()
+    focusNextHistoryButton()
+    router.push(`/vault/${vault.slug}/${path.split('/').map(encodeURIComponent).join('/')}`)
+  }
+
   function closeAll() {
     setSidebarOpen(false)
     setGraphOpen(false)
   }
 
   return (
-    <div className="flex flex-col" style={{ height: '100vh', background: 'var(--bg)' }}>
+    <>
+    <div className="flex flex-col" style={{ height: '100vh', background: 'var(--bg)' }} inert={history !== null}>
       <Topbar
         username={username}
         isAdmin={isAdmin}
         vaultName={vault.name}
         vaultSlug={vault.slug}
         pageName={page.title}
+        actions={noteHistory && <HistoryButton onOpen={opener => setHistory({ view: 'note', opener })} />}
       />
 
       <div className="vault-panels flex flex-1 min-h-0 flex-row overflow-hidden">
@@ -126,6 +146,7 @@ export function VaultViewer({
               pages={pagesIndex}
               tree={tree}
               onOpenGlobalGraph={() => setGlobalGraph(true)}
+              onOpenDeleted={canEditProperties ? opener => setHistory({ view: 'deleted', opener }) : undefined}
             />
           </div>
           <PanelRail side="left" onExpand={toggleSidebarCollapsed} label={t('panel.expandSidebar')} />
@@ -189,7 +210,8 @@ export function VaultViewer({
               }
               noticePlacement={pending?.mode === 'generating' ? 'after' : 'overlay'}
               notice={
-                pending ? (
+                // Ele atualiza a página quando ela fica pronta: com a janela do histórico aberta, espera.
+                pending && !history ? (
                   <PageStatusNotice
                     key={pending.mode + ':' + pending.path}
                     slug={vault.slug}
@@ -277,5 +299,16 @@ export function VaultViewer({
       {/* Mobile overlay */}
       {(sidebarOpen || graphOpen) && <DrawerOverlay onClick={closeAll} />}
     </div>
+    {history && (
+      <HistoryWindow
+        key={`${vault.slug}:${page.path}:${history.view}`}
+        slug={vault.slug}
+        opener={history.opener}
+        note={history.view === 'note' ? { path: page.path, title: page.title } : null}
+        onClose={() => setHistory(null)}
+        onRestored={onRestored}
+      />
+    )}
+    </>
   )
 }

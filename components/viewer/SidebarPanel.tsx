@@ -14,6 +14,8 @@ interface SidebarPanelProps {
   pages: PageSummary[]
   tree: TreeNode[]
   onOpenGlobalGraph: () => void
+  /** Ausente = quem vê não edita o vault, e o item não aparece. Recebe o botão que abriu. */
+  onOpenDeleted?: (opener: HTMLElement) => void
 }
 
 function storageKey(slug: string) {
@@ -70,7 +72,7 @@ function revealOf(slug: string, path: string): Reveal {
   return { slug, path, folders: new Set(ancestorFolderPaths(path)) }
 }
 
-export function SidebarPanel({ slug, currentPath, pages, tree, onOpenGlobalGraph }: SidebarPanelProps) {
+export function SidebarPanel({ slug, currentPath, pages, tree, onOpenGlobalGraph, onOpenDeleted }: SidebarPanelProps) {
   const [search, setSearch] = useState('')
   const router = useRouter()
   const { t } = useI18n()
@@ -261,7 +263,7 @@ export function SidebarPanel({ slug, currentPath, pages, tree, onOpenGlobalGraph
         )}
       </div>
 
-      {/* Footer: global graph trigger */}
+      {/* Footer: global graph trigger and, for who edits, the deleted notes */}
       <div className="shrink-0 px-3 py-2" style={{ borderTop: '1px solid var(--border)' }}>
         <button
           onClick={onOpenGlobalGraph}
@@ -270,6 +272,15 @@ export function SidebarPanel({ slug, currentPath, pages, tree, onOpenGlobalGraph
         >
           {t('sidebar.globalGraph')}
         </button>
+        {onOpenDeleted && (
+          <button
+            type="button"
+            onClick={e => onOpenDeleted(e.currentTarget)}
+            className="global-graph-trigger mt-1.5 w-full"
+          >
+            {t('history.deletedNotes')}
+          </button>
+        )}
       </div>
     </div>
   )

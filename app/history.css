@@ -1,0 +1,274 @@
+/* ─── Histórico da nota (components/viewer/HistoryWindow.tsx) ──────────────────
+   Uma janela por cima do viewer: a versão escolhida, a atual e a lista. As larguras são as da
+   janela (container), não as da tela. O CSS de um vault pode ter regras para `button`, `h2` ou `p`:
+   o que é da janela leva sempre uma classe a mais (`.vault-history …`) e diz tudo de que depende. */
+
+.vault-history {
+  position: fixed;
+  inset: 0;
+  z-index: 100; /* acima da prévia de link (70) */
+  padding: 1.5rem;
+  background: rgb(var(--night-rgb) / 0.65);
+}
+
+.vault-history .vault-history-window {
+  container: vault-history / inline-size;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  outline: none;
+}
+
+.vault-history .vault-history-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 1rem;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+}
+.vault-history .vault-history-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 400;
+  font-synthesis: none;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.vault-history .vault-history-btn {
+  flex: none;
+  padding: 0.3rem 0.75rem;
+  font: 500 0.85rem/1.5 var(--font-ui);
+  color: var(--accent-text);
+  background: transparent;
+  border: 1px solid var(--accent-text);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vault-history .vault-history-btn:hover:not([aria-disabled="true"]) { background: var(--accent-bg); }
+.vault-history .vault-history-btn.is-primary {
+  color: var(--on-accent);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+.vault-history .vault-history-btn.is-primary:hover:not([aria-disabled="true"]) {
+  background: var(--accent-strong);
+  filter: brightness(1.1);
+}
+.vault-history .vault-history-btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+
+.vault-history :is(.vault-history-btn, .vault-history-switch button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.vault-history :is(.vault-history-item, .vault-history-half, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* A confirmação e o erro, logo abaixo do alto. */
+.vault-history .vault-history-strip {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 1rem;
+  font-size: 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+.vault-history .vault-history-strip[role="alert"] { color: var(--danger-text); }
+
+.vault-history .vault-history-message { margin: 0; padding: 0.75rem 1.25rem; font-size: 0.9rem; line-height: 1.5; color: var(--text-muted); }
+.vault-history .vault-history-message[role="alert"] { color: var(--danger-text); }
+.vault-history .vault-history-message p { margin: 0 0 0.5rem; }
+.vault-history .vault-history-message .page-status-spinner { display: inline-block; vertical-align: -0.1em; }
+
+/* ── O corpo: as metades e a lista ── */
+
+.vault-history .vault-history-body { display: flex; flex: 1; min-height: 0; }
+.vault-history .vault-history-main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.vault-history .vault-history-halves { display: flex; flex: 1; min-height: 0; }
+
+/* Cada metade rola sozinha. O `contain` segura dentro dela o que uma nota posicionar com `fixed`. */
+.vault-history .vault-history-half {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: auto;
+  contain: layout;
+}
+.vault-history .vault-history-half + .vault-history-half { border-left: 1px solid var(--border); }
+.vault-history .vault-history-label {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  margin: 0;
+  padding: 0.5rem 1.25rem;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.vault-history .vault-history-list {
+  flex: none;
+  width: 250px;
+  padding: 0.5rem;
+  overflow-y: auto;
+  background: var(--bg-secondary);
+  border-left: 1px solid var(--border);
+}
+.vault-history .vault-history-list .vault-history-message { padding: 0.5rem 0.6rem; }
+.vault-history .vault-history-day { margin: 0.75rem 0 0.2rem; padding: 0 0.6rem; font-size: 0.8rem; color: var(--text-muted); }
+.vault-history .vault-history-items { margin: 0; padding: 0; list-style: none; }
+.vault-history .vault-history-item {
+  display: block;
+  width: 100%;
+  padding: 0.4rem 0.6rem;
+  font: 400 0.88rem/1.45 var(--font-ui);
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vault-history .vault-history-item:hover { background: var(--accent-bg); }
+.vault-history .vault-history-item[aria-current] { color: var(--accent-text); background: var(--accent-bg); }
+.vault-history .vault-history-when { display: flex; align-items: center; gap: 0.4rem; }
+.vault-history .vault-history-when > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+/* A estrela do item ativo, como na árvore. */
+.vault-history .vault-history-item[aria-current] .vault-history-when::after {
+  content: '';
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-left: auto;
+  background: var(--accent);
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+}
+.vault-history .vault-history-tag {
+  flex: none;
+  padding: 0 0.35rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+/* Uma linha: o texto encolhe, o "e mais N" não. */
+.vault-history .vault-history-summary { display: flex; gap: 0.3rem; font-size: 0.82rem; color: var(--text-muted); }
+.vault-history .vault-history-summary > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-history .vault-history-count { flex: none; }
+.vault-history .vault-history-load { display: block; width: 100%; margin-top: 0.75rem; }
+
+/* ── O seletor das telas em que só cabe uma metade ── */
+
+.vault-history .vault-history-tools { display: none; align-items: center; flex-wrap: wrap; gap: 0.6rem; padding: 0.5rem 1rem; border-bottom: 1px solid var(--border); }
+.vault-history .vault-history-back { display: none; }
+.vault-history .vault-history-switch { display: flex; border: 1px solid var(--border); border-radius: 6px; }
+.vault-history .vault-history-switch button {
+  padding: 0.3rem 0.75rem;
+  font: 500 0.85rem/1.5 var(--font-ui);
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.vault-history .vault-history-switch button[aria-pressed="true"] { color: var(--accent-text); background: var(--accent-bg); }
+
+/* Abaixo de duas metades de 420px e da lista de 250px. */
+@container vault-history (max-width: 1089.98px) {
+  .vault-history .vault-history-tools:has(.vault-history-switch) { display: flex; }
+  .vault-history .vault-history-body[data-side="version"] .vault-history-half[data-side="current"],
+  .vault-history .vault-history-body[data-side="current"] .vault-history-half[data-side="version"] { display: none; }
+  .vault-history .vault-history-half + .vault-history-half { border-left: 0; }
+}
+
+/* Celular: a lista ou a versão, uma por vez. */
+@container vault-history (max-width: 719.98px) {
+  .vault-history .vault-history-tools { display: flex; }
+  .vault-history .vault-history-back { display: block; }
+  .vault-history .vault-history-list { width: 100%; border-left: 0; }
+  .vault-history .vault-history-body[data-view="list"] .vault-history-main,
+  .vault-history .vault-history-body[data-view="note"] .vault-history-list { display: none; }
+  /* Restaurar o que não se está vendo seria um engano fácil. */
+  .vault-history .vault-history-head:has(~ .vault-history-body[data-view="list"]) .vault-history-restore { display: none; }
+}
+@media (max-width: 768px) {
+  .vault-history { padding: 0; }
+  .vault-history .vault-history-window { border: 0; border-radius: 0; }
+}
+
+/* ── A nota dentro da metade ── */
+
+/* O que não encolhe rola aqui dentro, sem alargar a metade. */
+.vault-history .vault-history-note { overflow-x: auto; padding-bottom: 2rem; }
+.vault-history .vault-history-note .vault-article { max-width: none; padding: 0.75rem 1.25rem; }
+.vault-history .vault-history-note .vault-article + .vault-article { padding-top: 0; }
+.vault-history .vault-history-note .vault-article .vault-page-title { margin: 0.25rem 0 0.75rem; font-size: 1.9rem; }
+.vault-history .vault-history-note .vault-banner { max-height: 180px; }
+.vault-history .vault-history-note .vault-banner-title { padding: 2rem 1.25rem 0.75rem; font-size: 1.9rem; line-height: 1.15; }
+.vault-history .vault-history-note :is(img, svg, video, iframe, embed, object) { max-width: 100%; }
+/* Nada ali age: nem link, nem imagem que amplia. */
+.vault-history .vault-history-note :is(a, img, .vault-banner, .dv-card) { cursor: inherit; }
+.vault-history .vault-history-note a:hover { text-decoration: none; }
+.vault-history .vault-history-note .vault-properties { margin: 0; }
+.vault-history .vault-history-note .vault-properties-body { padding: 0.2rem 0; border-top: 0; }
+.vault-history .vault-history-note .vault-prop { padding: 0.35rem 0.9rem; }
+
+/* Diferente da outra metade: a tinta do item, e o nome em negrito para não depender da cor. */
+.vault-history .vault-history-note .vault-prop.is-different { background: var(--accent-bg); }
+.vault-history .vault-history-note .vault-prop.is-different .vault-prop-keyname { font-weight: 700; color: var(--text); }
+
+.vault-history .vault-history-more { border-top: 1px solid var(--border); }
+.vault-history .vault-history-more > summary { padding: 0.4rem 0.9rem; font-size: 0.82rem; color: var(--text-muted); cursor: pointer; }
+
+.vault-history .vault-history-raw {
+  margin: 0;
+  padding: 0.75rem 1.25rem;
+  font: 0.85rem/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* No lugar de um bloco do Dataview, que não roda numa versão antiga (builder/body-renderer.ts). */
+.vault-history-dataview {
+  margin: 1rem 0;
+  padding: 0.6rem 0.9rem;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  background: var(--bg-secondary);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+}
+
+/* ── O botão que abre, no alto da página ── */
+
+.vault-history-open {
+  padding: 0.15rem 0.6rem;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vault-history-open:hover { color: var(--accent-text); border-color: var(--accent); }
+.vault-history-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

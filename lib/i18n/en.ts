@@ -388,6 +388,7 @@ export const en: Record<string, string> = {
   'history.differs': 'differs from the other side',
   'history.deletedEmpty': 'No deleted notes. One deleted outside the app shows up here after the vault is read again.',
   'history.noCurrent': 'This note is no longer in the vault.',
+  'history.raw': "The properties of this note can't be read. This is its text.",
   'history.restore': 'Restore this version',
   'history.recover': 'Recover the note',
   'history.restoring': 'Restoring…',
