@@ -112,20 +112,25 @@ async function open(mode?: 'note' | 'deleted') {
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)
 const $$ = (sel: string) => Array.from(document.querySelectorAll<HTMLElement>(sel))
 const half = (side: 'version' | 'current') => $(`.vault-history-half[data-side="${side}"]`)!
+const frame = (side: 'version' | 'current') => half(side).querySelector('iframe')!
+const inside = (side: 'version' | 'current') => frame(side).contentDocument!.body
+/** O que se vê na metade: o que está na janela e, se o quadro aparece, o que está nele. */
+const seen = (side: 'version' | 'current') => half(side).textContent + (frame(side).hidden ? '' : inside(side).textContent!)
+const label = (side: 'version' | 'current') => half(side).querySelector('.vault-history-label')!.textContent
 const button = (name: string) => $$('.vault-history button').find(b => b.textContent === name)!
 const items = () => $$('.vault-history-item')
 const differing = (side: 'version' | 'current') =>
-  Array.from(half(side).querySelectorAll('.vault-prop.is-different .vault-prop-keyname')).map(n => n.textContent)
+  Array.from(inside(side).querySelectorAll('.vault-prop.is-different .vault-prop-keyname')).map(n => n.textContent)
 const key = (k: string, init: object = {}) => act(async () => { fireEvent.keyDown(document.activeElement!, { key: k, ...init }) })
 const click = async (el: HTMLElement) => { fireEvent.click(el); await flush() }
 
 describe('abrir', () => {
   it('mostra a versão anterior à esquerda e a atual, do disco, à direita', async () => {
     await open()
-    expect(half('version').textContent).toContain('dois')
-    expect(half('version').querySelector('.vault-history-label')!.textContent).toBe('Hoje, 11:52 · Ana Lima')
-    expect(half('current').textContent).toContain('hoje')
-    expect(half('current').querySelector('.vault-history-label')!.textContent).toBe('Atual')
+    expect(seen('version')).toContain('dois')
+    expect(label('version')).toBe('Hoje, 11:52 · Ana Lima')
+    expect(seen('current')).toContain('hoje')
+    expect(label('current')).toBe('Atual')
     expect(sent.map(kind).sort()).toEqual(['', '/version:2', '/version:current'])
     expect($('.vault-history h2')!.textContent).toBe('Minha Nota')
   })
@@ -142,6 +147,15 @@ describe('abrir', () => {
     expect(items().map(i => i.getAttribute('aria-current'))).toEqual([null, 'true', null])
   })
 
+  it('o que uma operação fez aparece inteiro, com o número de notas; uma mudança fica numa linha', async () => {
+    const op = { id: 'x', op: { kind: 'rename', key: 'Status', to: 'Situação' }, notes: 312, undoable: false } as never
+    list = { ...LIST, versions: [item(3, { source: 'operation', operation: op }), item(2)] }
+    await open()
+    const lines = $$('.vault-history-summary')
+    expect(lines[0].textContent).toContain('em 312 notas')
+    expect(lines.map(l => l.classList.contains('is-whole'))).toEqual([true, false])
+  })
+
   it('estado ainda não guardado: a lista diz, e a anterior é a última versão', async () => {
     list = { ...LIST, current: 'unsaved' }
     await open()
@@ -154,8 +168,9 @@ describe('abrir', () => {
     list = { ...LIST, versions: [item(3)] }
     await open()
     expect(half('version')).toBeNull()
-    expect(half('current').textContent).toContain('hoje')
-    expect($('.vault-history')!.textContent).toContain('Ainda não há versão anterior para comparar.')
+    expect(seen('current')).toContain('hoje')
+    expect(label('current')).toBe('Atual · Ainda não há versão anterior para comparar.')
+    expect(inside('current').className).toContain('is-single')
     expect($('.vault-history-switch')).toBeNull()
   })
 
@@ -184,6 +199,45 @@ describe('abrir', () => {
   })
 })
 
+describe('o quadro de cada metade', () => {
+  it('tem o sandbox sem scripts e o nome da metade; rótulo e botões ficam fora', async () => {
+    await open()
+    for (const side of ['version', 'current'] as const) {
+      expect(frame(side).getAttribute('sandbox')).toBe('allow-same-origin')
+      expect(frame(side).title).toBe(half(side).getAttribute('aria-label'))
+      expect(inside(side).querySelector('.vault-history-label, button')).toBeNull()
+    }
+    expect($('.vault-history .vault-history-note')).toBeNull()
+  })
+
+  it('segue o tema da página', async () => {
+    document.documentElement.className = 'dark'
+    await open()
+    await act(async () => { document.documentElement.className = 'light'; await Promise.resolve() })
+    expect(inside('version').ownerDocument.documentElement.className).toBe('light')
+    document.documentElement.className = ''
+  })
+
+  it('trocar de versão guarda o quadro e volta ao começo dele', async () => {
+    await open()
+    const before = frame('version')
+    inside('version').scrollTop = 300
+    await click(items()[2])
+    expect(frame('version')).toBe(before)
+    expect(inside('version').scrollTop).toBe(0)
+    expect(seen('version')).toContain('um')
+    expect(seen('version')).not.toContain('dois')
+  })
+
+  it('o CSS da versão entra no documento dela, e não na página', async () => {
+    const v = view(2, '<style>button { display: none }</style>')
+    views[2] = [200, { ...v, rendered: { ...v.rendered, css: '.x { color: red }' } }]
+    await open()
+    expect([...inside('version').querySelectorAll('style')].map(s => s.textContent)).toEqual(['.x { color: red }', 'button { display: none }'])
+    expect($('.vault-history style')).toBeNull()
+  })
+})
+
 describe('trocar de versão', () => {
   it('resposta fora de ordem não troca a mostrada, e a anterior é cancelada', async () => {
     await open()
@@ -193,12 +247,12 @@ describe('trocar de versão', () => {
     fireEvent.click(items()[0])
     await flush()
     expect(half('version').getAttribute('aria-busy')).toBe('true')
-    expect(half('version').textContent).not.toContain('dois')
+    expect(seen('version')).not.toContain('dois')
     expect(waiting('/version:1').init.signal!.aborted).toBe(true)
     await waiting('/version:3').answer(...views[3])
     await waiting('/version:1').answer(...views[1])
-    expect(half('version').textContent).toContain('hoje')
-    expect(half('version').querySelector('.vault-history-label')!.textContent).toContain('11:53')
+    expect(seen('version')).toContain('hoje')
+    expect(label('version')).toContain('11:53')
   })
 
   it('fechar cancela o que está em voo', async () => {
@@ -212,7 +266,7 @@ describe('trocar de versão', () => {
   it('a versão igual à atual não se restaura', async () => {
     await open()
     await click(items()[0])
-    expect(half('version').textContent).toContain('Igual à nota atual')
+    expect(seen('version')).toContain('Igual à nota atual')
     expect(button('Restaurar esta versão').getAttribute('aria-disabled')).toBe('true')
     await click(button('Restaurar esta versão'))
     expect($('.vault-history-confirm')).toBeNull()
@@ -224,9 +278,9 @@ describe('trocar de versão', () => {
     views[1] = [422, { code }]
     await open()
     await click(items()[2])
-    expect(half('version').textContent).toContain(text)
+    expect(seen('version')).toContain(text)
     expect(button('Restaurar esta versão').getAttribute('aria-disabled')).toBe('true')
-    expect(half('current').textContent).toContain('hoje')
+    expect(seen('current')).toContain('hoje')
   })
 
   it('carregar mais: junta a página seguinte e leva o foco à primeira nova', async () => {
@@ -249,7 +303,7 @@ describe('as metades', () => {
     await open()
     expect(differing('version')).toEqual(['Status', 'Velha'])
     expect(differing('current')).toEqual(['Status'])
-    expect(half('version').querySelector('.is-different')!.textContent).toContain('diferente do outro lado')
+    expect(inside('version').querySelector('.is-different')!.textContent).toContain('diferente do outro lado')
   })
 
   it('a escondida pela base só aparece direto quando difere; as iguais ficam recolhidas', async () => {
@@ -257,20 +311,22 @@ describe('as metades', () => {
     views.current = [200, view(null, '', [hidden('h1', 'x'), hidden('h2', 'x')])]
     views[2] = [200, view(2, '', [hidden('h1', 'y'), hidden('h2', 'x')])]
     await open()
-    const more = half('version').querySelector('details')!
+    const more = inside('version').querySelector('details')!
     expect(more.querySelector('summary')!.textContent).toBe('Mais 1 propriedade')
     expect(more.textContent).toContain('h2')
     expect(differing('version')).toEqual(['h1'])
   })
 
-  it('nada interativo, e nenhum id repetido', async () => {
+  it('nada interativo', async () => {
     const body = '<h2 id="s">S</h2><p><a href="/vault/v/Outra">link</a></p><pre><code class="language-mermaid">graph</code></pre><img src="/vault-assets/v/a.png">'
     views.current = [200, view(null, body, [row('Link', 'x', { html: '<a href="https://x.test">x</a>' })])]
     views[2] = [200, view(2, body, [row('Link', 'x', { html: '<a href="https://x.test">x</a>' })])]
     await open()
-    expect($$('.vault-history [href], .vault-history-note [id]')).toEqual([])
-    expect($$('.vault-prop-editable, .vault-comments, .mermaid-diagram')).toEqual([])
-    fireEvent.click(half('version').querySelector('img')!)
+    expect(inside('version').querySelectorAll('.vault-prop').length).toBe(1)
+    for (const side of ['version', 'current'] as const) {
+      expect(inside(side).querySelector('[href], .vault-prop-editable, .vault-comments, .mermaid-diagram')).toBeNull()
+    }
+    fireEvent.click(inside('version').querySelector('img')!)
     expect($('.vault-lightbox')).toBeNull()
   })
 
@@ -285,7 +341,7 @@ describe('as metades', () => {
     const v = view(2, '')
     views[2] = [200, { ...v, marks: null, rendered: { ...v.rendered, html: '', raw: '---\n<b>x' } }]
     await open()
-    expect(half('version').querySelector('pre')!.textContent).toBe('---\n<b>x')
+    expect(inside('version').querySelector('pre')!.textContent).toBe('---\n<b>x')
     expect(differing('current')).toEqual([])
   })
 
@@ -294,7 +350,7 @@ describe('as metades', () => {
     views[3] = [200, view(3, '<p>três</p>')]
     views.current = [404, { code: 'note' }]
     await open()
-    expect(half('current').textContent).toContain('Esta nota não está mais no vault.')
+    expect(seen('current')).toContain('Esta nota não está mais no vault.')
     await click(button('Restaurar esta versão'))
     expect($('.vault-history-confirm')!.textContent).toContain('volta ao vault')
   })
@@ -351,6 +407,7 @@ describe('restaurar', () => {
     expect(posts()).toHaveLength(0)
     expect($('.vault-history-confirm')!.textContent).toContain('O estado atual fica guardado')
     expect(document.activeElement).toBe(button('Cancelar'))
+    expect($$('.vault-history .is-primary')).toEqual([button('Restaurar')]) // um botão dourado só
     await click(button('Restaurar'))
     expect(JSON.parse(posts()[0].init.body as string)).toEqual({ path: NOTE, version: 2 })
     expect(onRestored).toHaveBeenCalledExactlyOnceWith('Notas/minha nota')
@@ -452,19 +509,51 @@ describe('foco e teclado', () => {
     expect(outside).not.toHaveBeenCalled()
   })
 
+  // O Tab anda sozinho, também para dentro e para fora dos quadros; nas pontas há um guarda que passa
+  // o foco adiante. O jsdom não anda com o Tab: o teste põe o foco no guarda, como o navegador poria.
   it('Tab dá a volta nas duas pontas', async () => {
     await open()
-    const first = button('Restaurar esta versão')
-    items()[1].focus()
-    await key('Tab')
-    expect(document.activeElement!.closest('.vault-history-head')).not.toBeNull()
-    const start = document.activeElement
-    await key('Tab', { shiftKey: true })
+    const [start, end] = $$('.vault-history-guard')
+    const dialog = $('[role="dialog"]')!
+    expect([dialog.firstElementChild, dialog.lastElementChild]).toEqual([start, end])
+    act(() => end.focus())
+    expect(document.activeElement).toBe(button('Restaurar esta versão'))
+    act(() => start.focus())
     expect(document.activeElement).toBe(items()[1])
-    items()[2].focus()
-    await key('Tab')
-    expect(document.activeElement).toBe(start)
-    expect(first).toBeDefined()
+    act(() => { items()[1].blur(); start.focus() }) // de fora da janela: entra pelo começo
+    expect(document.activeElement).toBe(button('Restaurar esta versão'))
+  })
+
+  it('a última parada pode ser um quadro: o foco entra no documento dele', async () => {
+    auto = url => (url.pathname.endsWith('/version') ? views[url.searchParams.get('id')!] as [number, unknown] : [200, { current: 'unsaved', versions: [], next: null }])
+    await open()
+    button('Fechar').focus()
+    act(() => $$('.vault-history-guard')[0].focus())
+    expect(document.activeElement).toBe(frame('current'))
+    expect(frame('current').contentDocument!.activeElement).toBe(inside('current'))
+  })
+
+  it('Esc dentro de um quadro vale como na janela', async () => {
+    const { opener } = await open()
+    await click(button('Restaurar esta versão'))
+    const esc = () => act(async () => { fireEvent.keyDown(inside('version'), { key: 'Escape' }) })
+    await esc()
+    expect($('.vault-history-confirm')).toBeNull()
+    expect($('.vault-history')).not.toBeNull()
+    await esc()
+    expect($('.vault-history')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('a janela muda de tamanho e esconde o que tinha o foco: ele fica na janela', async () => {
+    let resized = () => {}
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { resized = cb } observe() {} disconnect() {} })
+    await open()
+    button('Carregar mais')?.remove()
+    ;(document.activeElement as HTMLElement).blur()
+    expect(document.activeElement).toBe(document.body)
+    act(() => resized())
+    expect(document.activeElement!.closest('.vault-history')).not.toBeNull()
   })
 
   it('setas, Home e End andam na lista, que é uma parada só do Tab', async () => {
@@ -485,7 +574,7 @@ describe('foco e teclado', () => {
   it('o que tinha o foco some com a troca de versão: ele fica na janela', async () => {
     views[2] = [200, view(2, '<details><summary>s</summary></details>')]
     await open()
-    half('version').querySelector('summary')!.focus()
+    inside('version').querySelector('summary')!.focus()
     await click(items()[2])
     expect(document.activeElement!.closest('.vault-history')).not.toBeNull()
   })
@@ -505,7 +594,7 @@ describe('notas apagadas', () => {
     expect($$('.vault-history-day').map(d => d.textContent)).toEqual(['Hoje', '15 de dezembro'])
     expect(items().map(i => i.textContent)).toEqual(['Tomas, o VelhoGente', 'Solta'])
     expect($$('.vault-history-half')).toHaveLength(1)
-    expect(half('version').textContent).toContain('nove')
+    expect(seen('version')).toContain('nove')
     expect(waiting('/version:9').url.searchParams.get('path')).toBe('Gente/Tomas')
     expect(sent.map(kind)).not.toContain('/version:current')
     expect($('.vault-history-switch')).toBeNull()
@@ -535,7 +624,7 @@ describe('notas apagadas', () => {
     deleted = NOTES
     views[9] = [422, { code: 'damaged' }]
     await open('deleted')
-    expect(half('version').textContent).toContain('está danificado')
+    expect(seen('version')).toContain('está danificado')
     expect(button('Recuperar a nota').getAttribute('aria-disabled')).toBe('true')
   })
 

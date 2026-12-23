@@ -15,6 +15,7 @@ import {
 import { useI18n } from '@/components/i18n/I18nProvider'
 import { useBusyOptions } from '@/components/shared/useBusyOptions'
 import { useUnmountSignal } from '@/components/shared/useUnmountSignal'
+import { HistoryFrame } from '@/components/viewer/HistoryFrame'
 import { HistoryNote } from '@/components/viewer/HistoryNote'
 import type { DeletedNote, VersionItem, VersionView } from '@/lib/history-api'
 import { fetchDeleted, fetchHistory, fetchVersion, restoreNote, type HistoryResult } from '@/lib/history-client'
@@ -76,10 +77,16 @@ function useRestore(slug: string, onRestored: (path: string) => void) {
 
 // ─── A moldura: foco e teclado ────────────────────────────────────────────────
 
-const FOCUSABLE = 'button, summary, [tabindex="0"]'
+const FOCUSABLE = 'button, iframe'
 
 // O navegador sabe se o elemento está escondido pelo CSS; onde não sabe, conta como à mostra.
 const isShown = (el: Element) => el.checkVisibility?.() !== false
+
+// Num quadro o foco vai para o corpo do documento dele, que é o que rola.
+function focusStop(el: HTMLElement | undefined): void {
+  el?.focus()
+  if (el instanceof HTMLIFrameElement) el.contentDocument?.body.focus()
+}
 
 function Shell({ opener, title, controls, strip, body, onEscape, restoreRef }: {
   opener: HTMLElement | null
@@ -101,7 +108,7 @@ function Shell({ opener, title, controls, strip, body, onEscape, restoreRef }: {
 
   // O que tinha o foco saiu da tela (a confirmação, a versão trocada, a lista no celular): o foco,
   // que cairia no body, vai para o Restaurar, senão para o item escolhido, senão para a janela.
-  useEffect(() => {
+  const keepFocus = useCallback(() => {
     const root = rootRef.current
     if (!root) return
     const inside = () => root.contains(document.activeElement) && isShown(document.activeElement!)
@@ -110,7 +117,15 @@ function Shell({ opener, title, controls, strip, body, onEscape, restoreRef }: {
       if (inside()) return
       el?.focus()
     }
-  })
+  }, [restoreRef])
+  useEffect(keepFocus)
+  // Sem render: a janela mudou de tamanho e o CSS escondeu uma metade ou a lista.
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined' || !rootRef.current) return
+    const observer = new ResizeObserver(keepFocus)
+    observer.observe(rootRef.current)
+    return () => observer.disconnect()
+  }, [keepFocus])
 
   const escapeRef = useRef(onEscape)
   useEffect(() => {
@@ -120,40 +135,38 @@ function Shell({ opener, title, controls, strip, body, onEscape, restoreRef }: {
   // (o grafo geral também fecha com ele).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const root = rootRef.current
-      if (!root) return
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        escapeRef.current()
-      } else if (e.key === 'Tab') {
-        const stops = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE))
-          .filter(el => el.tabIndex >= 0 && isShown(el) && !el.closest('[inert]'))
-        const now = document.activeElement
-        const [first, last] = [stops[0], stops.at(-1)]
-        if (!first || !last) return
-        // Um item da lista fora da parada do Tab pode estar antes da primeira ou depois da última.
-        const outside = !now || now === root || !root.contains(now)
-        const atEnd = outside || now === last || (last.compareDocumentPosition(now) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-        const atStart = outside || now === first || (first.compareDocumentPosition(now) & Node.DOCUMENT_POSITION_PRECEDING) !== 0
-        if (e.shiftKey ? !atStart : !atEnd) return
-        e.preventDefault()
-        ;(e.shiftKey ? last : first).focus()
-      }
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      escapeRef.current()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
+  // O Tab anda sozinho, também para dentro e para fora dos quadros, de onde a página não ouve as
+  // teclas. Nas duas pontas um guarda recebe o foco e o passa à outra.
+  const wrap = (to: 'first' | 'last') => {
+    const stops = Array.from(rootRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])
+      .filter(el => el.tabIndex >= 0 && isShown(el) && !(el as HTMLIFrameElement).hidden)
+    focusStop(to === 'first' ? stops[0] : stops.at(-1))
+  }
+
   return (
     <div className="vault-history">
       <div ref={rootRef} className="vault-history-window" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
+        {/* Quem chega de fora da janela entra pelo começo. */}
+        <span
+          className="vault-history-guard" tabIndex={0} aria-hidden="true"
+          onFocus={e => wrap(rootRef.current?.contains(e.relatedTarget) ? 'last' : 'first')}
+        />
         <div className="vault-history-head">
           <h2 id={titleId} className="vault-history-title">{title}</h2>
           {controls}
         </div>
         {strip}
         {body}
+        <span className="vault-history-guard" tabIndex={0} aria-hidden="true" onFocus={() => wrap('first')} />
       </div>
     </div>
   )
@@ -236,7 +249,8 @@ function VersionLine({ version, oldest, isCurrent }: { version: VersionItem; old
         <span>{timeLabel(locale, version.at)} · {originText(t, version)}</span>
         {isCurrent ? <span className="vault-history-tag">{t('history.current')}</span> : null}
       </span>
-      <span className="vault-history-summary" title={full}>
+      {/* O que uma operação fez termina no número de notas: não se corta. */}
+      <span className={`vault-history-summary${version.operation ? ' is-whole' : ''}`} title={full}>
         <span>{text}</span>
         {more > 0 ? <>{' '}<span className="vault-history-count">{t('history.more', { n: more })}</span></> : null}
       </span>
@@ -246,9 +260,13 @@ function VersionLine({ version, oldest, isCurrent }: { version: VersionItem; old
 
 // ─── Uma metade ───────────────────────────────────────────────────────────────
 
-function Half({ side, label, result, differs, errorKey }: {
+function Half({ side, label, note, contentKey, single = false, result, differs, errorKey }: {
   side: 'version' | 'current'
   label: string
+  /** Um recado curto ao lado do rótulo. */
+  note?: string
+  contentKey: string
+  single?: boolean
   /** null = carregando. */
   result: HistoryResult<VersionView> | null
   differs: ReadonlySet<string>
@@ -258,14 +276,15 @@ function Half({ side, label, result, differs, errorKey }: {
   const { t } = useI18n()
   return (
     <section
-      className="vault-history-half" data-side={side} aria-label={label} aria-busy={result === null || undefined}
-      // Rola sozinha, então o teclado precisa poder parar nela.
-      tabIndex={0}
+      className={`vault-history-half${single ? ' is-single' : ''}`} data-side={side} aria-label={label}
+      aria-busy={result === null || undefined}
     >
-      <p className="vault-history-label">{label}</p>
-      {result === null ? <Loading /> : result.ok ? (
-        <HistoryNote rendered={result.data.rendered} differs={differs} scope={`.vault-history-half[data-side="${side}"]`} />
-      ) : <p className="vault-history-message" role="alert">{t(errorKey ?? result.errorKey)}</p>}
+      <p className="vault-history-label">{note ? `${label} · ${note}` : label}</p>
+      {result === null ? <Loading /> : null}
+      {result?.ok === false ? <p className="vault-history-message" role="alert">{t(errorKey ?? result.errorKey)}</p> : null}
+      <HistoryFrame title={label} contentKey={contentKey} single={single} loading={<Loading />}>
+        {result?.ok ? <HistoryNote key={contentKey} rendered={result.data.rendered} differs={differs} /> : null}
+      </HistoryFrame>
     </section>
   )
 }
@@ -274,7 +293,7 @@ function Loading() {
   const { t } = useI18n()
   return (
     <p className="vault-history-message" role="status">
-      <span className="page-status-spinner" aria-hidden="true" /> {t('history.loading')}
+      <span className="vault-history-spinner" aria-hidden="true" /> {t('history.loading')}
     </p>
   )
 }
@@ -294,9 +313,13 @@ function Strip({ errorKey }: { errorKey: string | null }) {
   return errorKey ? <div className="vault-history-strip" role="alert">{t(errorKey)}</div> : null
 }
 
-function HeadButtons({ restoreRef, label, enabled, onRestore, onClose }: {
+function HeadButtons({ restoreRef, label, short, primary = true, enabled, onRestore, onClose }: {
   restoreRef: RefObject<HTMLButtonElement | null>
   label: string
+  /** O começo de `label`, que é o que cabe no celular. */
+  short: string
+  /** false = há outro botão principal à mostra (a confirmação). */
+  primary?: boolean
   enabled: boolean
   onRestore: () => void
   onClose: () => void
@@ -306,10 +329,10 @@ function HeadButtons({ restoreRef, label, enabled, onRestore, onClose }: {
     <>
       {/* aria-disabled, e não disabled: desligado ele continua a receber o foco de volta. */}
       <button
-        ref={restoreRef} type="button" className="vault-history-btn is-primary vault-history-restore"
+        ref={restoreRef} type="button" className={`vault-history-btn vault-history-restore${primary ? ' is-primary' : ''}`}
         aria-disabled={!enabled || undefined} onClick={() => { if (enabled) onRestore() }}
       >
-        {label}
+        {label.startsWith(short) ? <>{short}<span className="vault-history-long">{label.slice(short.length)}</span></> : label}
       </button>
       <button type="button" className="vault-history-btn" onClick={onClose}>{t('history.close')}</button>
     </>
@@ -400,7 +423,8 @@ function NoteHistory({ slug, opener, path, title, onClose, onRestored }: WindowP
       opener={opener} title={title} restoreRef={restoreRef} onEscape={restore.phase === 'confirm' ? restore.cancel : onClose}
       controls={
         <HeadButtons
-          restoreRef={restoreRef} label={t('history.restore')} onRestore={restore.ask} onClose={onClose}
+          restoreRef={restoreRef} label={t('history.restore')} short={t('history.confirmYes')}
+          primary={restore.phase === 'idle'} onRestore={restore.ask} onClose={onClose}
           enabled={shown !== null && !shown.isCurrent && restore.phase === 'idle'}
         />
       }
@@ -433,15 +457,14 @@ function NoteHistory({ slug, opener, path, title, onClose, onRestored }: WindowP
                 </div>
               ) : null}
             </div>
-            {list && selected === null && versions.length > 0 ? (
-              <p className="vault-history-message">{t('history.onlyCurrent')}</p>
-            ) : null}
             <div className="vault-history-halves">
               {selected !== null ? (
-                <Half key={selected} side="version" label={label} result={version.result} differs={differs} />
+                <Half contentKey={String(selected)} side="version" label={label} result={version.result} differs={differs} />
               ) : null}
               <Half
-                side="current" label={t('history.current')} result={current.result} differs={differs}
+                side="current" contentKey="current" label={t('history.current')} single={selected === null}
+                note={list && selected === null && versions.length > 0 ? t('history.onlyCurrent') : undefined}
+                result={current.result} differs={differs}
                 errorKey={gone ? 'history.noCurrent' : undefined}
               />
             </div>
@@ -503,7 +526,7 @@ function DeletedNotes({ slug, opener, onClose, onRestored }: WindowProps) {
       opener={opener} title={t('history.deletedNotes')} restoreRef={restoreRef} onEscape={onClose}
       controls={
         <HeadButtons
-          restoreRef={restoreRef} label={t(restore.phase === 'busy' ? 'history.restoring' : 'history.recover')} onClose={onClose}
+          restoreRef={restoreRef} label={t(restore.phase === 'busy' ? 'history.restoring' : 'history.recover')} short={t('history.recoverShort')} onClose={onClose}
           enabled={version.result?.ok === true && restore.phase === 'idle'}
           onRestore={() => { if (note) void restore.run(note.path, note.versionId) }}
         />
@@ -520,7 +543,7 @@ function DeletedNotes({ slug, opener, onClose, onRestored }: WindowProps) {
             <div className="vault-history-halves">
               {note ? (
                 <Half
-                  key={deletedId(note)} side="version" result={version.result} differs={NO_KEYS}
+                  contentKey={deletedId(note)} side="version" single result={version.result} differs={NO_KEYS}
                   label={[note.title, folderOf(note.path), `${dayLabel(t, locale, note.at, now)}, ${timeLabel(locale, note.at)}`]
                     .filter(Boolean).join(' · ')}
                 />

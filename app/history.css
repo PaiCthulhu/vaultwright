@@ -1,15 +1,29 @@
 /* ─── Histórico da nota (components/viewer/HistoryWindow.tsx) ──────────────────
    Uma janela por cima do viewer: a versão escolhida, a atual e a lista. As larguras são as da
-   janela (container), não as da tela. O CSS de um vault pode ter regras para `button`, `h2` ou `p`:
-   o que é da janela leva sempre uma classe a mais (`.vault-history …`) e diz tudo de que depende. */
+   janela (container), não as da tela. O conteúdo de cada versão mora noutro documento, um quadro
+   (HistoryFrame.tsx): lá vale só o que parte de `.vault-history-frame`, a classe do `body` dele. */
 
-.vault-history {
+/* A nota aberta embaixo pode ter regras para `button`, `p` ou `h2`, que valem na página toda. A janela
+   não herda nada e cada elemento dela esquece o que recebeu: o que vem depois declara tudo o que usa.
+   Repetir a classe dá peso para vencer também `.theme button`; as regras seguintes, com duas classes
+   ou mais, vencem esta pela ordem. */
+.vault-history.vault-history {
+  all: initial;
   position: fixed;
   inset: 0;
   z-index: 100; /* acima da prévia de link (70) */
+  display: block;
+  box-sizing: border-box;
   padding: 1.5rem;
+  color: var(--text);
+  font: 400 1rem/1.5 var(--font-ui);
   background: rgb(var(--night-rgb) / 0.65);
 }
+.vault-history.vault-history :where(*) { all: unset; box-sizing: border-box; }
+.vault-history.vault-history :where(*)::before,
+.vault-history.vault-history :where(*)::after { all: unset; }
+.vault-history.vault-history :where(div, section, p, h2, ul, li) { display: block; }
+.vault-history.vault-history [hidden] { display: none; }
 
 .vault-history .vault-history-window {
   container: vault-history / inline-size;
@@ -22,8 +36,10 @@
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 10px;
-  outline: none;
 }
+
+/* Recebe o foco nas pontas da janela e o passa adiante: nunca aparece. */
+.vault-history .vault-history-guard { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .vault-history .vault-history-head {
   display: flex;
@@ -37,13 +53,9 @@
 .vault-history .vault-history-title {
   flex: 1;
   min-width: 0;
-  margin: 0;
   overflow: hidden;
-  font-family: var(--font-display);
-  font-size: 1.25rem;
-  font-weight: 400;
+  font: 400 1.25rem/1.4 var(--font-display);
   font-synthesis: none;
-  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text);
@@ -54,6 +66,9 @@
   padding: 0.3rem 0.75rem;
   font: 500 0.85rem/1.5 var(--font-ui);
   color: var(--accent-text);
+  text-align: center;
+  white-space: nowrap;
+  user-select: none;
   background: transparent;
   border: 1px solid var(--accent-text);
   border-radius: 6px;
@@ -75,7 +90,7 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.vault-history :is(.vault-history-item, .vault-history-half, summary):focus-visible {
+.vault-history .vault-history-item:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -93,10 +108,22 @@
 }
 .vault-history .vault-history-strip[role="alert"] { color: var(--danger-text); }
 
-.vault-history .vault-history-message { margin: 0; padding: 0.75rem 1.25rem; font-size: 0.9rem; line-height: 1.5; color: var(--text-muted); }
+.vault-history .vault-history-message { padding: 0.75rem 1.25rem; font-size: 0.9rem; line-height: 1.5; color: var(--text-muted); }
 .vault-history .vault-history-message[role="alert"] { color: var(--danger-text); }
 .vault-history .vault-history-message p { margin: 0 0 0.5rem; }
-.vault-history .vault-history-message .page-status-spinner { display: inline-block; vertical-align: -0.1em; }
+.vault-history .vault-history-spinner {
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  vertical-align: -0.1em;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: page-status-spin 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vault-history .vault-history-spinner { animation: none; }
+}
 
 /* ── O corpo: as metades e a lista ── */
 
@@ -104,39 +131,36 @@
 .vault-history .vault-history-main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .vault-history .vault-history-halves { display: flex; flex: 1; min-height: 0; }
 
-/* Cada metade rola sozinha. O `contain` segura dentro dela o que uma nota posicionar com `fixed`. */
-.vault-history .vault-history-half {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: auto;
-  contain: layout;
-}
+/* O rótulo é da janela; o quadro ocupa o resto e rola sozinho. */
+.vault-history .vault-history-half { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; }
+.vault-history .vault-history-pane { position: relative; flex: 1; min-height: 0; }
+/* Transparente até o documento desenhar o fundo dele: nada pisca branco. */
+.vault-history .vault-history-pane iframe { display: block; width: 100%; height: 100%; }
+.vault-history .vault-history-pane iframe[hidden] { display: none; }
 .vault-history .vault-history-half + .vault-history-half { border-left: 1px solid var(--border); }
 .vault-history .vault-history-label {
-  position: sticky;
-  top: 0;
-  left: 0;
-  z-index: 2;
-  margin: 0;
+  flex: none;
   padding: 0.5rem 1.25rem;
   font-size: 0.85rem;
   line-height: 1.5;
   color: var(--text-muted);
-  background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
+/* Uma metade só: o rótulo começa onde o texto começa. */
+.vault-history .vault-history-half.is-single .vault-history-label { padding-inline: max(1.25rem, 50% - 28rem + 1.25rem); }
 
 .vault-history .vault-history-list {
   flex: none;
   width: 250px;
   padding: 0.5rem;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--text-muted) transparent;
   background: var(--bg-secondary);
   border-left: 1px solid var(--border);
 }
 .vault-history .vault-history-list .vault-history-message { padding: 0.5rem 0.6rem; }
 .vault-history .vault-history-day { margin: 0.75rem 0 0.2rem; padding: 0 0.6rem; font-size: 0.8rem; color: var(--text-muted); }
-.vault-history .vault-history-items { margin: 0; padding: 0; list-style: none; }
 .vault-history .vault-history-item {
   display: block;
   width: 100%;
@@ -144,8 +168,7 @@
   font: 400 0.88rem/1.45 var(--font-ui);
   text-align: left;
   color: var(--text);
-  background: transparent;
-  border: 0;
+  user-select: none;
   border-radius: 6px;
   cursor: pointer;
 }
@@ -174,6 +197,7 @@
 /* Uma linha: o texto encolhe, o "e mais N" não. */
 .vault-history .vault-history-summary { display: flex; gap: 0.3rem; font-size: 0.82rem; color: var(--text-muted); }
 .vault-history .vault-history-summary > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-history .vault-history-summary.is-whole > span:first-child { white-space: normal; overflow-wrap: anywhere; }
 .vault-history .vault-history-count { flex: none; }
 .vault-history .vault-history-load { display: block; width: 100%; margin-top: 0.75rem; }
 
@@ -186,8 +210,7 @@
   padding: 0.3rem 0.75rem;
   font: 500 0.85rem/1.5 var(--font-ui);
   color: var(--text-muted);
-  background: transparent;
-  border: 0;
+  user-select: none;
   border-radius: 5px;
   cursor: pointer;
 }
@@ -203,7 +226,18 @@
 
 /* Celular: a lista ou a versão, uma por vez. */
 @container vault-history (max-width: 719.98px) {
-  .vault-history .vault-history-tools { display: flex; }
+  .vault-history .vault-history-tools { display: flex; padding: 0.35rem 0.75rem; }
+  .vault-history .vault-history-head { gap: 0.4rem; padding: 0.35rem 0.75rem; }
+  .vault-history .vault-history-title {
+    display: -webkit-box;
+    font-size: 1.05rem;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .vault-history .vault-history-long { display: none; }
   .vault-history .vault-history-back { display: block; }
   .vault-history .vault-history-list { width: 100%; border-left: 0; }
   .vault-history .vault-history-body[data-view="list"] .vault-history-main,
@@ -212,37 +246,50 @@
   .vault-history .vault-history-head:has(~ .vault-history-body[data-view="list"]) .vault-history-restore { display: none; }
 }
 @media (max-width: 768px) {
-  .vault-history { padding: 0; }
+  .vault-history.vault-history { padding: 0; }
   .vault-history .vault-history-window { border: 0; border-radius: 0; }
 }
 
-/* ── A nota dentro da metade ── */
+/* ── Dentro do quadro ── */
+
+/* O corpo rola, e não a página do quadro: é nele que o foco para, e o anel cerca o que se vê. */
+html:has(> .vault-history-frame) { height: 100%; overflow: hidden; background: var(--bg); }
+.vault-history-frame { height: 100%; margin: 0; overflow: auto; line-height: 1.5; }
+.vault-history-frame,
+.vault-history-frame * { scrollbar-width: thin; scrollbar-color: var(--text-muted) transparent; }
+.vault-history-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.vault-history-frame summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* O que não encolhe rola aqui dentro, sem alargar a metade. */
-.vault-history .vault-history-note { overflow-x: auto; padding-bottom: 2rem; }
-.vault-history .vault-history-note .vault-article { max-width: none; padding: 0.75rem 1.25rem; }
-/* Uma metade só, na janela toda: a linha fica na medida da leitura. */
-.vault-history .vault-history-half:only-child .vault-article { max-width: 56rem; margin-inline: auto; }
-.vault-history .vault-history-note .vault-article + .vault-article { padding-top: 0; }
-.vault-history .vault-history-note .vault-article .vault-page-title { margin: 0.25rem 0 0.75rem; font-size: 1.9rem; }
-.vault-history .vault-history-note .vault-banner { max-height: 180px; }
-.vault-history .vault-history-note .vault-banner-title { padding: 2rem 1.25rem 0.75rem; font-size: 1.9rem; line-height: 1.15; }
-.vault-history .vault-history-note :is(img, svg, video, iframe, embed, object) { max-width: 100%; }
+.vault-history-frame .vault-history-note { overflow-x: auto; padding-bottom: 2rem; }
+.vault-history-frame .vault-article { max-width: none; padding: 0.75rem 1.25rem; }
+/* Uma metade só, na janela toda: a linha fica na medida da leitura, e o vão da barra de rolagem fica
+   nos dois lados, para o texto continuar alinhado com o rótulo. */
+.vault-history-frame.is-single .vault-article { max-width: 56rem; margin-inline: auto; }
+@media (min-width: 58rem) {
+  .vault-history-frame.is-single { scrollbar-gutter: stable both-edges; }
+}
+.vault-history-frame .vault-article + .vault-article { padding-top: 0; }
+.vault-history-frame .vault-article .vault-page-title { margin: 0.25rem 0 0.75rem; font-size: 1.9rem; }
+.vault-history-frame .vault-banner { max-height: 180px; }
+.vault-history-frame .vault-banner-title { padding: 2rem 1.25rem 0.75rem; font-size: 1.9rem; line-height: 1.15; }
+.vault-history-frame :is(img, svg, video) { max-width: 100%; }
 /* Nada ali age: nem link, nem imagem que amplia. */
-.vault-history .vault-history-note :is(a, img, .vault-banner, .dv-card) { cursor: inherit; }
-.vault-history .vault-history-note a:hover { text-decoration: none; }
-.vault-history .vault-history-note .vault-properties { margin: 0; }
-.vault-history .vault-history-note .vault-properties-body { padding: 0; border-top: 0; }
-.vault-history .vault-history-note .vault-prop { padding: 0.35rem 0.9rem; }
+.vault-history-frame :is(a, img, .vault-banner, .dv-card) { cursor: inherit; }
+.vault-history-frame a:hover { text-decoration: none; }
+.vault-history-frame .vault-properties { margin: 0; }
+.vault-history-frame .vault-properties-body { padding: 0; border-top: 0; }
+.vault-history-frame .vault-prop { padding: 0.35rem 0.9rem; }
 
 /* Diferente da outra metade: a tinta do item, e o nome em negrito para não depender da cor. */
-.vault-history .vault-history-note .vault-prop.is-different { background: var(--accent-bg); }
-.vault-history .vault-history-note .vault-prop.is-different .vault-prop-keyname { font-weight: 700; color: var(--text); }
+.vault-history-frame .vault-prop.is-different { background: var(--accent-bg); }
+.vault-history-frame .vault-prop.is-different .vault-prop-keyname { font-weight: 700; color: var(--text); }
 
-.vault-history .vault-history-more { border-top: 1px solid var(--border); }
-.vault-history .vault-history-more > summary { padding: 0.4rem 0.9rem; font-size: 0.82rem; color: var(--text-muted); cursor: pointer; }
+.vault-history-frame .vault-history-more { border-top: 1px solid var(--border); }
+.vault-history-frame .vault-history-more > summary { padding: 0.4rem 0.9rem; font-size: 0.82rem; color: var(--text-muted); cursor: pointer; }
 
-.vault-history .vault-history-raw {
+.vault-history-frame .vault-history-message { margin: 0; padding: 0.75rem 1.25rem; font-size: 0.9rem; color: var(--text-muted); }
+.vault-history-frame .vault-history-raw {
   margin: 0;
   padding: 0.75rem 1.25rem;
   font: 0.85rem/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
@@ -250,8 +297,10 @@
   overflow-wrap: anywhere;
 }
 
-/* No lugar de um bloco do Dataview, que não roda numa versão antiga (builder/body-renderer.ts). */
+/* No lugar de um bloco do Dataview, que não roda numa versão (builder/body-renderer.ts), ou de um
+   quadro incorporado (lib/history-html.ts). */
 .vault-history-dataview {
+  display: block;
   margin: 1rem 0;
   padding: 0.6rem 0.9rem;
   font-size: 0.88rem;

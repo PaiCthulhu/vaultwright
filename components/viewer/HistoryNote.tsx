@@ -6,7 +6,7 @@ import { PropertyIcon } from '@/components/viewer/PropertyIcon'
 import { isEmpty, isHidden } from '@/components/viewer/PropertiesBlock'
 import type { VersionView } from '@/lib/history-api'
 import { fitCanvases } from '@/lib/canvas-fit'
-import { inertHtml, scopedCss } from '@/lib/history-html'
+import { inertHtml } from '@/lib/history-html'
 import { nfc } from '@/lib/nfc'
 import { parseHtmlSegments } from '@/lib/parse-html-segments'
 import { truncatedTitle } from '@/lib/truncated-title'
@@ -15,15 +15,14 @@ type Row = VersionView['rendered']['properties'][number]
 
 // O HTML que o servidor renderizou, sem nada que aja. Memoizado: um render da janela não reaplica o
 // innerHTML, que fecharia os `<details>` abertos.
-const InertHtml = memo(function InertHtml({ html, className, scope, inline }: {
+const InertHtml = memo(function InertHtml({ html, className, inline }: {
   html: string
   className: string
-  scope: string
   inline?: boolean
 }) {
   const { t } = useI18n()
   const ref = useRef<HTMLDivElement>(null)
-  const inner = useMemo(() => ({ __html: inertHtml(html, t, scope) }), [html, t, scope])
+  const inner = useMemo(() => ({ __html: inertHtml(html, t) }), [html, t])
   useLayoutEffect(() => (ref.current ? fitCanvases(ref.current) : undefined), [inner])
   if (inline) return <span className={className} dangerouslySetInnerHTML={inner} />
   return <div ref={ref} className={className} dangerouslySetInnerHTML={inner} />
@@ -31,7 +30,7 @@ const InertHtml = memo(function InertHtml({ html, className, scope, inline }: {
 
 // As propriedades, sempre abertas (é o que se compara) e só de leitura. A escondida pela base que
 // difere aparece com as outras: escondê-la esconderia a mudança.
-function HistoryProperties({ rows, differs, scope }: { rows: Row[]; differs: ReadonlySet<string>; scope: string }) {
+function HistoryProperties({ rows, differs }: { rows: Row[]; differs: ReadonlySet<string> }) {
   const { t } = useI18n()
   const isDifferent = (p: Row) => differs.has(nfc(p.key))
   const hidden = rows.filter(p => isHidden(p) && !isDifferent(p))
@@ -44,7 +43,7 @@ function HistoryProperties({ rows, differs, scope }: { rows: Row[]; differs: Rea
       </span>
       {isEmpty(p)
         ? <span className="vault-prop-val vault-prop-empty">{t('properties.empty')}</span>
-        : <InertHtml inline html={p.html} className="vault-prop-val" scope={scope} />}
+        : <InertHtml inline html={p.html} className="vault-prop-val" />}
     </div>
   )
   return (
@@ -65,11 +64,11 @@ function HistoryProperties({ rows, differs, scope }: { rows: Row[]; differs: Rea
 /**
  * Uma versão da nota, só de leitura. `differs`: as chaves (em NFC) que não são iguais na outra
  * metade. Sem os `cssclasses` da nota: uma classe que alarga a página não cabe numa metade.
+ * Vai dentro de um `HistoryFrame`: o CSS da nota não tem escopo.
  */
-export function HistoryNote({ rendered, differs, scope }: {
+export function HistoryNote({ rendered, differs }: {
   rendered: VersionView['rendered']
   differs: ReadonlySet<string>
-  scope: string
 }) {
   const { t } = useI18n()
   const segments = useMemo(() => parseHtmlSegments(rendered.html, { properties: true }), [rendered.html])
@@ -83,14 +82,14 @@ export function HistoryNote({ rendered, differs, scope }: {
   }
   return (
     <div className="vault-history-note">
-      {rendered.css ? <style>{scopedCss(rendered.css, scope)}</style> : null}
+      {rendered.css ? <style>{rendered.css}</style> : null}
       {segments.map((seg, i) => {
-        if (seg.type === 'banner') return <InertHtml key={i} html={seg.html} className="vault-banner-wrap" scope={scope} />
-        if (seg.type === 'html') return <InertHtml key={i} html={seg.html} className="vault-article" scope={scope} />
+        if (seg.type === 'banner') return <InertHtml key={i} html={seg.html} className="vault-banner-wrap" />
+        if (seg.type === 'html') return <InertHtml key={i} html={seg.html} className="vault-article" />
         if (seg.type === 'properties' && rendered.properties.length > 0) {
           return (
             <div key={i} className="vault-article vault-properties-wrap">
-              <HistoryProperties rows={rendered.properties} differs={differs} scope={scope} />
+              <HistoryProperties rows={rendered.properties} differs={differs} />
             </div>
           )
         }
