@@ -73,7 +73,28 @@ describe('inertHtml', () => {
 
   it('o que põe o foco e os eventos saem; os ids ficam, que o documento é só da versão', () => {
     const root = dom('<h2 id="a" tabindex="0">A</h2><details name="g" open ontoggle="x()"><summary accesskey="k">s</summary></details><img src="x" onerror="y()">')
-    expect(root.innerHTML).toBe('<h2 id="a">A</h2><details name="g" open=""><summary>s</summary></details><img src="x">')
+    expect(root.innerHTML).toBe('<h2 id="a">A</h2><details open=""><summary>s</summary></details><img src="x">')
+  })
+
+  // `document.createElement` passaria a ser a imagem, e o React lançaria ao desenhar no quadro.
+  describe('nada da versão encobre um método do documento', () => {
+    const shadowed = (html: string) => {
+      const doc = document.implementation.createHTMLDocument()
+      doc.body.innerHTML = inertHtml(html, k => k)
+      return typeof doc.createElement !== 'function' || doc.querySelector('[name]') !== null
+    }
+
+    it.each(['img', 'form', 'embed', 'iframe', 'object'])('<%s> com name e id', tag => {
+      expect(shadowed(`<${tag} name="createElement" id="createElement"></${tag}>`)).toBe(false)
+    })
+
+    it('nem o que só aparece quando o HTML é lido de novo', () => {
+      const html = '<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;img src=1 name=createElement onerror=x()&gt;"></table></mtext></math>'
+      expect(shadowed(html)).toBe(false)
+      const once = inertHtml(html, k => k)
+      expect(inertHtml(once, k => k)).toBe(once)
+      expect(dom(html).querySelector('[onerror]')).toBeNull()
+    })
   })
 
   it('mídia não toca sozinha', () => {

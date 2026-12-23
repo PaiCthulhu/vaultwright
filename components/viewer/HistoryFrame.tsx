@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { FRAME_SANDBOX, copyTheme, frameSource } from '@/lib/history-html'
+import { FRAME_SANDBOX, frameSource, syncFrame } from '@/lib/history-html'
 
 function toTop(el: HTMLElement): void {
   el.scrollTop = 0
@@ -26,23 +26,27 @@ export function HistoryFrame({ title, contentKey, single, loading, children }: {
   const [source] = useState(() => frameSource(document, window.location.origin))
   const [body, setBody] = useState<HTMLElement | null>(null)
 
+  const shown = Boolean(children)
+
   // Antes de pintar: sem a classe, o conteúdo apareceria um instante sem as regras do quadro.
   useLayoutEffect(() => {
-    body?.setAttribute('class', `vault-history-frame${single ? ' is-single' : ''}`)
+    if (!body) return
+    const sync = () => syncFrame(document, body.ownerDocument, single)
+    sync()
+    const observer = new MutationObserver(sync)
+    observer.observe(document.documentElement, { attributeFilter: ['class', 'style', 'lang'] })
+    observer.observe(document.body, { attributeFilter: ['class'] })
+    return () => observer.disconnect()
   }, [body, single])
 
+  // Só com o quadro à mostra: escondido, o Chrome ignora a rolagem e depois devolve a de antes.
   useLayoutEffect(() => {
-    if (body) toTop(body)
-  }, [body, contentKey])
+    if (body && shown) toTop(body)
+  }, [body, shown, contentKey])
 
   useEffect(() => {
     if (!body) return
-    const page = document.documentElement
     const own = body.ownerDocument.documentElement
-    const sync = () => copyTheme(page, own)
-    sync()
-    const observer = new MutationObserver(sync)
-    observer.observe(page, { attributeFilter: ['class', 'style', 'lang'] })
     // As teclas de um quadro não chegam à página: o Esc vai para a janela por aqui.
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
@@ -50,13 +54,9 @@ export function HistoryFrame({ title, contentKey, single, loading, children }: {
       ref.current?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     }
     own.addEventListener('keydown', onKey, true)
-    return () => {
-      observer.disconnect()
-      own.removeEventListener('keydown', onKey, true)
-    }
+    return () => own.removeEventListener('keydown', onKey, true)
   }, [body])
 
-  const shown = Boolean(children)
   return (
     <div className="vault-history-pane">
       {shown && !body ? loading : null}

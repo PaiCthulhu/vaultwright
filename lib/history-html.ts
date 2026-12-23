@@ -46,7 +46,7 @@ export function frameSource(page: Document, origin: string): string {
 }
 
 /** O tema e o idioma, que o next-themes e o app põem no `<html>`. */
-export function copyTheme(from: Element, to: Element): void {
+function copyTheme(from: Element, to: Element): void {
   for (const name of ['class', 'style', 'lang']) {
     const value = from.getAttribute(name)
     if (value === null) to.removeAttribute(name)
@@ -54,14 +54,44 @@ export function copyTheme(from: Element, to: Element): void {
   }
 }
 
+/**
+ * Deixa o documento de um quadro como a página está agora. As classes do `body` saem todas daqui: a do
+ * quadro, a de metade única e o tema na forma do Obsidian, que a página põe no `body` dela
+ * (ContentPanel.tsx) e de que o CSS de um vault depende.
+ */
+export function syncFrame(page: Document, frame: Document, single: boolean): void {
+  copyTheme(page.documentElement, frame.documentElement)
+  const theme = ['theme-dark', 'theme-light'].filter(name => page.body.classList.contains(name))
+  frame.body.setAttribute('class', ['vault-history-frame', ...(single ? ['is-single'] : []), ...theme].join(' '))
+}
+
 const REMOVED = 'meta, base, link, script'
 const EMBEDDED = 'iframe, object, embed'
 const CONTROLS = 'video, audio, button, input, select, textarea, [contenteditable]'
-const DROPPED = new Set(['tabindex', 'autofocus', 'accesskey', 'autoplay', 'target'])
+// O `name` de uma imagem ou de um formulário vira propriedade do documento e encobre a de verdade
+// (`document.createElement`): o React lançaria ao desenhar no quadro. Um `id` só faz isso num
+// `<object>`, que sai, ou numa imagem com `name`.
+const DROPPED = new Set(['name', 'tabindex', 'autofocus', 'accesskey', 'autoplay', 'target'])
 const SVG = 'http://www.w3.org/2000/svg'
 
 /** O HTML igual na tela, mas sem nada que aja: links e controles inertes, quadros viram um aviso. */
 export function inertHtml(html: string, t: TFunc): string {
+  // Há HTML que, escrito e lido de novo, dá outros elementos. Só serve o que uma passada não muda mais.
+  let out = html
+  for (let i = 0; i < 5; i++) {
+    const next = inertPass(out, t)
+    if (next === out) return out
+    out = next
+  }
+  // Nunca assentou: fica o texto.
+  const text = document.createElement('template')
+  text.innerHTML = out
+  const plain = document.createElement('div')
+  plain.textContent = text.content.textContent
+  return plain.innerHTML
+}
+
+function inertPass(html: string, t: TFunc): string {
   // Num `template` nada carrega nem roda enquanto se mexe.
   const template = document.createElement('template')
   template.innerHTML = html
