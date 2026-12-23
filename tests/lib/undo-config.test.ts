@@ -15,6 +15,10 @@ import { undoBaseFile, undoTypes, undoVaultwright, type FileSides, type FileUndo
 import type { UndoPlan } from '@/lib/undo-note'
 import { makeRoot, makeVault, note, removeRoot } from './property-ops-fixture'
 
+// Os testes que rodam nove operações de verdade levam por volta de 1 s, e uma parada da máquina não
+// pode reprová-los.
+vi.setConfig({ testTimeout: 15_000 })
+
 const BASE = 'Notes/My Base.base'
 const OTHER = 'Notes/Other.base'
 const BASES = [BASE, OTHER]
