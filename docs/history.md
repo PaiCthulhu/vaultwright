@@ -122,7 +122,7 @@ Errors are `{ error, code? }`:
 - **It is for reading.** Links and controls do nothing, embeds become a notice, and the note's `cssclasses` aren't applied.
 - **Restoring asks for confirmation** inside the window. Recovering a deleted note doesn't, since it overwrites nothing.
 - **The page behind waits:** it is `inert`, and it doesn't refresh itself while the window is open ([viewer.md](viewer.md)).
-- **Undoing an operation from here:** a version with `operation.undoable` offers "Undo the operation…" when the viewer passes `onUndoOperation` to the window.
+- **Undoing an operation from here:** a version with `operation.undoable` offers "Undo the operation…" when the page has the operation strip (someone who manages properties, on a note of a base). It closes the window and opens the preview in the strip, the only place where an operation is undone (`components/viewer/undo-request.ts`).
 
 ### The panes are sandboxed frames
 

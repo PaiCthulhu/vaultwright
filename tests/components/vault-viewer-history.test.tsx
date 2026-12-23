@@ -16,13 +16,14 @@ vi.mock('@/components/i18n/I18nProvider', async () => {
 vi.mock('@/components/viewer/GraphPanel', () => ({ GraphPanel: () => null }))
 vi.mock('@/components/viewer/GlobalGraph', () => ({ GlobalGraph: () => null }))
 vi.mock('@/components/viewer/PageStatusNotice', () => ({ PageStatusNotice: () => <i data-notice /> }))
-type WindowProps = { slug: string; note: { path: string; title: string } | null; onClose: () => void; onRestored: (p: string) => void }
+type WindowProps = { slug: string; note: { path: string; title: string } | null; onClose: () => void; onRestored: (p: string) => void; onUndoOperation?: (id: string) => void }
 let shown: WindowProps | null = null
 vi.mock('@/components/viewer/HistoryWindow', () => ({
   HistoryWindow: (props: WindowProps) => { shown = props; return <div data-history /> },
 }))
 
 import { VaultViewer } from '@/components/viewer/VaultViewer'
+import { onUndoRequest } from '@/components/viewer/undo-request'
 import type { PageMeta } from '@/builder/types'
 
 const viewer = (path = 'A/Nota 1', over: Partial<React.ComponentProps<typeof VaultViewer>> = {}) => (
@@ -87,6 +88,24 @@ describe('abrir e fechar', () => {
     expect(container.querySelector('[data-notice]')).toBeNull()
     act(() => shown!.onClose())
     expect(container.querySelector('[data-notice]')).not.toBeNull()
+  })
+})
+
+describe('desfazer uma operação', () => {
+  it('com a faixa na página, a janela leva o pedido até ela', () => {
+    const strip = vi.fn()
+    const off = onUndoRequest(strip)
+    render(viewer())
+    fireEvent.click(byText('Histórico')!)
+    act(() => { shown!.onClose(); shown!.onUndoOperation!('op-1') })
+    expect(strip).toHaveBeenCalledExactlyOnceWith('op-1')
+    off()
+  })
+
+  it('sem a faixa, a janela não oferece', () => {
+    render(viewer())
+    fireEvent.click(byText('Histórico')!)
+    expect(shown!.onUndoOperation).toBeUndefined()
   })
 })
 

@@ -12,6 +12,7 @@ import { GraphPanel } from './GraphPanel'
 import { GlobalGraph } from './GlobalGraph'
 import { HistoryButton, focusNextHistoryButton } from './HistoryButton'
 import { HistoryWindow } from './HistoryWindow'
+import { canOpenUndo, openUndoPreview } from './undo-request'
 import { DrawerOverlay } from './DrawerOverlay'
 import { PanelResizer, PanelRail } from './PanelResizer'
 import { MobilePanelFab } from './MobilePanelFab'
@@ -307,6 +308,7 @@ export function VaultViewer({
         note={history.view === 'note' ? { path: page.path, title: page.title } : null}
         onClose={() => setHistory(null)}
         onRestored={onRestored}
+        onUndoOperation={canOpenUndo() ? openUndoPreview : undefined}
       />
     )}
     </>
