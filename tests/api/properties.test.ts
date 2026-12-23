@@ -1041,12 +1041,84 @@ describe('erros', () => {
     expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
   })
 
-  it('a troca vale e devolve EIO: 500, mas o build é pedido', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  it('a troca vale e devolve EIO: 200 com o valor, e o build é pedido', async () => {
     failAfterRename('EIO')
     const res = await edit('status', null, 'ok')
-    expect(res.status).toBe(500)
+    expect(res.status).toBe(200)
+    expect(res.json.property).toMatchObject({ key: 'status', value: null })
     expect(read()).toBe(NOTE_TEXT.replace('status: ok', 'status:'))
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
+  })
+
+  const alien = () => write(`${NOTE}.md`, read().replace('"novo"', 'alheio'))
+  const otherKey = () => write(`${NOTE}.md`, read().replace(/rating: \d+/, 'rating: 99'))
+  // As primeiras tentativas perdem para outra gravação, e a última vale mas devolve erro.
+  const lastFails = (code: string, after: () => void) => {
+    let n = 0
+    return vi.spyOn(propertyHooks, 'beforeCommit').mockImplementation(file => {
+      if (++n < MAX_EDIT_ATTEMPTS) fs.writeFileSync(file, read().replace(/rating: \d+/, `rating: 1${n}`))
+      else failAfterRename(code, after)
+    })
+  }
+
+  it.each(['EBUSY', 'EIO'])('a última tentativa vale com %s e outra chave muda logo depois: 200, e o build é pedido', async code => {
+    const hook = lastFails(code, otherKey)
+    const res = await edit('status', 'novo', 'ok')
+    expect(hook).toHaveBeenCalledTimes(MAX_EDIT_ATTEMPTS)
+    expect(res.status).toBe(200)
+    expect(res.json.property).toMatchObject({ key: 'status', value: 'novo' })
+    expect(read()).toBe(NOTE_TEXT.replace('status: ok', 'status: "novo"').replace('rating: 3', 'rating: 99'))
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
+  })
+
+  it('a troca vale com EIO e outra chave muda logo depois: 200, sem gravar de novo', async () => {
+    failAfterRename('EIO', otherKey)
+    const hook = vi.spyOn(propertyHooks, 'beforeCommit')
+    const res = await edit('status', 'novo', 'ok')
+    expect(res.status).toBe(200)
+    expect(res.json.property).toMatchObject({ key: 'status', value: 'novo' })
+    expect(hook).toHaveBeenCalledTimes(1)
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
+  })
+
+  it('a troca vale com EIO e outra pessoa põe outro valor: 409 com a linha relida, e o build é pedido', async () => {
+    failAfterRename('EIO', alien)
+    const res = await edit('status', 'novo', 'ok')
+    expect(res.status).toBe(409)
+    expect(res.json.property).toMatchObject({ key: 'status', value: 'alheio' })
+    expect(read()).toContain('status: alheio')
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
+  })
+
+  it('EIO sem a troca ter valido, com outra chave mudada no meio: 409 com a linha relida, sem tentar de novo', async () => {
+    vi.spyOn(fsp, 'rename').mockImplementationOnce(async () => {
+      otherKey()
+      throw Object.assign(new Error('rede'), { code: 'EIO' })
+    })
+    const hook = vi.spyOn(propertyHooks, 'beforeCommit')
+    const res = await edit('status', 'novo', 'ok')
+    expect(res.status).toBe(409)
+    expect(res.json.property).toMatchObject({ key: 'status', value: 'ok' })
+    expect(hook).toHaveBeenCalledTimes(1)
+    expect(read()).toBe(NOTE_TEXT.replace('rating: 3', 'rating: 99'))
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
+  })
+
+  it('a última tentativa perde para outro valor na mesma chave: 409 com a linha relida', async () => {
+    let n = 0
+    vi.spyOn(propertyHooks, 'beforeCommit').mockImplementation(file => {
+      const t = read()
+      fs.writeFileSync(file, ++n < MAX_EDIT_ATTEMPTS ? t.replace(/rating: \d+/, `rating: 1${n}`) : t.replace('status: ok', 'status: alheio'))
+    })
+    const res = await edit('status', 'novo', 'ok')
+    expect(res.status).toBe(409)
+    expect(res.json.property).toMatchObject({ key: 'status', value: 'alheio' })
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('a troca vale com EIO e a nota some logo depois: 404, e o build é pedido', async () => {
+    failAfterRename('EIO', () => fs.rmSync(path.join(vaultDir, `${NOTE}.md`)))
+    expect((await edit('status', 'novo', 'ok')).status).toBe(404)
     expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
   })
 

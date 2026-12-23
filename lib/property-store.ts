@@ -241,12 +241,12 @@ async function appendNewOptions(
 }
 
 // A nota tem no disco os bytes `content`? Uma troca que devolve erro pode ter valido (a rede cai depois
-// dela). Sem conseguir ler, conta como sim: no máximo pede um build a mais.
-async function landed(abs: string, content: Buffer): Promise<boolean> {
+// dela). `unread` é a resposta quando ela não se lê.
+async function onDisk(abs: string, content: Buffer, unread: boolean): Promise<boolean> {
   try {
     return (await readBytes(abs))?.equals(content) === true
   } catch {
-    return true
+    return unread
   }
 }
 
@@ -268,6 +268,9 @@ export function editProperty(
   vault: VaultConfig,
   input: { path: string; key: string; value: unknown; expected: unknown; confirm: boolean; username?: string },
 ): Promise<EditedProperty> {
+  // A nota de uma troca que lançou com o disco já mudado: nada mais se grava, só se relê a linha, e
+  // qualquer erro daí em diante leva a nota, para a rota pedir o build.
+  let failed: string | null = null
   return withVaultLock(vault.slug, async () => {
     const { key } = input
     if (!safePagePath(input.path)) throw new PropertyError(400, 'Caminho inválido')
@@ -278,11 +281,11 @@ export function editProperty(
     const general = renderContext(vault, ig, await readPropertyConfig(vault.path))
     // As bases do último build, com que o build casa as entradas de `bases`.
     const allBases = getBases(vault.slug).map(b => b.path)
-    let last: PageProperty | null = null
     // O valor que a tentativa anterior tentou gravar, e a linha de antes dela.
     let tried: { value: PropertyValue; before: PageProperty } | null = null
 
-    for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
+    // A volta depois da última tentativa só relê a nota: responde com a linha que está no disco.
+    for (let attempt = 0; ; attempt++) {
       // O arquivo: visível para o scanner, no caminho canônico, extensão `.md` minúscula.
       const file = scannedVaultFile(vault.path, `${input.path}.md`, ig)
       if (!file || !file.rel.endsWith('.md')) throw notFound()
@@ -337,7 +340,6 @@ export function editProperty(
       const current = missing
         ? missingPageProperty(key, missingPropertyType(key, ctx, builtType), ctx)
         : toPageProperty(key, data[key], ctx)
-      last = current
       if (current.locked) throw new PropertyError(422, 'A propriedade é somente leitura')
 
       // Numa repetição, o valor já no disco é o da tentativa anterior, que valeu com erro (e outra chave
@@ -345,6 +347,9 @@ export function editProperty(
       if (tried && !current.mismatch && sameJson(tried.value, current.value)) {
         if (vault.manageProperties === true) await appendNewOptions(vault, view, key, tried.before, tried.value)
         return { property: current, notePath, wrote: true }
+      }
+      if (failed !== null || attempt === MAX_EDIT_ATTEMPTS) {
+        throw new PropertyError(409, 'A nota mudou enquanto era gravada', { property: current })
       }
 
       // Os dois 409 vêm antes da validação: se o disco (ou o `types.json`) mudou desde que o
@@ -411,9 +416,12 @@ export function editProperty(
           replaceFileIfUnchanged(abs, content, original, () => propertyHooks.beforeCommit(abs)),
         )
       } catch (e) {
-        throw (await landed(abs, content)) ? markWrote(e, notePath) : e
+        if (await onDisk(abs, original, false)) throw e
+        console.warn(`[properties] a gravação devolveu erro com a nota já mudada: ${codeOf(e) || 'erro'}`)
+        failed = notePath
+        replaced = false
       }
-      if (!replaced && !(await landed(abs, content))) {
+      if (!replaced && !(await onDisk(abs, content, true))) {
         tried = { value, before: current }
         continue
       }
@@ -434,7 +442,7 @@ export function editProperty(
         throw markWrote(typeof e === 'object' && e !== null ? e : new Error(String(e)), notePath)
       }
     }
-
-    throw new PropertyError(409, 'A nota mudou enquanto era gravada', { property: last })
+  }).catch((e: unknown) => {
+    throw failed === null ? e : markWrote(e, failed)
   })
 }
