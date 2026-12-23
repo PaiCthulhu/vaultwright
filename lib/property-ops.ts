@@ -2418,7 +2418,10 @@ export async function previewContinue(vault: VaultConfig): Promise<OpPreview | n
 // enquanto a operação estava parada: Continuar gravaria as notas e o passo do `.vaultwright`
 // falharia sempre (duas opções nunca se fundem). Confere na lista que esse passo veria (as opções
 // declaradas, ou a semente que `fillOptions` gravaria, sem os valores usados: o nome novo nunca
-// entra por eles). Sem plano legível ou sem a configuração lida, não recusa: o passo falha sozinho.
+// entra por eles). Se as opções declaradas têm o nome novo e já não têm o velho, foi a própria operação
+// que o pôs, e caiu antes de anotar a configuração na pendência: não recusa, e aquele passo não muda
+// nada. Quem tirou o nome velho e criou o novo à mão fica igual a isso, e a operação também segue, com a
+// opção como a pessoa a deixou. Sem plano legível ou sem a configuração lida, não recusa: o passo falha sozinho.
 async function renameTargetTaken(vault: VaultConfig, p: PendingOperation): Promise<boolean> {
   if (p.preparing || p.configDone) return false
   try {
@@ -2428,8 +2431,10 @@ async function renameTargetTaken(vault: VaultConfig, p: PendingOperation): Promi
     const ig = loadVaultIgnore(vault.path)
     const all = readBases(vault.path, ig).all
     const view = baseView(config, p.base, all.includes(p.base) ? all : [...all, p.base])
-    const to = nfc(plan.to!.trim())
-    return optionList(config, view, plan.key, []).some(o => nfc(o.name.trim()) === to)
+    const names = new Set(optionList(config, view, plan.key, []).map(o => nfc(o.name.trim())))
+    if (!names.has(nfc(plan.to!.trim()))) return false
+    // A semente não tem as opções que só as notas usam: a falta do nome velho nela não diz nada.
+    return view.declared(plan.key)?.options === undefined || names.has(nfc(plan.option!.trim()))
   } catch {
     return false
   }

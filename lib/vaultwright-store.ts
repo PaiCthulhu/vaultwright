@@ -109,8 +109,8 @@ export interface MutableBase {
    * Renomeia a opção `from` para `to` (aparados, em NFC) no mesmo lugar, com o `color` e o `custom`
    * dela; sem cor válida, grava `color` (a cor que a opção tinha na tela) e tira um `custom` que não
    * valia. Outra opção de mesmo nome que `from` sai. Uma opção não declarada entra no fim com `to`
-   * e `color`. Quando `to` já é opção, é 422 e nada muda: duas opções nunca se fundem. Precisa de
-   * `options` (chame `fillOptions`).
+   * e `color`. Quando `to` já é opção, nada muda: com `from` ainda na lista é 422 (duas opções nunca se
+   * fundem); sem ela, a troca já foi feita. Precisa de `options` (chame `fillOptions`).
    */
   renameOption(key: string, from: string, to: string, color: ChipColor): void
   /** Tira a opção (em NFC) das `options`; a lista pode ficar `[]`. Precisa de `options`. */
@@ -878,9 +878,13 @@ class Draft implements MutableBase {
     const f = nfc(from.trim())
     const t = nfc(to.trim())
     if (!isValidOptionName(t) || f === t) return
-    // Duas opções nunca se fundem: o motor recusa antes (`exists`), e isto é a rede de segurança.
-    if (items.some((o) => optionName(o) === t)) throw new PropertyError(422, OPTION_EXISTS)
     const first = items.find((o) => optionName(o) === f)
+    if (items.some((o) => optionName(o) === t)) {
+      // Já renomeada (uma operação que caiu logo depois de gravar isto): fica como está.
+      if (!first) return
+      // Duas opções nunca se fundem: o motor recusa antes (`exists`), e isto é a rede de segurança.
+      throw new PropertyError(422, OPTION_EXISTS)
+    }
     if (!first) {
       this.replaceItems(items, [...items, optionJ({ name: t, color })])
       return

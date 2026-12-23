@@ -27,6 +27,8 @@ import {
   type OpStatus,
   type PropertyOp,
 } from '@/lib/property-ops'
+import { startUndo, undoableOperation } from '@/lib/property-undo'
+import { vaultwrightHooks } from '@/lib/vaultwright-store'
 import { agePending, forgetOpsState, makeRoot, makeVault, note, removeRoot, type TestVault } from './property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
@@ -613,5 +615,65 @@ describe('Continuar renomear quando o nome novo virou opção', () => {
     expect(s.state).toBe('done')
     expect(fs.existsSync(pendingFile())).toBe(false)
     expect(props(v).status.options.map((o: { name: string }) => o.name)).toEqual(['todo', 'done', 'pending'])
+  })
+})
+
+describe('Continuar renomear quando a queda veio logo depois da configuração', () => {
+  // A configuração já tem o nome novo e a pendência ainda diz `configDone: false`: o nome é da própria
+  // operação.
+  const stop = async (key: string, option: string, to: string) => {
+    const file = pendingFile()
+    let saved = ''
+    // A última gravação da pendência antes da configuração, com todas as notas tratadas.
+    vaultwrightHooks.beforeCommit = () => { saved ||= fs.readFileSync(file, 'utf8') }
+    await run(v, { kind: 'rename-option', key, option, to })
+    expect(JSON.parse(saved).configDone).toBe(false)
+    fs.writeFileSync(file, saved)
+    forgetOpsState()
+    agePending(root, 'v')
+  }
+  afterEach(() => {
+    vaultwrightHooks.beforeCommit = () => {}
+  })
+
+  it.each([
+    ['com cor e custom, na mesma posição', 'genre', 'fps', 'shooter'],
+    ['com o nome novo em NFD', 'genre', 'rpg', NFD('ação 2')],
+  ])('%s: a configuração não muda e a operação termina', async (_, key, option, to) => {
+    await stop(key, option, to)
+    const config = v.read('.vaultwright/properties.json')
+    expect(props(v)[key].options.map((o: { name: string }) => o.name)).toContain(to.normalize('NFC'))
+    expect((await previewContinue(v.vault))?.refusal).toBeUndefined()
+    await continueOperation(v.vault, { confirmedLost: 0, username: 'ana' })
+    expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
+    expect(v.read('.vaultwright/properties.json')).toBe(config)
+    expect(fs.existsSync(pendingFile())).toBe(false)
+    // O registro da operação guarda a configuração de antes da queda: desfazer a traz de volta.
+    await startUndo(v.vault, undoableOperation(v.vault, BASE)!.id, { username: 'ana' })
+    expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
+    expect(props(v)).toEqual(CONFIG.bases[BASE].properties)
+  })
+
+  it('com nota que falhou: o Continuar a faz e as outras ficam como estão', async () => {
+    await stop('status', 'todo', 'pending')
+    const config = v.read('.vaultwright/properties.json')
+    v.write('Games/G06.md', note('status: todo\n'))
+    await continueOperation(v.vault, { confirmedLost: 0, username: 'ana' })
+    expect(await operationDone('v')).toMatchObject({ state: 'done', failures: [] })
+    expect(['G01', 'G03', 'G04', 'G06'].map(n => fm(v, `Games/${n}.md`).status)).toEqual(['pending', 'pending', 'done', 'pending'])
+    expect(v.read('.vaultwright/properties.json')).toBe(config)
+  })
+
+  it('sem options declaradas, o nome novo colorido à mão não é da operação: recusa', async () => {
+    const cfg = JSON.parse(v.read('.vaultwright/properties.json'))
+    cfg.properties.topics = { colors: { space: 'blue' } }
+    v.write('.vaultwright/properties.json', JSON.stringify(cfg))
+    v.write('Games/T1.md', note('topics:\n  - space\n  - ocean\n'))
+    v.write('Games/T2.md', note('topics:\n  - ocean\n'))
+    await crashAfter({ kind: 'rename-option', key: 'topics', option: 'ocean', to: 'sea' }, 'Games/T1')
+    cfg.properties.topics.colors.sea = 'red'
+    v.write('.vaultwright/properties.json', JSON.stringify(cfg))
+    await expect(continueOperation(v.vault, { confirmedLost: 0, username: 'ana' })).rejects.toMatchObject({ code: 'exists' })
+    expect(fm(v, 'Games/T2.md').topics).toEqual(['ocean'])
   })
 })
