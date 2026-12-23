@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { execFileSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -8,6 +9,7 @@ import { buildVault } from '@/builder/pipeline'
 import { COMMENTS_MARKER } from '@/builder/comments'
 import { PROPERTIES_MARKER } from '@/builder/plugins/properties'
 import { executeDQL, executeDataviewJS } from '@/builder/plugins/dataview'
+import { MAX_FRONTMATTER_CHARS, MAX_FRONTMATTER_ALIASES } from '@/builder/frontmatter'
 import type { PageMeta } from '@/builder/types'
 import type { VaultConfig } from '@/types'
 
@@ -248,6 +250,36 @@ describe('renderVersion', () => {
     expect(changes(fm('a: 1'), bomb)).toEqual([{ kind: 'body' }])
     expect(performance.now() - started).toBeLessThan(2000)
   })
+
+  const KINDS = ['merge', 'nested-merge', 'alias-key', 'date-key']
+  const heavy = (kind: string, size: number, tokens: number) => {
+    // O cwd do processo de teste, não o `process.cwd` trocado pelo teste.
+    const root = path.join(import.meta.dirname, '..', '..')
+    const out = execFileSync(
+      process.execPath,
+      ['--max-old-space-size=512', '--import', 'tsx', path.join('tests', 'lib', 'history-view-heavy.ts'),
+        vault.path, kind, String(size), String(tokens)],
+      { cwd: root, encoding: 'utf8', stdio: 'pipe', timeout: 30_000 },
+    )
+    return JSON.parse(out) as { ms: number; chars: number; raw: boolean; marks: number; changes: string[] }
+  }
+
+  // Sem a recusa antes do parser, estas cargas derrubam o processo ou o prendem por muitos segundos.
+  it.each(KINDS)('carga pesada que o parser expandiria sai como texto cru, com 512 MB: %s', kind => {
+    // A fusão aninhada com mais níveis só estouraria a pilha, que é um erro comum.
+    const r = heavy(kind, 260_000, kind === 'nested-merge' ? 600 : 4_000)
+    expect(r).toMatchObject({ raw: true, marks: 0, changes: ['body'] })
+    expect(r.chars).toBeGreaterThan(237_000)
+    expect(r.ms).toBeLessThan(1_000)
+  }, 60_000)
+
+  // São 3 leituras do frontmatter pesado; a pior levou 0,6 s cada uma ao medir.
+  it.each(KINDS)('logo abaixo dos limites, a pior carga continua barata: %s', kind => {
+    const r = heavy(kind, MAX_FRONTMATTER_CHARS - 200, MAX_FRONTMATTER_ALIASES)
+    expect(r.chars).toBeLessThanOrEqual(MAX_FRONTMATTER_CHARS)
+    expect(r.chars).toBeGreaterThan(MAX_FRONTMATTER_CHARS * 0.9)
+    expect(r.ms).toBeLessThan(10_000)
+  }, 60_000)
 
   it('alias comum continua lido', async () => {
     const v = await renderVersion(vault, 'Notas/A', fm('a: &x [p, q]\nb: *x'), null)

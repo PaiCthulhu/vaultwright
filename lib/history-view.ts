@@ -10,7 +10,7 @@ import type { VaultConfig } from '@/types'
 import type { PageMeta, PageProperty } from '@/builder/types'
 import { createBodyRenderer } from '@/builder/body-renderer'
 import { newSlotNonce } from '@/builder/dataview-slots'
-import { extractTags, parseYamlFrontmatter } from '@/builder/frontmatter'
+import { extractTags, frontmatterTooHeavy, parseYamlFrontmatter } from '@/builder/frontmatter'
 import { ImageHandler } from '@/builder/image-handler'
 import { noteFamilyFields } from '@/builder/note-family'
 import { escapeHtml } from '@/builder/link-resolver'
@@ -81,7 +81,8 @@ const MAX_VALUES = 20_000
 const MAX_CHARS = 1_000_000
 
 // O valor, expandido, cabe nos limites? Percorre sem copiar nada e para no limite; um alias que
-// aponta para si mesmo também chega a ele. É a porta de tudo o que vem depois: comparar, resumir e
+// aponta para si mesmo também chega a ele. Vem depois do `frontmatterTooHeavy`, que limita o que o
+// próprio parser expande: aqui se limita o que se expande ao ler o resultado. Comparar, resumir e
 // montar as linhas só recebem um frontmatter que passou aqui.
 function withinLimits(root: unknown): boolean {
   let values = 0
@@ -109,10 +110,12 @@ function withinLimits(root: unknown): boolean {
 }
 
 // A nota como o build a lê (CRLF → LF, só YAML); null = ilegível: fora de UTF-8, YAML quebrado,
-// outro motor declarado, um frontmatter que não é mapa de propriedades, ou acima dos limites.
+// outro motor declarado, um frontmatter que não é mapa de propriedades, ou pesado demais.
 function readNote(bytes: Buffer): ReadNote | null {
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\r\n/g, '\n')
+    // Antes do parser: a fusão e o alias em chave já se expandem dentro dele.
+    if (frontmatterTooHeavy(text)) return null
     const { data, content } = parseYamlFrontmatter(text)
     const fm: unknown = data
     if (typeof fm !== 'object' || fm === null || Array.isArray(fm) || fm instanceof Date) return null
