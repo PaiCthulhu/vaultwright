@@ -52,7 +52,7 @@ import {
   type OpStatus,
   type PropertyOp,
 } from '@/lib/property-ops'
-import { previewUndo, startUndo, type UndoPreview } from '@/lib/property-undo'
+import { UndoSettingsChanged, previewUndo, startUndo, type UndoPreview } from '@/lib/property-undo'
 import { runRebuild, type RebuildResult } from '@/lib/rebuild'
 import type { VaultConfig } from '@/types'
 
@@ -114,6 +114,7 @@ const FILE_RESULTS: Record<UndoneFile['result'], string> = {
   kept: 'fica como está',
   same: 'nada a voltar',
 }
+const DROPS = 'sai também o que foi configurado depois na propriedade'
 const FILE_REASONS: Record<NonNullable<UndoneFile['reason']>, string> = {
   edited: 'foi editado depois',
   unreadable: 'não pôde ser lido',
@@ -133,14 +134,14 @@ function printFiles(out: Out, base: string, files: readonly UndoneFile[]): void 
     const more = [
       ...(f.reason ? [FILE_REASONS[f.reason]] : []),
       ...(f.partial ? ['uma parte fica, porque foi editada depois'] : []),
-      ...(f.dropsSettings ? ['sai também o que foi configurado depois na propriedade'] : []),
+      ...(f.dropsSettings ? [DROPS] : []),
     ]
     out(`  ${names[f.file]}: ${[FILE_RESULTS[f.result], ...more].join('; ')}`)
   }
 }
 
 function printUndone(out: Out, s: OpStatus): void {
-  out(`  voltaram: ${s.back ?? 0}`)
+  out(`  estão como antes da operação: ${s.back ?? 0}`)
   printKept(out, 'ficaram como estavam', s.keptNotes ?? [])
   if (s.deleted) out(`  apagadas depois da operação: ${s.deleted}`)
   printFiles(out, s.base ?? '', s.files ?? [])
@@ -171,6 +172,7 @@ function printRemainingUndo(out: Out, p: OpPreview): void {
   out(`  voltariam: ${p.changed}`)
   if (p.kept) out(`  ficariam como estão: ${p.kept}`)
   if (p.failing > 0) out(`  falhariam: ${p.failing}`)
+  if (p.dropsSettings) out(`  ${DROPS}`)
   if (p.refusal) out(`  recusa: ${refusalText(p.refusal.code)}`)
 }
 
@@ -292,7 +294,8 @@ async function runCommand(
       out('Nada foi gravado (use --yes para desfazer).')
       return 0
     }
-    await startUndo(vault, id, { username })
+    // Confirma o que esta mesma rodada mostrou; se sairiam ajustes que ela não mostrou, recusa.
+    await startUndo(vault, id, { username, confirmedDrops: preview.files.some(f => f.dropsSettings) })
     return finish(out, vault.slug, await operationDone(vault.slug))
   }
 
@@ -314,7 +317,7 @@ async function runCommand(
       return !p || p.refusal ? 1 : 0
     }
     // Confirma a perda que esta mesma rodada mostrou; reconferida maior, recusa com a prévia nova.
-    await continueOperation(vault, { confirmedLost: p?.lost ?? 0, username })
+    await continueOperation(vault, { confirmedLost: p?.lost ?? 0, confirmedDrops: p?.dropsSettings === true, username })
     return finish(out, vault.slug, await operationDone(vault.slug))
   }
 
@@ -337,7 +340,9 @@ async function runCommand(
     }
     if (s.undoOf !== undefined) {
       // Abandonar um desfazer não grava nada: o que não voltou, configuração incluída, não é erro.
-      out('Desfazer abandonado: o que já voltou fica, e a operação continua no histórico (veja `operations`).')
+      out(s.abandoned
+        ? 'Desfazer abandonado: o que já voltou fica, e a operação continua no histórico (veja `operations`).'
+        : 'A operação já estava desfeita; só faltava encerrar o desfazer.')
       printUndone(out, s)
       for (const f of s.failures) out(`  não voltou: ${f.path}: ${failureMessage(f)}`)
       return (await waitBuild(out, operationRebuild(vault.slug))) ? 0 : 1
@@ -424,6 +429,10 @@ export async function main(argv: string[], out: Out = line => console.log(line))
     else if (e instanceof OperationLostChanged) {
       out(e.message)
       printPreview(out, e.preview)
+    } else if (e instanceof UndoSettingsChanged) {
+      out(e.message)
+      if ('files' in e.preview) printUndoPreview(out, e.preview)
+      else printRemainingUndo(out, e.preview)
     } else if (e instanceof OperationRefused) {
       out(`Recusado: ${e.message}`)
       if (e.blockedBy) printBlocker(out, e.blockedBy)

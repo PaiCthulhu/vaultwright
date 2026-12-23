@@ -15,7 +15,7 @@ import { propertyReasons } from '@/components/viewer/property-reasons'
 import { dropMark, useDragReorder } from '@/components/viewer/useDragReorder'
 import { handleIcon } from '@/components/viewer/MenuIcon'
 import { AddProperty } from '@/components/viewer/AddProperty'
-import type { OpStatus } from '@/lib/property-ops'
+import type { OpStatusReply } from '@/lib/property-ops-api'
 import type { OpsFailure } from '@/lib/property-ops-client'
 import { patchProperty } from '@/lib/property-client'
 import {
@@ -117,7 +117,7 @@ export interface PropertiesEditContext {
   // nota é de uma base suportada: só então há o menu do nome, o "+ Adicionar propriedade", a faixa
   // da operação e uma linha `missing` (chave da base que a nota não tem) se preenche. `operation` é
   // a operação do vault quando a página foi montada no servidor. Vem de fora do `PageMeta`.
-  manage?: { base: string; operation?: OpStatus }
+  manage?: { base: string; operation?: OpStatusReply }
 }
 
 // Visibilidade mudada pelo menu e ainda não refletida pelo build: vale enquanto o servidor mostra

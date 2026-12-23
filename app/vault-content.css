@@ -1411,7 +1411,22 @@ details.vault-callout:not([open]) .vault-callout-fold {
 .vault-properties .vault-prop-op-confirm p { margin: 0.2rem 0; }
 .vault-properties .vault-prop-op-counts { margin: 0.25rem 0; padding-left: 1.1rem; }
 .vault-properties .vault-prop-op-lost { color: var(--danger-text); font-weight: 600; }
-.vault-properties .vault-prop-op-warning { color: var(--text-muted); }
+.vault-properties .vault-prop-op-warning,
+.vault-properties .vault-prop-op-made { color: var(--text-muted); }
+/* "Ver quais": abre a lista das notas que ficam, na própria linha da conta. */
+.vault-properties .vault-prop-op-toggle {
+  min-height: 24px;
+  margin: 0;
+  padding: 0 0.15rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.vault-properties .vault-prop-op-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .vault-properties .vault-prop-op-actions {
   display: flex;
   flex-wrap: wrap;

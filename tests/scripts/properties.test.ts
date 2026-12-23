@@ -410,7 +410,7 @@ describe('scripts/properties.ts', () => {
       lines = []
       expect(await cli('undo', id, '--vault', 'v', '--yes', '--user', 'bia')).toBe(0)
       expect(output()).toContain(`Estado: done, desfazer rename "rating" → "nota" em ${BASE}, 4/4 notas`)
-      expect(output()).toContain('  voltaram: 4')
+      expect(output()).toContain('  estão como antes da operação: 4')
       expect(output()).toContain('Build concluído.')
       expect(output()).toContain('  .vaultwright/properties.json: de volta inteiro')
       expect(runRebuild).toHaveBeenCalledTimes(1)
@@ -503,7 +503,7 @@ describe('scripts/properties.ts', () => {
       expect(output()).not.toContain('seriam gravadas')
       lines = []
       expect(await cli('continue', '--vault', 'v', '--yes')).toBe(0)
-      expect(output()).toContain('  voltaram: 4')
+      expect(output()).toContain('  estão como antes da operação: 4')
       expect(v.read('Games/N1.md')).toContain('rating: 1')
     })
 
@@ -541,11 +541,61 @@ describe('scripts/properties.ts', () => {
       lines = []
       expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(0)
       expect(output()).toContain('Desfazer abandonado')
-      expect(output()).toContain('  voltaram: 1')
+      expect(output()).toContain('  estão como antes da operação: 1')
       expect(output()).toContain('  não voltou: Games/N2: Não tratada')
       expect(output()).not.toContain('Operação abandonada')
       expect(output()).not.toContain('ficou sem a operação')
       expect(await cli('undo', id, '--vault', 'v', '--yes')).toBe(0)
+    })
+
+    const CONFIG = '.vaultwright/properties.json'
+    const settings = () => {
+      const c = JSON.parse(v.read(CONFIG))
+      Object.values(c.bases as Record<string, { properties: Record<string, object> }>)[0].properties.mood = { format: 'select', options: [{ name: 'minha' }] }
+      v.write(CONFIG, JSON.stringify(c))
+    }
+
+    it('ajuste que a prévia mostrou: undo --yes o confirma', async () => {
+      await cli('create', '--vault', 'v', '--base', BASE, '--key', 'mood', '--format', 'select', '--yes')
+      settings()
+      lines = []
+      expect(await cli('undo', lastId(), '--vault', 'v', '--yes')).toBe(0)
+      expect(output()).toContain('sai também o que foi configurado depois na propriedade')
+      expect(v.read(CONFIG)).not.toContain('minha')
+    })
+
+    it('ajuste feito depois da prévia impressa: não grava, mostra a prévia nova e sai 1', async () => {
+      await cli('create', '--vault', 'v', '--base', BASE, '--key', 'mood', '--format', 'select', '--yes')
+      const id = lastId()
+      let once = true
+      opHooks.beforePending = () => {
+        if (once) settings()
+        once = false
+      }
+      lines = []
+      const code = await cli('undo', id, '--vault', 'v', '--yes')
+      opHooks.beforePending = () => {}
+      expect(code).toBe(1)
+      expect(output()).toMatch(/Prévia: desfazer create[^]*Ajustes feitos depois[^]*Prévia: desfazer create[^]*sai também/)
+      expect(v.read(CONFIG)).toContain('minha')
+      expect(v.read('Games/N1.md')).toContain('mood')
+    })
+
+    it('desfazer parado com ajuste novo: a prévia do que falta avisa, e continue --yes o confirma', async () => {
+      await cli('create', '--vault', 'v', '--base', BASE, '--key', 'mood', '--format', 'select', '--yes')
+      opHooks.afterNote = () => {
+        throw new Error('queda')
+      }
+      await cli('undo', lastId(), '--vault', 'v', '--yes')
+      opHooks.afterNote = () => {}
+      forgetOpsState()
+      agePending(root, 'v')
+      settings()
+      lines = []
+      expect(await cli('continue', '--vault', 'v')).toBe(0)
+      expect(output()).toContain('  sai também o que foi configurado depois na propriedade')
+      expect(await cli('continue', '--vault', 'v', '--yes')).toBe(0)
+      expect(v.read(CONFIG)).not.toContain('minha')
     })
 
     it('desfazer com nota que falha: fica pendente, sai 1 e diz que é o desfazer', async () => {

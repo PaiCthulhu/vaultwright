@@ -22,7 +22,7 @@ function opsWith(failures: OpFailure[]): BaseOps {
     done: 2, written: 1, total: 3, failures,
   }
   return {
-    slug: 'my-vault', base: 'Notes/My Base.base', status: shown, shown,
+    slug: 'my-vault', base: 'Notes/My Base.base', status: shown, shown, watchError: null,
     started: vi.fn(), refresh: vi.fn(), dismiss: vi.fn(), config: null,
     loadConfig: vi.fn(async () => null), changeConfig: vi.fn(async () => null),
     waiting: false, retry: () => ({ signal: new AbortController().signal, onWait: () => {} }),

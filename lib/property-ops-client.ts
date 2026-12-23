@@ -2,7 +2,9 @@
 // e da configuração da base (`/property-config`), e o acompanhamento de uma operação em andamento.
 // Cada chamada devolve o dado ou a chave i18n de um erro curto. Só tipos dos módulos do servidor:
 // eles puxam `node:fs`.
-import type { OpPreview, OpStatus, PropertyOp } from '@/lib/property-ops'
+import type { OpPreview, PropertyOp } from '@/lib/property-ops'
+import type { OpStatusReply } from '@/lib/property-ops-api'
+import type { UndoPreview } from '@/lib/property-undo'
 import type { BaseConfigJson, BaseConfigState, ConfigChange, OptionItem } from '@/lib/property-config'
 import { isChipColor } from '@/lib/property-color'
 import { withBusyRetry, type BusyOptions } from '@/lib/retry-busy'
@@ -22,19 +24,40 @@ const KEY_PREFIX = 'propertyOps.error.'
 /** Toda chave de erro que as chamadas podem devolver. */
 export const OPS_ERROR_KEYS: readonly string[] = [
   'network', 'session', 'forbidden', 'gone', 'no-pending', 'conflict', 'options', 'lost', 'operation', 'running',
-  'pending', 'other-operation', 'not-started', 'not-started-undo', 'refused', 'invalid', 'unavailable', 'busy', 'generic',
+  'pending', 'other-operation', 'not-started', 'not-started-undo', 'not-undoable', 'not-latest', 'settings-changed', 'no-operation', 'disabled',
+  'refused', 'invalid', 'unavailable', 'history', 'busy', 'generic',
 ].map(k => KEY_PREFIX + k)
+
+/** A operação que tem de ser desfeita antes. `op` null = o pedido guardado não se lê. */
+export interface BlockedBy {
+  id: string
+  base: string
+  op: PropertyOp | null
+  username: string
+  at: number
+}
+
+/** A prévia de um desfazer, como a rota a entrega e já com o `op` conferido. */
+export type UndoPreviewReply = Omit<UndoPreview, 'op' | 'refusal'> & {
+  op: PropertyOp | null
+  refusal?: { code: string; blockedBy?: BlockedBy }
+}
 
 export interface OpsFailure {
   ok: false
   status: number // 0 = rede ou tempo esgotado; 401 também cobre o redirecionamento para o login
   errorKey: string
-  /** O código da recusa (`exists`, `filter`…, `lost`, `operation`, `running`, `pending`, `other-operation`, `not-started`, `no-pending`). */
+  /** O código da recusa (`exists`, `filter`…, `lost`, `operation`, `running`, `pending`, `other-operation`, `not-started`, `no-pending`,
+   *  `not-latest`, `not-undoable`, `settings-changed`, `no-operation`). */
   code?: string
   /** O detalhe da recusa, como o servidor o escreveu (texto, nunca HTML). */
   detail?: string
-  /** No 409 de perda maior: a prévia nova. */
+  /** No 409 `not-latest`: a operação a desfazer antes. */
+  blockedBy?: BlockedBy
+  /** No 409 de perda maior, e no `settings-changed` de Continuar: a prévia nova. */
   preview?: OpPreview
+  /** No 409 `settings-changed` do início de um desfazer: a prévia nova. */
+  undoPreview?: UndoPreviewReply
   /** No 409 da configuração: a versão e a base atuais (e as opções, quando vêm). */
   version?: string
   base?: BaseConfigJson
@@ -49,12 +72,48 @@ const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isF
 const STATES = new Set(['idle', 'running', 'incomplete', 'done'])
 const optionalCount = (v: unknown): boolean => v === undefined || isCount(v)
 
+const isText = (v: unknown): v is string => typeof v === 'string'
+const optionalText = (v: unknown): boolean => v === undefined || isText(v)
+const optionalFlag = (v: unknown): boolean => v === undefined || typeof v === 'boolean'
+
+// O pedido de uma operação, ou null. O de um desfazer vem do banco do histórico, que pode estar
+// estragado: `{}`, null ou um objeto de outra coisa. Um `kind` que esta tela não conhece passa.
+function opOf(v: unknown): PropertyOp | null {
+  if (!isObject(v) || !isText(v.kind) || !isText(v.key)) return null
+  const option = v.kind === 'rename-option' || v.kind === 'delete-option'
+  if (option && !isText(v.option)) return null
+  if ((v.kind === 'rename' || v.kind === 'rename-option') && !isText(v.to)) return null
+  if ((v.kind === 'create' || v.kind === 'retype') && !isText(v.format)) return null
+  return v as unknown as PropertyOp
+}
+
+const isKeptNotes = (v: unknown): boolean =>
+  Array.isArray(v) && v.every(n => isObject(n) && isText(n.path) && isText(n.reason))
+const isUndoneFiles = (v: unknown): boolean =>
+  Array.isArray(v) && v.every(f => isObject(f) && isText(f.file) && isText(f.result) && optionalText(f.reason) &&
+    optionalFlag(f.partial) && optionalFlag(f.dropsSettings))
+
+function blockedByOf(v: unknown): BlockedBy | undefined {
+  if (!isObject(v) || !isText(v.id) || !isText(v.base) || !isText(v.username) || !isCount(v.at)) return undefined
+  return { id: v.id, base: v.base, op: opOf(v.op), username: v.username, at: v.at }
+}
+
+export function isUndoPreview(v: unknown): v is UndoPreviewReply {
+  return isObject(v) && isText(v.id) && isText(v.base) && isText(v.username) && isCount(v.at) &&
+    [v.whole, v.keys, v.kept, v.deleted, v.done, v.failing].every(isCount) &&
+    isKeptNotes(v.keptNotes) && isUndoneFiles(v.files) &&
+    (v.refusal === undefined || (isObject(v.refusal) && isText(v.refusal.code)))
+}
+
 // Os validadores aceitam a resposta de um servidor de antes destes campos (`written`, `failing`,
 // `left`, `options`); quem preenche o que falta é a normalização, depois de validar.
-export function isOpStatus(v: unknown): v is OpStatus {
+export function isOpStatus(v: unknown): v is OpStatusReply {
   return isObject(v) && typeof v.state === 'string' && STATES.has(v.state) && isCount(v.done) &&
     optionalCount(v.written) && isCount(v.total) && (v.base === undefined || typeof v.base === 'string') && (v.id === undefined || typeof v.id === 'string') &&
-    (v.op === undefined || (isObject(v.op) && typeof v.op.kind === 'string' && typeof v.op.key === 'string')) &&
+    (v.op === undefined || v.op === null || isObject(v.op)) && optionalText(v.undoOf) && optionalFlag(v.undoable) &&
+    optionalFlag(v.preparing) && optionalFlag(v.abandoned) &&
+    optionalCount(v.back) && optionalCount(v.kept) && optionalCount(v.deleted) &&
+    (v.keptNotes === undefined || isKeptNotes(v.keptNotes)) && (v.files === undefined || isUndoneFiles(v.files)) &&
     Array.isArray(v.failures) &&
     v.failures.every(f => isObject(f) && typeof f.path === 'string' && typeof f.reason === 'string' &&
       (f.detail === undefined || typeof f.detail === 'string'))
@@ -62,7 +121,7 @@ export function isOpStatus(v: unknown): v is OpStatus {
 
 export function isOpPreview(v: unknown): v is OpPreview {
   return isObject(v) && isCount(v.total) && isCount(v.changed) && isCount(v.lost) && isCount(v.outside) &&
-    optionalCount(v.failing) && optionalCount(v.left) &&
+    optionalCount(v.failing) && optionalCount(v.left) && optionalCount(v.kept) && optionalFlag(v.dropsSettings) &&
     Array.isArray(v.skipped) && v.skipped.every(s => isObject(s) && typeof s.reason === 'string' && isCount(s.count)) &&
     Array.isArray(v.warnings) && v.warnings.every(w => typeof w === 'string') &&
     (v.refusal === undefined || (isObject(v.refusal) && typeof v.refusal.code === 'string'))
@@ -89,7 +148,18 @@ export function isBaseConfigState(v: unknown): v is BaseConfigState {
 
 // O que um servidor de antes não manda: `written` é o `done` (o progresso era o das gravadas),
 // `failing` é 0, e sem `options` nenhuma chave tem lista.
-const statusOf = (s: OpStatus): OpStatus => (isCount(s.written) ? s : { ...s, written: s.done })
+// Um `op` sem a forma de um pedido sai do estado, que vale sem ele. Também para o estado que a página
+// traz do servidor, que não passa pelas chamadas daqui.
+export function statusOf(s: OpStatusReply): OpStatusReply {
+  const { op, ...rest } = s
+  const known = opOf(op)
+  return { ...rest, ...(known && { op: known }), written: isCount(s.written) ? s.written : s.done }
+}
+const undoPreviewOf = (p: UndoPreviewReply): UndoPreviewReply => {
+  const { refusal, ...rest } = p
+  const blockedBy = blockedByOf(refusal?.blockedBy)
+  return { ...rest, op: opOf(p.op), ...(refusal && { refusal: { code: refusal.code, ...(blockedBy && { blockedBy }) } }) }
+}
 const previewOf = (p: OpPreview): OpPreview => (isCount(p.failing) ? p : { ...p, failing: 0 })
 const configOf = (c: BaseConfigState): BaseConfigState => (c.options === undefined ? { ...c, options: {} } : c)
 
@@ -98,12 +168,13 @@ function errorKey(status: number, code: string | undefined, undo: boolean): stri
   switch (status) {
     case 0: return KEY_PREFIX + 'network'
     case 401: return KEY_PREFIX + 'session'
-    case 403: return KEY_PREFIX + 'forbidden'
-    // `no-pending`: a operação parada sumiu (outra aba ou o script a encerrou); outro 404 é o vault.
-    case 404: return KEY_PREFIX + (code === 'no-pending' ? 'no-pending' : 'gone')
+    case 403: return KEY_PREFIX + (code === 'disabled' ? code : 'forbidden')
+    // `no-pending`: a operação parada sumiu (outra aba ou o script a encerrou); `no-operation`: a que se
+    // quer desfazer não está no histórico; outro 404 é o vault.
+    case 404: return KEY_PREFIX + (code === 'no-pending' || code === 'no-operation' ? code : 'gone')
     case 409:
       if (code === 'lost' || code === 'operation' || code === 'running' || code === 'pending' || code === 'options' ||
-          code === 'other-operation') {
+          code === 'other-operation' || code === 'not-undoable' || code === 'not-latest' || code === 'settings-changed') {
         return KEY_PREFIX + code
       }
       if (code === 'not-started') return KEY_PREFIX + (undo ? 'not-started-undo' : code)
@@ -111,7 +182,8 @@ function errorKey(status: number, code: string | undefined, undo: boolean): stri
     case 422: return KEY_PREFIX + 'refused'
     case 429: return KEY_PREFIX + 'busy'
     case 400: case 413: case 415: return KEY_PREFIX + 'invalid'
-    case 503: return KEY_PREFIX + 'unavailable'
+    // `unavailable` é o histórico; sem código, a configuração de propriedades.
+    case 503: return KEY_PREFIX + (code === 'unavailable' ? 'history' : 'unavailable')
     default: return KEY_PREFIX + 'generic'
   }
 }
@@ -156,7 +228,10 @@ async function call<T>(
   const fail: OpsFailure = { ok: false, status, errorKey: errorKey(status, code, typeof data?.undoOf === 'string') }
   if (code !== undefined) fail.code = code
   if (data && typeof data.detail === 'string') fail.detail = data.detail
+  const blockedBy = blockedByOf(data?.blockedBy)
+  if (blockedBy) fail.blockedBy = blockedBy
   if (data && isOpPreview(data.preview)) fail.preview = previewOf(data.preview)
+  else if (data && isUndoPreview(data.preview)) fail.undoPreview = undoPreviewOf(data.preview)
   if (data && typeof data.version === 'string') fail.version = data.version
   if (data && isBaseJson(data.base)) fail.base = data.base
   if (data && isOptionLists(data.options)) fail.options = data.options
@@ -168,7 +243,7 @@ const post = (body: unknown): RequestInit => ({
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 })
 
-export const fetchOperation = (slug: string): Promise<OpsResult<OpStatus>> =>
+export const fetchOperation = (slug: string): Promise<OpsResult<OpStatusReply>> =>
   call(root(slug) + '/property-ops', {}, STATE_TIMEOUT_MS, [200], isOpStatus, statusOf, false)
 
 export const previewOp = (slug: string, base: string, op: PropertyOp, busy?: BusyOptions): Promise<OpsResult<OpPreview>> =>
@@ -179,22 +254,35 @@ export const previewResume = (slug: string, busy?: BusyOptions): Promise<OpsResu
 
 export const startOp = (
   slug: string, base: string, op: PropertyOp, confirmedLost: number, busy?: BusyOptions,
-): Promise<OpsResult<OpStatus>> =>
+): Promise<OpsResult<OpStatusReply>> =>
   call(root(slug) + '/property-ops', post({ base, op, confirmedLost }), ANALYSIS_TIMEOUT_MS, [202], isOpStatus, statusOf, busy ?? {})
+
+/** O que desfazer a operação `id` faria agora. Lê todas as notas dela e gasta do mesmo limite: reenvia no 429. */
+export const previewUndo = (slug: string, id: string, busy?: BusyOptions): Promise<OpsResult<UndoPreviewReply>> =>
+  call(root(slug) + '/property-ops/undo?id=' + encodeURIComponent(id), {}, ANALYSIS_TIMEOUT_MS, [200], isUndoPreview, undoPreviewOf, busy ?? {})
+
+// O campo só vai quando a prévia à mostra avisou que saem também ajustes feitos depois da operação.
+const drops = (confirmed: boolean) => (confirmed ? { confirmedDrops: true } : {})
+
+/** Começa a desfazer. `confirmedDrops`: a prévia à mostra avisou dos ajustes que saem (sem isso, 409 `settings-changed`). */
+export const startUndo = (slug: string, id: string, busy?: BusyOptions, confirmedDrops = false): Promise<OpsResult<OpStatusReply>> =>
+  call(root(slug) + '/property-ops/undo', post({ id, ...drops(confirmedDrops) }), ANALYSIS_TIMEOUT_MS, [202], isOpStatus, statusOf, busy ?? {})
 
 /**
  * Continuar leva a perda confirmada na prévia do que falta; Abandonar, só a ação. Os dois levam o
  * `id` da operação que a tela leu (`null` para a pendência sem identidade): se a pendência atual é
- * outra, o servidor recusa com 409 `other-operation`.
+ * outra, o servidor recusa com 409 `other-operation`. `confirmedDrops`, no Continuar de um desfazer: como em `startUndo`.
  */
-export function resumeOp(slug: string, action: 'continue', confirmedLost: number, id: string | null, busy?: BusyOptions): Promise<OpsResult<OpStatus>>
-export function resumeOp(slug: string, action: 'abandon', id: string | null, busy?: BusyOptions): Promise<OpsResult<OpStatus>>
+export function resumeOp(
+  slug: string, action: 'continue', confirmedLost: number, id: string | null, busy?: BusyOptions, confirmedDrops?: boolean,
+): Promise<OpsResult<OpStatusReply>>
+export function resumeOp(slug: string, action: 'abandon', id: string | null, busy?: BusyOptions): Promise<OpsResult<OpStatusReply>>
 export function resumeOp(
   slug: string, action: 'continue' | 'abandon', a: number | string | null, b?: string | null | BusyOptions,
-  c?: BusyOptions,
-): Promise<OpsResult<OpStatus>> {
+  c?: BusyOptions, confirmedDrops = false,
+): Promise<OpsResult<OpStatusReply>> {
   const isContinue = action === 'continue'
-  const body = isContinue ? { action, confirmedLost: a, id: b } : { action, id: a }
+  const body = isContinue ? { action, confirmedLost: a, id: b, ...drops(confirmedDrops) } : { action, id: a }
   const busy = isContinue ? c : (typeof b === 'object' && b !== null ? b : undefined)
   return call(root(slug) + '/property-ops/resume', post(body), ANALYSIS_TIMEOUT_MS, [200, 202], isOpStatus, statusOf, busy ?? {})
 }
@@ -216,7 +304,7 @@ export const patchBaseConfig = (
  * desligada param e chamam `onError`. Devolve a função que para o acompanhamento.
  */
 export function watchOperation(
-  slug: string, onStatus: (s: OpStatus) => void, onError: (errorKey: string) => void = () => {},
+  slug: string, onStatus: (s: OpStatusReply) => void, onError: (errorKey: string) => void = () => {},
 ): () => void {
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined

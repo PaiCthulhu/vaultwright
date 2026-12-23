@@ -96,7 +96,7 @@ import { MAX_EDIT_ATTEMPTS, readPropertyConfig } from '@/lib/property-store'
 import { captured, flushCaptures } from '@/lib/history-capture'
 import { CONFIG_FILE, TYPES_FILE, newRecord, operationHistory, type OnReplace, type OperationHistory } from '@/lib/operation-history'
 import { scannedVaultFile } from '@/lib/pending-page'
-import { abandonUndo, loadUndo, previewContinueUndo, runUndo, type Undoing } from '@/lib/property-undo'
+import { UndoSettingsChanged, abandonUndo, loadUndo, previewContinueUndo, runUndo, type Undoing } from '@/lib/property-undo'
 import { runRebuild, type RebuildResult } from '@/lib/rebuild'
 import { CONFIG_CHANGED, OPTION_EXISTS, decodeUtf8, optionList, readVaultwright, updateVaultwright } from '@/lib/vaultwright-store'
 import { codeOf, isLocked, overLocks, replaceFileIfUnchanged, withVaultLock } from '@/lib/vault-write'
@@ -162,6 +162,8 @@ export interface OpPreview {
   left?: number
   /** Só na prévia do que falta de um desfazer: as notas que vão ficar como estão. */
   kept?: number
+  /** Idem: saem também ajustes feitos depois na propriedade que a operação criou (`confirmedDrops`). */
+  dropsSettings?: true
 }
 
 export interface OpStatus {
@@ -190,6 +192,10 @@ export interface OpStatus {
   deleted?: number
   /** Os arquivos de configuração já tratados. */
   files?: UndoneFile[]
+  /** Parado antes de decidir as notas: nada foi gravado, e só resta Abandonar e pedir de novo. */
+  preparing?: true
+  /** O `done` veio do Abandonar: a operação não foi desfeita, e continua no histórico. */
+  abandoned?: true
 }
 
 export const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
@@ -1556,6 +1562,7 @@ export function statusOf(p: PendingOperation, st: OpStatus['state']): OpStatus {
     total: p.notes.length,
     failures: p.failures.map(f => ({ ...f })),
     ...undoStatus(p),
+    ...(st === 'incomplete' && p.preparing && p.undoOf !== undefined && { preparing: true as const }),
   }
 }
 
@@ -2516,12 +2523,13 @@ async function remainingPreview(vault: VaultConfig, p: PendingOperation): Promis
  * Retoma a pendência parada: refaz só as notas que faltam e grava a configuração, se ainda não
  * estava gravada. `confirmedLost` é a perda que a pessoa confirmou na prévia do Continuar:
  * reconferida maior, recusa com a prévia nova (`OperationLostChanged`) e a pendência fica como estava
- * (um desfazer não perde valor, e não a confere).
+ * (um desfazer não perde valor, e não a confere). `confirmedDrops` é o que a prévia do que falta de um
+ * desfazer avisou, como em `startUndo`.
  * `id` é a identidade da operação que a pessoa viu: `undefined` não confere (o script), `null` é a
  * pendência sem identidade, texto é a pendência com esse `id`; diferente, `other-operation`, sem
  * mudar nada.
  */
-export function continueOperation(vault: VaultConfig, opts: { username?: string; confirmedLost: number; id?: string | null }): Promise<OpStatus> {
+export function continueOperation(vault: VaultConfig, opts: { username?: string; confirmedLost: number; confirmedDrops?: boolean; id?: string | null }): Promise<OpStatus> {
   return launch(vault, async (slot, started) => {
     let context: Awaited<ReturnType<typeof runContext>> | undefined
     let undoing: Undoing | undefined
@@ -2529,6 +2537,9 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
       if (p.preparing) return
       if (p.undoOf !== undefined) {
         undoing = loadUndo(vault, p.undoOf)
+        if (opts.confirmedDrops === true) return
+        const preview = await previewContinueUndo(vault, p)
+        if (preview.dropsSettings) throw new UndoSettingsChanged(preview)
         return
       }
       // A pendência fica como estava, para o Abandonar.
@@ -2579,7 +2590,7 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
     if (pending.preparing) {
       // Interrompida ainda no início: nada foi gravado no vault.
       await removePending(vault.slug)
-      return statusOf(pending, 'done')
+      return { ...statusOf(pending, 'done'), ...(pending.undoOf !== undefined && { abandoned: true as const }) }
     }
     if (pending.undoOf !== undefined) return abandonUndo(vault, slot, pending, opts.username)
     let plan: OpPlan

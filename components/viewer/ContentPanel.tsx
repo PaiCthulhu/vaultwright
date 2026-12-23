@@ -16,7 +16,7 @@ import { NoteTabs } from './NoteTabs'
 import { CommentStrip } from './CommentStrip'
 import { PropertiesBlock } from './PropertiesBlock'
 import type { CommentThread, PageProperty, PageTab } from '@/builder/types'
-import type { OpStatus } from '@/lib/property-ops'
+import type { OpStatusReply } from '@/lib/property-ops-api'
 
 // O que a faixa de comentários precisa além da página. Presente só quando o vault tem
 // comentários ligados e a página é comentável; a faixa aparece no segmento `comments`.
@@ -56,7 +56,7 @@ interface ContentPanelProps {
   // Fora do `PageMeta`, como `editProperties`.
   manageProperties?: boolean
   // A operação de estrutura do vault quando a página foi montada (ausente quando não há nenhuma).
-  propertyOperation?: OpStatus
+  propertyOperation?: OpStatusReply
 }
 
 const BG_URL_RE = /url\(['"]?([^'")]+)['"]?\)/
