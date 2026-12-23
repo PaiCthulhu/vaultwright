@@ -36,6 +36,10 @@ import { STAMP_EVERY_MS, isStale } from '@/lib/property-pending'
 import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from './property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
+// Cada nota gravada passa pelo histórico: um teste daqui leva por volta de 1 s, e uma parada da
+// máquina não pode reprová-lo.
+vi.setConfig({ testTimeout: 15_000 })
+
 /** Continuar que aceita qualquer perda (os testes que não tratam da perda). */
 const ALL_LOST = { confirmedLost: 1_000_000 }
 const BOM = String.fromCharCode(0xfeff)
