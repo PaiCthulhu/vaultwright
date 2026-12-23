@@ -102,7 +102,7 @@ async function recreate(vaultPath: string, note: string, content: Buffer, meta: 
 }
 
 /**
- * Faz da versão `version` o conteúdo de hoje da nota `path`. `wrote` false = o disco já era igual.
+ * Faz da versão `version` o conteúdo de hoje da nota `path`. `wrote` false = o disco já era igual antes.
  * Lança `HistoryError`, `HistoryUnavailable` (o estado atual não pôde ser guardado) ou
  * `NotHistoryNote`, sempre com a nota como estava.
  */
@@ -122,7 +122,8 @@ export function restoreVersion(
       if (!note.disk) return { path: await recreate(vault.path, note.path, content, meta), wrote: true }
 
       const { file, bytes } = note.disk
-      if (bytes.equals(content)) return { path: note.path, wrote: false }
+      // Numa repetição, a troca anterior pode ter valido e devolvido erro: conta como gravada.
+      if (bytes.equals(content)) return { path: note.path, wrote: attempt > 0 }
       // O histórico a tem como apagada: o arquivo no lugar dela é outro, que ninguém viu ainda.
       if (note.last?.hash === null) throw occupied()
       const replaced = await capturedStrict(vault.path, note.path, bytes, content, meta, () =>

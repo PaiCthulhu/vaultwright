@@ -770,6 +770,8 @@ describe('restaurar', () => {
     expect(bytes()).toEqual(b(V1))
     expect(versionsOf().map(x => x.source)).toEqual(['restore', 'external', 'external'])
     expect(contentsOf()).toEqual([V1, V2, V1])
+    // Respondeu que restaurou: a página não pode ficar com o texto antigo.
+    if (status === 200) expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
   })
 
   it('e a nota não se lê: a varredura põe a versão, com quem restaurou', async () => {
