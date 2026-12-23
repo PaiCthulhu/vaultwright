@@ -10,7 +10,7 @@ This document is for whoever runs the app or changes this code. How the undo of 
 - **A version** is the exact bytes of the note, its path at that time, when it was recorded, its source, the user (when known) and the operation it came from. A deletion is a version with no content. The content is compressed and stored once per distinct content, under its sha256, so going back to an earlier state costs almost nothing.
 - **Nothing expires.** Every version is kept and there is no size limit.
 - **What is not in it:** comments (nothing in `_comments/`, nor a comment in any other folder), images, canvases. A `.base`, `.obsidian/types.json` and `.vaultwright/properties.json` are stored only as part of a structure operation, for its undo; they have no version list.
-- **Git stays out of it.** The app writes `<vault>/.vaultwright/.gitignore` with `history*.db*` and `.gitignore` before the database exists, so a vault under git doesn't commit it, nor the copies a sync tool leaves beside it (`history (1).db`). When the file already exists, only a missing `history*.db*` line is added, also to one that has the older `history.db*`. The vault's root `.gitignore` is never touched, and `properties.json` can still be committed. If this file can't be written, the database doesn't open: no history rather than one that ends up in a repository.
+- **Git stays out of it.** The app writes `<vault>/.vaultwright/.gitignore` with `history*.db*` and `.gitignore` before the database exists, so a vault under git doesn't commit it, nor the copies a sync tool leaves beside it (`history (1).db`). When the file already exists, only a missing `history*.db*` line is added, also to one that has the older `history.db*`. The vault's root `.gitignore` is never touched, and `properties.json` can still be committed. If this file can't be created, the database doesn't open: no history rather than one that ends up in a repository. A file that exists and can't be changed (read-only, for one) is the owner's: the missing line is a warning in the log, and the history goes on.
 - **No link out of the vault.** When `.vaultwright`, the database or the `.gitignore` is a link leading outside the vault, the history refuses to open.
 - **State on `globalThis`.** The connections, the capture's pause, the sweep and the build listener live there, for the same reason the build state does ([auth-and-hosting.md](auth-and-hosting.md)).
 
@@ -24,7 +24,8 @@ This document is for whoever runs the app or changes this code. How the undo of 
 ### Deleted, locked or damaged
 
 - **Deleted:** the next write or sweep creates an empty one, and the history starts again from there.
-- **Locked by another process:** a write waits up to 5 seconds; after that the history is paused for that vault for 30 seconds (`PAUSE_MS`). A request that only reads the history waits about half a second in all (`READ_PATIENCE_MS`) and answers 503.
+- **Locked by another process:** a write waits up to 5 seconds; after that the history is paused for that vault for 30 seconds (`PAUSE_MS`). A request that only reads the history gives SQLite half a second in all (`READ_PATIENCE_MS`) and answers 503. SQLite counts the sleeps it asks for, not the time they take, so on Windows that half second lasts about one second, and the 5 seconds about 7.
+- **Locked when a structure operation starts:** the sweep that runs before it waits once and starts the pause, so the operation goes on without waiting again, and without a record: it can't be undone.
 - **Not readable, from another program, or of a newer version:** the history is unavailable (503 in its routes) and the file is left alone. To start over, delete it.
 - **A damaged stored content** marks only the versions that use it (`damaged` in the list); the others still open.
 
@@ -106,13 +107,16 @@ Errors are `{ error, code? }`:
 
 `lib/history-view.ts` renders at request time, with the build's own pieces. Images, links, property types and the base are today's: an old version has no old images. Dataview doesn't run and shows a notice in its place ([rendering.md](rendering.md)), because the vault's code must not run inside the server. A note whose frontmatter can't be read, or is too heavy to parse there, or that isn't UTF-8, comes as plain text in `raw`.
 
-**A version that is too heavy also comes as plain text,** with a notice of its own (`tooBig`). The render is synchronous, so while it runs the server answers nobody, and some markdown takes many seconds with few kilobytes: a table whose short rows get hundreds of empty cells, brackets that never close, thousands of one-letter blocks. `lib/history-cost.ts` estimates the cost before the render, in time linear in the text, and the limits were set by measuring about two hundred shapes of input, so that none that passes takes much more than a second:
+**A version that is too heavy also comes as plain text,** with a notice of its own (`tooBig`). The render is synchronous, so while it runs the server answers nobody, and some markdown takes many seconds with few kilobytes: a table whose short rows get hundreds of empty cells, brackets that never close, thousands of one-letter blocks. `lib/history-cost.ts` estimates the cost before the render, in time linear in the text, and the limits were set by measuring about two hundred shapes of input, aiming at about one second at most. That is an estimate for ordinary content, not a guarantee:
 
 - the body has at most 100,000 characters (`MAX_RENDER_CHARS`);
-- each of these alone spends the whole budget, and a note spends the sum of its fractions: 6,000 lines, 6,000 list items, 5,000 table cells, 1,500 callouts (one inside another counts once per level), 3,000 HTML tags, 2,000 formulas, 6,500 symbols or 25,000 letters inside them, 80,000 inline delimiters, or 5,000 of them in a single paragraph;
+- each of these alone spends the whole budget, and a note spends the sum of its fractions: 6,000 lines, 6,000 list items, 5,500 table cells, 1,500 callouts, 3,000 HTML tags, 2,000 formulas, 6,500 symbols or 28,000 letters inside them, 80,000 inline delimiters, 5,300 of them in a single paragraph, or 25,000 `@`, `www.` and `://`; plain length counts too, up to a fifth of the budget;
+- what is inside a callout counts again at each level, because each level is one more render of it;
+- formatting tags left open (`<b>`, `<i>`, `<font>`) count times the number of lines and other tags, because the HTML parser opens them again in every block: 150,000 spends the budget;
+- a code block counts only by its length, when there is no doubt that it is one: opened in the first column after a blank line, closed, and with nothing before it that could swallow the fence (an HTML comment, `$$`, a `[[` left open on its line). After the first doubt, the rest of the note counts as ordinary text;
 - a line has at most 60 levels of quotes, lists and indentation, and all the lines together 40,000.
 
-The estimate leans to counting too much (when it can't tell where a paragraph ends, for one), but it is an estimate: a shape nobody measured could still pass and take longer. Notes in real use stay well below: a table of 245 rows and 70 KB of ordinary text are still formatted. The limit is only for viewing: restoring such a version works as with any other. A change to the render pipeline may need new measurements. Renders run one at a time in the process, and the server attends to the rest between two of them.
+The estimate leans to counting too much (when it can't tell where a paragraph ends, for one), but a shape nobody measured could still pass and take longer. Notes in real use stay well below: a table of 245 rows and 70 KB of ordinary text are still formatted. The limit is only for viewing: restoring such a version works as with any other. A change to the render pipeline may need new measurements. Renders run one at a time in the process, and the server attends to the rest between two of them.
 
 ## Restore
 
@@ -174,7 +178,7 @@ A structure operation stores the before and after of each note it writes, and th
 - **Order around an outside edit.** The versions are in the order they were recorded: an app write confirmed late can come after an outside edit made right after it.
 - **A note that never can be read** repeats one warning at each sweep.
 - **A damaged part of the database** keeps the notes stored in it from being recorded until their text changes, and restoring over one of them is refused (503).
-- **A locked database stops the server while it waits.** SQLite is synchronous here, so while another process holds the file each wait stops every request: up to about 7 seconds in a write, a restore or an undo, and about half a second in a request that only reads. The pause keeps it from repeating at every write.
+- **A locked database stops the server while it waits.** SQLite is synchronous here, so while another process holds the file each wait stops every request: up to about 7 seconds in a write, a restore or an undo, and about one second in a request that only reads. The pause keeps it from repeating at every write.
 
 ### Reading and restoring
 
