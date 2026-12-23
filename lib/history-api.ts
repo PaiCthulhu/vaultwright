@@ -12,6 +12,9 @@ import {
   DamagedContent, HistoryUnavailable, hashOf, readHistory, type HistoryDb, type HistoryVersion, type VersionSource,
 } from '@/lib/history-store'
 import { renderVersion, versionChanges, versionTitle, type RenderedVersion, type VersionChange } from '@/lib/history-view'
+import { operationRecords } from '@/lib/operation-list'
+import type { PropertyOp } from '@/lib/property-ops'
+import { parseOp } from '@/lib/property-ops-api'
 import { runRebuild } from '@/lib/rebuild'
 import { json } from '@/lib/vault-session'
 import { codeOf } from '@/lib/vault-write'
@@ -24,6 +27,17 @@ export const CHANGES_MAX = 50
 
 // ─── Respostas ────────────────────────────────────────────────────────────────
 
+/** A operação em massa de que uma versão veio. */
+export interface VersionOperation {
+  id: string
+  /** null = o pedido guardado não se lê. */
+  op: PropertyOp | null
+  /** Quantas notas ela mudou. */
+  notes: number
+  /** Pode ser desfeita agora, e o vault deixa (`manageProperties`). */
+  undoable: boolean
+}
+
 export interface VersionItem {
   id: number
   at: number
@@ -32,6 +46,8 @@ export interface VersionItem {
   /** null = sem nome de exibição, sem usuário, ou de um usuário que não existe mais. */
   displayName: string | null
   operationId: string | null
+  /** Só na versão de origem `operation` que tem registro (a do desfazer não tem). */
+  operation?: VersionOperation
   /** Em relação à versão anterior; [] = nada que se veja. Primeiro o que não é propriedade. */
   changes: VersionChange[]
   /** Quantas mudanças ficaram de fora de `changes`. */
@@ -170,14 +186,29 @@ async function changesOf(vault: VaultConfig, v: HistoryVersion, prev: HistoryVer
   }
 }
 
+// As operações das versões dadas, lidas uma vez só. Sem elas as versões seguem úteis: uma falha aqui
+// não derruba a lista.
+function operationsOf(vault: VaultConfig, versions: HistoryVersion[]): Map<string, VersionOperation> {
+  const ids = new Set(versions.flatMap(v => (v.source === 'operation' ? (v.operationId ?? []) : [])))
+  if (ids.size === 0) return new Map()
+  try {
+    return new Map(operationRecords(vault, ids).map(({ id, op, notes, undoable }) => [id, { id, op: parseOp(op), notes, undoable }]))
+  } catch (e) {
+    console.warn(`[history] ${JSON.stringify(vault.slug)}: ${e instanceof HistoryUnavailable ? e.message : reasonOf(e)}`)
+    return new Map()
+  }
+}
+
 async function itemsOf(vault: VaultConfig, versions: HistoryVersion[]): Promise<VersionItem[]> {
   const names = dbGetDisplayNames(versions.flatMap(v => v.username ?? []))
+  const operations = operationsOf(vault, versions)
   const items: VersionItem[] = []
   for (const v of versions) {
     const { id, at, source, username, operationId } = v
     const displayName = username !== null && Object.hasOwn(names, username) ? names[username] : null
     const summary = await changesOf(vault, v, inHistory(vault, h => h.previous(v)))
-    items.push({ id, at, source, username, displayName, operationId, ...summary })
+    const operation = source === 'operation' && operationId !== null ? operations.get(operationId) : undefined
+    items.push({ id, at, source, username, displayName, operationId, ...(operation && { operation }), ...summary })
   }
   return items
 }

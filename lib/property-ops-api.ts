@@ -5,12 +5,15 @@ import { NextResponse } from 'next/server'
 import { editorSession, json, type VaultSession } from '@/lib/vault-session'
 import { pathField } from '@/lib/comment-api'
 import {
-  OperationLostChanged, OperationRefused, REFUSAL_MESSAGES, isCreatableFormat, type CreatableFormat, type PropertyOp, type RefusalCode,
+  OperationLostChanged, OperationRefused, REFUSAL_MESSAGES, isCreatableFormat,
+  type CreatableFormat, type OpStatus, type PropertyOp, type RefusalCode,
 } from '@/lib/property-ops'
 import { HistoryUnavailable } from '@/lib/history-store'
 import { PropertyError } from '@/lib/property-messages'
+import { listOperations } from '@/lib/property-undo'
 import { isValidOptionName } from '@/builder/vaultwright'
 import { nfc } from '@/lib/nfc'
+import type { VaultConfig } from '@/types'
 
 export const MAX_KEY_CHARS = 1000
 
@@ -84,6 +87,33 @@ export function readOpBody(
   const op = parseOp(data.op)
   if (op === null) return bad('op inválida')
   return { base, op }
+}
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+/** A forma do id de uma operação, para conferir antes de ir ao banco. */
+export const isOperationId = (v: unknown): v is string => typeof v === 'string' && UUID.test(v)
+
+/** O estado como as rotas o entregam. */
+export type OpStatusReply = OpStatus & {
+  /**
+   * A operação que terminou pode ser desfeita agora. Falta num desfazer, numa operação que não
+   * terminou, na que o histórico não registrou e quando ele não se lê.
+   */
+  undoable?: boolean
+}
+
+/** Junta `undoable` ao estado. O histórico fora do ar só tira o campo: o estado sai do mesmo jeito. */
+export function statusReply(vault: VaultConfig, status: OpStatus): OpStatusReply {
+  if (status.state !== 'done' || status.id === undefined || status.undoOf !== undefined) return status
+  try {
+    const undoable = listOperations(vault).find(op => op.id === status.id)?.undoable
+    return undoable === undefined ? status : { ...status, undoable }
+  } catch (err) {
+    // Só a mensagem do histórico: a de outro erro pode trazer caminho da máquina.
+    console.warn(`[history] ${JSON.stringify(vault.slug)}: ${err instanceof HistoryUnavailable ? err.message : 'erro inesperado'}`)
+    return status
+  }
 }
 
 const CONFLICTS: ReadonlySet<RefusalCode> = new Set<RefusalCode>(['running', 'pending', 'other-operation', 'not-undoable', 'not-latest'])

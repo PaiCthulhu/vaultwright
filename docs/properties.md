@@ -332,7 +332,9 @@ npx tsx scripts/properties.ts <command> --vault <slug> [--base <path of the .bas
 | `rename-option` | `--key`, `--option`, `--to` |
 | `delete-option` | `--key`, `--option` |
 | `relink` | `--base`, optional `--entry` (the orphan entry to move) |
-| `continue`, `abandon` | none: they act on the vault's stopped operation |
+| `continue`, `abandon` | none: they act on the vault's stopped operation, or on a stopped undo |
+| `operations` | lists the operations in the history (id, date, who, what it did, notes changed, whether it can be undone), the newest first; optional `--base` |
+| `undo <id>` | undoes a whole operation; the id comes from `operations` |
 
 Formats: `text`, `number`, `select`, `multi-select`, `date`, `datetime`, `checkbox`, `url`, `email`, `phone`.
 
@@ -343,9 +345,19 @@ npx tsx scripts/properties.ts rename-option --vault my-vault --base "Notes/My Ba
 npx tsx scripts/properties.ts rename-option --vault my-vault --base "Notes/My Base.base" --key status --option todo --to "to do" --yes
 ```
 
+To undo an operation, find its id, see the preview, then apply it:
+
+```bash
+npx tsx scripts/properties.ts operations --vault my-vault --base "Notes/My Base.base"
+npx tsx scripts/properties.ts undo <id> --vault my-vault
+npx tsx scripts/properties.ts undo <id> --vault my-vault --yes
+```
+
+Only the newest operation of a base not undone yet can be undone; undoing it frees the one before. A note edited since then gets back only what the operation changed, and one whose property itself was edited stays as it is: the script lists those with the reason, and they are not an error. An undo that stops halfway is resumed with `continue`; `abandon` leaves what already came back and writes nothing else, so its exit code is 0 even with notes left.
+
 - Without `--yes`, or with `--dry-run`, nothing is written: it prints the preview (or the state).
 - With `--yes` it confirms the loss its own preview showed, writes, waits for the end and then for the vault's build.
-- Writing needs `manageProperties` on; `bases` and the preview work without it.
+- Writing needs `manageProperties` on; `bases`, `operations` and the preview work without it.
 - `--user <name>` is the name written to the log (default `script`).
 - The exit code is 1 on a refusal, an error, a failed note, a failed build, an operation of another process and an `abandon` that couldn't write some settings (it lists them); otherwise 0. Without `--yes` it is also 1 on a preview with a refusal, an `abandon` while the operation runs in another process and a `continue` with no readable pending file.
 

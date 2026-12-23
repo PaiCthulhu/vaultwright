@@ -1,18 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { json } from '@/lib/vault-session'
 import { readJsonObject } from '@/lib/comment-api'
-import { manageSession, opsErrorResponse, readOpBody } from '@/lib/property-ops-api'
+import { manageSession, opsErrorResponse, readOpBody, statusReply } from '@/lib/property-ops-api'
 import { getOperation, startOperation } from '@/lib/property-ops'
 import { writeGate } from '@/lib/write-limit'
 
 type Ctx = { params: Promise<{ slug: string }> }
 
-// O estado da operação de estrutura do vault (em andamento, parada ou a última).
+// O estado da operação de estrutura do vault (em andamento, parada ou a última), ou o de um
+// desfazer (`undoOf`). Na que terminou, `undoable` diz se ela pode ser desfeita.
 export async function GET(_request: NextRequest, { params }: Ctx) {
   const { slug } = await params
   const session = await manageSession(slug)
   if (session instanceof NextResponse) return session
-  return json(getOperation(session.vault.slug))
+  return json(statusReply(session.vault, getOperation(session.vault.slug)))
 }
 
 // Começa uma operação numa base: `{ base, op, confirmedLost }`, `confirmedLost` sendo a perda que

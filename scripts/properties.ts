@@ -12,15 +12,23 @@
 //   npx tsx scripts/properties.ts relink    --vault <slug> --base <.base> [--entry <entrada>] [--yes]
 //   npx tsx scripts/properties.ts continue  --vault <slug> [--yes]
 //   npx tsx scripts/properties.ts abandon   --vault <slug> [--yes]
+//   npx tsx scripts/properties.ts operations --vault <slug> [--base <.base>]
+//   npx tsx scripts/properties.ts undo <id> --vault <slug> [--yes]
 //
 // Sem `--yes` (ou com `--dry-run`) só lê: imprime a prévia e sai 0, ou 1 com a prévia com recusa,
 // o `abandon` com a operação viva em outro processo ou o `continue` sem pendência legível. Com
 // `--yes` grava, espera o fim e roda o build do vault. Sai 1 numa recusa, num erro, com falhas ou
-// com a gestão de propriedades desligada no vault. `--user <nome>` é o nome que vai no log (padrão
+// com a gestão de propriedades desligada no vault. As notas que um desfazer deixa como estão não são
+// falha: saem listadas, com o motivo. `--user <nome>` é o nome que vai no log (padrão
 // `script`).
 import { parseArgs } from 'node:util'
+import type { OperationFile } from '@/lib/history-store'
+import { nfc } from '@/lib/nfc'
+import { CONFIG_FILE, TYPES_FILE } from '@/lib/operation-history'
+import { operationRecords, type OperationRecord } from '@/lib/operation-list'
 import { getVaultBySlug } from '@/lib/vault-config'
 import { PropertyError } from '@/lib/property-messages'
+import type { KeptNote, UndoneFile } from '@/lib/property-pending'
 import {
   OperationLostChanged,
   OperationRefused,
@@ -42,17 +50,18 @@ import {
   type OpStatus,
   type PropertyOp,
 } from '@/lib/property-ops'
+import { previewUndo, startUndo, type UndoPreview } from '@/lib/property-undo'
 import { runRebuild, type RebuildResult } from '@/lib/rebuild'
 import type { VaultConfig } from '@/types'
 
 type Out = (line: string) => void
 
 const OPS = new Set(['create', 'rename', 'duplicate', 'retype', 'delete', 'rename-option', 'delete-option'])
-const COMMANDS = new Set([...OPS, 'bases', 'relink', 'continue', 'abandon'])
+const COMMANDS = new Set([...OPS, 'bases', 'relink', 'continue', 'abandon', 'operations', 'undo'])
 
 const USAGE =
   'Uso: npx tsx scripts/properties.ts ' +
-  '<bases|create|rename|duplicate|retype|delete|rename-option|delete-option|relink|continue|abandon> ' +
+  '<bases|create|rename|duplicate|retype|delete|rename-option|delete-option|relink|continue|abandon|operations|undo <id>> ' +
   '--vault <slug> [--base <.base>] [--key <nome>] [--option <opção>] [--to <novo>] [--format <formato>] [--entry <entrada>] ' +
   '[--user <nome>] [--dry-run] [--yes]'
 
@@ -84,8 +93,86 @@ const refusalText = (code: Parameters<typeof refusalMessage>[0], detail?: string
   detail ? `${refusalMessage(code, op)} (${detail})` : refusalMessage(code, op)
 
 function printStatus(out: Out, s: OpStatus): void {
-  out(`Estado: ${s.state}${s.base ? ` em ${s.base}` : ''}${s.total > 0 ? `, ${s.done}/${s.total} notas` : ''}`)
+  // Num desfazer, `op` é o que a operação desfeita tinha feito.
+  const what = s.undoOf !== undefined && s.op ? `, desfazer ${opText(s.op)}` : ''
+  out(`Estado: ${s.state}${what}${s.base ? ` em ${s.base}` : ''}${s.total > 0 ? `, ${s.done}/${s.total} notas` : ''}`)
+  if (s.undoOf !== undefined) printUndone(out, s)
   for (const f of s.failures) out(`  falha: ${f.path}: ${failureMessage(f)}`)
+}
+
+const KEPT: Record<KeptNote['reason'], string> = {
+  'key-edited': 'a propriedade foi editada depois',
+  unreadable: 'o frontmatter não se lê',
+  unsafe: 'não dá para voltar com segurança',
+  hidden: 'o app não vê mais a nota',
+}
+const FILE_RESULTS: Record<UndoneFile['result'], string> = {
+  back: 'de volta inteiro',
+  fields: 'de volta só o que a operação mudou',
+  kept: 'fica como está',
+  same: 'nada a voltar',
+}
+const FILE_REASONS: Record<NonNullable<UndoneFile['reason']>, string> = {
+  edited: 'foi editado depois',
+  unreadable: 'não pôde ser lido',
+  unsafe: 'não dá para reescrever com segurança',
+  notes: 'há notas que ainda usam a propriedade',
+  missing: 'não está mais lá',
+}
+
+function printKept(out: Out, label: string, kept: readonly KeptNote[]): void {
+  if (kept.length > 0) out(`  ${label}: ${kept.length}`)
+  for (const k of kept) out(`    ${k.path}: ${KEPT[k.reason]}`)
+}
+
+function printFiles(out: Out, base: string, files: readonly UndoneFile[]): void {
+  const names: Record<OperationFile, string> = { base, types: TYPES_FILE, config: CONFIG_FILE }
+  for (const f of files) {
+    const more = [
+      ...(f.reason ? [FILE_REASONS[f.reason]] : []),
+      ...(f.partial ? ['uma parte fica, porque foi editada depois'] : []),
+      ...(f.dropsSettings ? ['sai também o que foi configurado depois na propriedade'] : []),
+    ]
+    out(`  ${names[f.file]}: ${[FILE_RESULTS[f.result], ...more].join('; ')}`)
+  }
+}
+
+function printUndone(out: Out, s: OpStatus): void {
+  out(`  voltaram: ${s.back ?? 0}`)
+  printKept(out, 'ficaram como estavam', s.keptNotes ?? [])
+  if (s.deleted) out(`  apagadas depois da operação: ${s.deleted}`)
+  printFiles(out, s.base ?? '', s.files ?? [])
+}
+
+function printUndoPreview(out: Out, p: UndoPreview): void {
+  out(`Prévia: desfazer ${opText(p.op)} em ${p.base} (${p.username}, ${when(p.at)})`)
+  if (p.refusal?.code !== 'not-undoable') {
+    out(`  voltam inteiras: ${p.whole}`)
+    out(`  voltam só nas propriedades da operação: ${p.keys}`)
+    if (p.done > 0) out(`  já estão como antes: ${p.done}`)
+    printKept(out, 'ficam como estão', p.keptNotes)
+    if (p.deleted > 0) out(`  apagadas depois da operação: ${p.deleted}`)
+    if (p.failing > 0) out(`  falhariam: ${p.failing}`)
+    printFiles(out, p.base, p.files)
+  }
+  if (p.refusal) out(`  recusa: ${refusalText(p.refusal.code)}`)
+}
+
+// A prévia do que falta num desfazer parado: nela não há perda de valor.
+function printRemainingUndo(out: Out, p: OpPreview): void {
+  out(`  notas consideradas: ${p.total}`)
+  out(`  voltariam: ${p.changed}`)
+  if (p.kept) out(`  ficariam como estão: ${p.kept}`)
+  if (p.failing > 0) out(`  falhariam: ${p.failing}`)
+  if (p.refusal) out(`  recusa: ${refusalText(p.refusal.code)}`)
+}
+
+// `AAAA-MM-DD HH:mm`, na hora local.
+const when = (at: number): string => new Date(at).toLocaleString('sv-SE').slice(0, 16)
+
+function printOperation(out: Out, o: OperationRecord): void {
+  const undo = o.state === 'undone' ? 'já desfeita' : o.undoable ? 'dá para desfazer' : 'não dá para desfazer agora'
+  out(`${o.id}  ${when(o.startedAt)}  ${o.username}  ${opText(o.op)} em ${o.base}: ${o.notes} notas, ${undo}`)
 }
 
 function requireString(v: string | undefined, flag: string): string {
@@ -126,6 +213,13 @@ function opTarget(op: PropertyOp): string {
   return `"${op.key}"`
 }
 
+/** A operação em uma linha. A do histórico vem de um arquivo do vault, e pode não ter a forma. */
+function opText(op: PropertyOp | Record<string, unknown>): string {
+  if (typeof op.kind !== 'string' || !OPS.has(op.kind)) return '(operação ilegível)'
+  const known = op as PropertyOp
+  return `${known.kind} ${known.kind === 'rename' ? `"${known.key}" → "${known.to}"` : opTarget(known)}`
+}
+
 async function waitBuild(out: Out, rebuild: Promise<RebuildResult> | null): Promise<boolean> {
   if (!rebuild) return true
   out('Build do vault…')
@@ -137,13 +231,16 @@ async function waitBuild(out: Out, rebuild: Promise<RebuildResult> | null): Prom
 async function finish(out: Out, slug: string, status: OpStatus): Promise<number> {
   printStatus(out, status)
   if (status.state === 'incomplete') {
-    out('A operação ficou pendente. Corrija as notas e rode `continue`, ou desista com `abandon`.')
+    const what = status.undoOf === undefined ? 'A operação' : 'O desfazer'
+    out(`${what} ficou pendente. Corrija as notas e rode \`continue\`, ou desista com \`abandon\`.`)
   }
   const built = await waitBuild(out, operationRebuild(slug))
   return status.failures.length === 0 && built ? 0 : 1
 }
 
-async function runCommand(command: string, vault: VaultConfig, values: Record<string, string | boolean | undefined>, out: Out): Promise<number> {
+async function runCommand(
+  command: string, target: string | undefined, vault: VaultConfig, values: Record<string, string | boolean | undefined>, out: Out,
+): Promise<number> {
   const write = values.yes === true && values['dry-run'] !== true
   const username = typeof values.user === 'string' && values.user !== '' ? values.user : 'script'
 
@@ -161,13 +258,37 @@ async function runCommand(command: string, vault: VaultConfig, values: Record<st
     return 0
   }
 
+  if (command === 'operations') {
+    const fold = (p: string) => nfc(p).toLowerCase()
+    const { base } = values
+    const list = operationRecords(vault).filter(o => typeof base !== 'string' || fold(o.base) === fold(base))
+    for (const o of list) printOperation(out, o)
+    if (list.length === 0) out('Nenhuma operação no histórico.')
+    else if (!vault.manageProperties) out(`${refusalText('disabled')}: nada se desfaz sem ela.`)
+    return 0
+  }
+
+  if (command === 'undo') {
+    const id = target!
+    const preview = await previewUndo(vault, id)
+    printUndoPreview(out, preview)
+    if (preview.refusal) return 1
+    if (!write) {
+      out('Nada foi gravado (use --yes para desfazer).')
+      return 0
+    }
+    await startUndo(vault, id, { username })
+    return finish(out, vault.slug, await operationDone(vault.slug))
+  }
+
   if (command === 'continue') {
     const status = getOperation(vault.slug)
     printStatus(out, status)
     const p = await previewContinue(vault)
     if (p) {
       out('Prévia do que falta:')
-      printPreview(out, p, status.op)
+      if (status.undoOf !== undefined) printRemainingUndo(out, p)
+      else printPreview(out, p, status.op)
     } else {
       out('Não há operação pendente legível.')
     }
@@ -198,6 +319,13 @@ async function runCommand(command: string, vault: VaultConfig, values: Record<st
       out('A configuração não pôde ser gravada agora: a operação continua pendente. Rode `abandon` de novo.')
       await waitBuild(out, operationRebuild(vault.slug))
       return 1
+    }
+    if (s.undoOf !== undefined) {
+      // Abandonar um desfazer não grava nada: o que não voltou, configuração incluída, não é erro.
+      out('Desfazer abandonado: o que já voltou fica, e a operação continua no histórico (veja `operations`).')
+      printUndone(out, s)
+      for (const f of s.failures) out(`  não voltou: ${f.path}: ${failureMessage(f)}`)
+      return (await waitBuild(out, operationRebuild(vault.slug))) ? 0 : 1
     }
     out('Operação abandonada.')
     const config = s.failures.filter(f => isConfigFailure(s, f))
@@ -263,7 +391,8 @@ export async function main(argv: string[], out: Out = line => console.log(line))
     return 1
   }
   const [command, ...extra] = parsed.positionals
-  if (!command || !COMMANDS.has(command) || extra.length > 0) {
+  // Só o `undo` leva um segundo nome, o id da operação.
+  if (!command || !COMMANDS.has(command) || extra.length !== (command === 'undo' ? 1 : 0)) {
     out(USAGE)
     return 1
   }
@@ -274,7 +403,7 @@ export async function main(argv: string[], out: Out = line => console.log(line))
       out(`Vault não encontrado: ${slug}`)
       return 1
     }
-    return await runCommand(command, vault, parsed.values, out)
+    return await runCommand(command, extra[0], vault, parsed.values, out)
   } catch (e) {
     if (e instanceof UsageError) out(`${e.message}\n${USAGE}`)
     else if (e instanceof OperationLostChanged) {

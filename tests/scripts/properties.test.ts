@@ -14,7 +14,9 @@ const vaults = new Map<string, VaultConfig>()
 vi.mock('@/lib/vault-config', () => ({ getVaultBySlug: (slug: string) => vaults.get(slug) }))
 
 import { main } from '@/scripts/properties'
+import { closeHistory, historyFile } from '@/lib/history-store'
 import { opHooks, operationDone, startOperation } from '@/lib/property-ops'
+import { listOperations } from '@/lib/property-undo'
 import { agePending, forgetOpsState, livePending, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from '../lib/property-ops-fixture'
 
 const BASE = 'Notes/My Base.base'
@@ -364,6 +366,171 @@ describe('scripts/properties.ts', () => {
     v.write('Games/N4.md', note('status: todo\nrating: 4\nx: 1\nX: 2\n'))
     expect(await cli('rename', '--vault', 'v', '--base', BASE, '--key', 'x', '--to', 'y')).toBe(0)
     expect(output()).toContain('  falhariam: 1')
+  })
+
+  describe('operations e undo', () => {
+    const RENAME = ['rename', '--vault', 'v', '--base', BASE, '--key', 'rating', '--to', 'nota', '--yes']
+    const lastId = () => listOperations(v.vault)[0].id
+
+    it('operations lista da mais nova para a mais velha, com a conta e se dá para desfazer', async () => {
+      expect(await cli('operations', '--vault', 'v')).toBe(0)
+      expect(output()).toBe('Nenhuma operação no histórico.')
+      await cli(...RENAME, '--user', 'ana')
+      const first = lastId()
+      await cli('delete', '--vault', 'v', '--base', BASE, '--key', 'genre', '--yes')
+      const second = lastId()
+      const before = tree(root)
+      lines = []
+      expect(await cli('operations', '--vault', 'v', '--base', BASE.toUpperCase())).toBe(0)
+      expect(lines).toHaveLength(2)
+      expect(lines[0]).toMatch(new RegExp(`^${second}  \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d  script  delete "genre" em ${BASE}: 4 notas, dá para desfazer$`))
+      expect(lines[1]).toContain(`${first}  `)
+      expect(lines[1]).toContain(`  ana  rename "rating" → "nota" em ${BASE}: 4 notas, não dá para desfazer agora`)
+      lines = []
+      expect(await cli('operations', '--vault', 'v', '--base', 'Notes/Other.base')).toBe(0)
+      expect(output()).toBe('Nenhuma operação no histórico.')
+      expect(tree(root)).toEqual(before)
+    })
+
+    it('undo sem --yes mostra a prévia e não grava; com --yes desfaz, com um build só', async () => {
+      const original = tree(v.dir)
+      await cli(...RENAME)
+      const id = lastId()
+      const before = tree(root)
+      runRebuild.mockClear()
+      for (const extra of [[], ['--yes', '--dry-run']]) {
+        lines = []
+        expect(await cli('undo', id, '--vault', 'v', ...extra)).toBe(0)
+        expect(output()).toContain(`Prévia: desfazer rename "rating" → "nota" em ${BASE}`)
+        expect(output()).toContain('  voltam inteiras: 4')
+        expect(output()).toContain('Nada foi gravado (use --yes para desfazer).')
+      }
+      expect(tree(root)).toEqual(before)
+      expect(runRebuild).not.toHaveBeenCalled()
+      lines = []
+      expect(await cli('undo', id, '--vault', 'v', '--yes', '--user', 'bia')).toBe(0)
+      expect(output()).toContain(`Estado: done, desfazer rename "rating" → "nota" em ${BASE}, 4/4 notas`)
+      expect(output()).toContain('  voltaram: 4')
+      expect(output()).toContain('Build concluído.')
+      expect(output()).toContain('  .vaultwright/properties.json: de volta inteiro')
+      expect(runRebuild).toHaveBeenCalledTimes(1)
+      expect(tree(v.dir)).toEqual(original)
+      expect(vi.mocked(console.log).mock.calls.map(c => String(c[0])).at(-1)).toMatch(/^\[properties\] undo "bia" "v" /)
+      lines = []
+      await cli('operations', '--vault', 'v')
+      expect(output()).toContain('já desfeita')
+      expect(await cli('undo', id, '--vault', 'v')).toBe(1)
+      expect(output()).toContain('  recusa: Esta operação não pode ser desfeita')
+      expect(await cli('undo', id, '--vault', 'v', '--yes')).toBe(1)
+    })
+
+    it('a nota que fica como está aparece com o motivo, e não é erro', async () => {
+      await cli('delete', '--vault', 'v', '--base', BASE, '--key', 'rating', '--yes')
+      const id = lastId()
+      v.write('Games/N2.md', note('status: todo\nrating: 9\ngenre:\n  - rpg\n'))
+      const line = '    Games/N2: a propriedade foi editada depois'
+      lines = []
+      expect(await cli('undo', id, '--vault', 'v')).toBe(0)
+      expect(output()).toContain(`  ficam como estão: 1\n${line}`)
+      lines = []
+      expect(await cli('undo', id, '--vault', 'v', '--yes')).toBe(0)
+      expect(output()).toContain(`  ficaram como estavam: 1\n${line}`)
+    })
+
+    it('recusa e id desconhecido saem 1; operação mais nova vem antes', async () => {
+      await cli(...RENAME)
+      const id = lastId()
+      await cli('delete', '--vault', 'v', '--base', BASE, '--key', 'genre', '--yes')
+      const before = tree(root)
+      lines = []
+      expect(await cli('undo', id, '--vault', 'v', '--yes')).toBe(1)
+      expect(output()).toContain('  recusa: Há uma operação mais nova')
+      expect(await cli('undo', 'nenhuma', '--vault', 'v')).toBe(1)
+      expect(output()).toContain('Erro: Operação não encontrada')
+      expect(await cli('undo', '--vault', 'v')).toBe(1)
+      expect(await cli('undo', id, 'x', '--vault', 'v')).toBe(1)
+      expect(await cli('operations', 'x', '--vault', 'v')).toBe(1)
+      expect(tree(root)).toEqual(before)
+    })
+
+    it('manageProperties desligado: lista e prévia funcionam, gravar sai 1', async () => {
+      await cli(...RENAME)
+      const id = lastId()
+      v.vault.manageProperties = false
+      const before = tree(root)
+      lines = []
+      expect(await cli('operations', '--vault', 'v')).toBe(0)
+      expect(output()).toContain('4 notas, não dá para desfazer agora')
+      expect(output()).toContain('A gestão de propriedades está desligada neste vault')
+      expect(await cli('undo', id, '--vault', 'v')).toBe(0)
+      expect(await cli('undo', id, '--vault', 'v', '--yes')).toBe(1)
+      expect(tree(root)).toEqual(before)
+    })
+
+    it('histórico estragado: sai 1 sem mostrar caminho', async () => {
+      await cli(...RENAME)
+      closeHistory()
+      fs.writeFileSync(historyFile(v.dir), 'não é um banco '.repeat(500))
+      lines = []
+      expect(await cli('operations', '--vault', 'v')).toBe(1)
+      expect(output()).toMatch(/^Erro: histórico indisponível: /)
+      expect(output()).not.toContain(path.basename(root))
+    })
+
+    // Um desfazer que cai depois da primeira nota, visto por outro processo.
+    async function stopped(): Promise<string> {
+      await cli(...RENAME)
+      const id = lastId()
+      opHooks.afterNote = () => {
+        throw new Error('queda')
+      }
+      expect(await cli('undo', id, '--vault', 'v', '--yes')).toBe(1)
+      opHooks.afterNote = () => {}
+      forgetOpsState()
+      agePending(root, 'v')
+      lines = []
+      return id
+    }
+
+    it('desfazer parado: continue o mostra como desfazer, e termina', async () => {
+      await stopped()
+      expect(await cli('continue', '--vault', 'v')).toBe(0)
+      expect(output()).toContain(`Estado: incomplete, desfazer rename "rating" → "nota" em ${BASE}, 0/4 notas`)
+      expect(output()).toContain('Prévia do que falta:\n  notas consideradas: 4\n  voltariam: ')
+      expect(output()).not.toContain('perderiam valor')
+      expect(output()).not.toContain('seriam gravadas')
+      lines = []
+      expect(await cli('continue', '--vault', 'v', '--yes')).toBe(0)
+      expect(output()).toContain('  voltaram: 4')
+      expect(v.read('Games/N1.md')).toContain('rating: 1')
+    })
+
+    it('desfazer parado: abandon fala do desfazer, e a operação continua desfazível', async () => {
+      const id = await stopped()
+      expect(await cli('abandon', '--vault', 'v')).toBe(0)
+      expect(output()).toContain('desfazer rename "rating" → "nota"')
+      lines = []
+      expect(await cli('abandon', '--vault', 'v', '--yes')).toBe(0)
+      expect(output()).toContain('Desfazer abandonado')
+      expect(output()).toContain('  voltaram: 1')
+      expect(output()).toContain('  não voltou: Games/N2: Não tratada')
+      expect(output()).not.toContain('Operação abandonada')
+      expect(output()).not.toContain('ficou sem a operação')
+      expect(await cli('undo', id, '--vault', 'v', '--yes')).toBe(0)
+    })
+
+    it('desfazer com nota que falha: fica pendente, sai 1 e diz que é o desfazer', async () => {
+      await cli(...RENAME)
+      const id = lastId()
+      const release = hold(path.join(v.dir, 'Games', 'N3.md'))
+      lines = []
+      const code = await cli('undo', id, '--vault', 'v', '--yes')
+      release()
+      expect(code).toBe(1)
+      expect(output()).toContain('O desfazer ficou pendente.')
+      expect(output()).toContain('  falha: Games/N3: ')
+      expect(output()).not.toContain('A operação ficou pendente')
+    })
   })
 
   it('uso errado sai 1', async () => {

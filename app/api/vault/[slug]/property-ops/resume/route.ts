@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { json } from '@/lib/vault-session'
 import { readJsonObject } from '@/lib/comment-api'
-import { manageSession, onlyFields, opsErrorResponse } from '@/lib/property-ops-api'
+import { manageSession, onlyFields, opsErrorResponse, statusReply } from '@/lib/property-ops-api'
 import { abandonOperation, continueOperation } from '@/lib/property-ops'
 import { writeGate } from '@/lib/write-limit'
 
@@ -32,7 +32,8 @@ export async function POST(request: NextRequest, { params }: Ctx) {
     if (data.action === 'continue') {
       return json(await continueOperation(session.vault, { username: session.username, confirmedLost: lost as number, id: data.id as string | null }), 202)
     }
-    return json(await abandonOperation(session.vault, { username: session.username, id: data.id as string | null }))
+    const status = await abandonOperation(session.vault, { username: session.username, id: data.id as string | null })
+    return json(statusReply(session.vault, status))
   } catch (err) {
     return opsErrorResponse(err, slug)
   }

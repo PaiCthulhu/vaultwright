@@ -300,6 +300,8 @@ npx tsx scripts/properties.ts delete-option --vault <slug> --base "Notes/My Base
 npx tsx scripts/properties.ts relink    --vault <slug> --base "Notes/My Base.base" [--entry "Old/My Base.base"]
 npx tsx scripts/properties.ts continue  --vault <slug>
 npx tsx scripts/properties.ts abandon   --vault <slug>
+npx tsx scripts/properties.ts operations --vault <slug>                                  # past operations, with their ids
+npx tsx scripts/properties.ts undo <id> --vault <slug>                                   # undo a whole operation
 ```
 
 - Without `--yes` (or with `--dry-run`) nothing is written: it prints how many notes would change and how many would lose a value. Add `--yes` to apply it; the script then waits for the vault's build.
