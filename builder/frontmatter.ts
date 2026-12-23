@@ -46,15 +46,17 @@ export const MAX_FRONTMATTER_ALIASES = 100
 
 // O que faz o js-yaml copiar: um alias (`*nome` onde o YAML pode ler um) e a chave de fusão (`<<`,
 // ou a tag `!!merge` com a chave escrita de outro jeito), que copia o mapa mesmo sem alias. Conta a
-// mais (`*ênfase*` num texto, `<<` entre aspas), nunca a menos. Sem repetição: é linear.
-const EXPANDING_TOKEN = /(?<=^|[\s[{,:?-])\*[^\s[\]{},]|<<|!merge|:merge>/g
+// mais (`*ênfase*` num texto, `<<` entre aspas), nunca a menos. Os espaços são os do YAML, não o
+// `\s`: um U+00A0 ou um U+FEFF é nome de alias válido para o js-yaml. Sem repetição: é linear.
+const EXPANDING_TOKEN = /(?<=^|[ \t\r\n[{,:?-])\*[^ \t\r\n[\]{},]|<<|!merge|:merge>/g
 
 /**
- * O frontmatter é grande demais, ou tem aliases demais, para ir ao parser? O js-yaml já expande a
- * fusão (`<<: *b`) e o alias dentro de chave (`? *k`) enquanto lê: poucas dezenas de KB esgotam a
- * memória, e esse erro do V8 derruba o processo sem passar por `catch`. Então quem lê conteúdo
- * qualquer dentro do servidor pergunta antes. Só olha o texto do bloco, achado como o gray-matter o
- * acha; sem frontmatter, false. O build e o `parseYamlFrontmatter` não usam: aceitam o de sempre.
+ * O frontmatter é grande demais, tem aliases demais ou uma diretiva `%TAG`, para ir ao parser? O
+ * js-yaml já expande a fusão (`<<: *b`) e o alias dentro de chave (`? *k`) enquanto lê: poucas
+ * dezenas de KB esgotam a memória, e esse erro do V8 derruba o processo sem passar por `catch`.
+ * Então quem lê conteúdo qualquer dentro do servidor pergunta antes. Só olha o texto do bloco,
+ * achado como o gray-matter o acha; sem frontmatter, false. O build e o `parseYamlFrontmatter` não
+ * usam: aceitam o de sempre.
  */
 export function frontmatterTooHeavy(content: string): boolean {
   const start = content.startsWith('\uFEFF') ? 1 : 0
@@ -64,8 +66,12 @@ export function frontmatterTooHeavy(content: string): boolean {
   // Sem fechamento, o bloco vai até o fim do arquivo.
   const end = close === -1 ? content.length : close
   if (end - (start + 3) > MAX_FRONTMATTER_CHARS) return true
+  const block = content.slice(start + 3, end)
+  // Uma diretiva `%TAG` dá outro nome à tag de fusão, que a contagem não veria. O js-yaml a aceita
+  // no meio do bloco com o `---` entre `\r` soltos; nota nenhuma precisa dela.
+  if (block.includes('%TAG')) return true
   // Um por vez, para parar no limite.
-  const tokens = content.slice(start + 3, end).matchAll(EXPANDING_TOKEN)
+  const tokens = block.matchAll(EXPANDING_TOKEN)
   for (let n = 0; !tokens.next().done; ) if (++n > MAX_FRONTMATTER_ALIASES) return true
   return false
 }

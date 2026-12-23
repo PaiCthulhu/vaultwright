@@ -273,6 +273,15 @@ describe('renderVersion', () => {
     expect(r.ms).toBeLessThan(1_000)
   }, 60_000)
 
+  // Dentro do limite de tamanho: só a contagem dos aliases e a diretiva as pegam.
+  it.each([['nbsp-key', 57_000, 12_000], ['tag-directive', 65_000, 1_200]] as const)(
+    'carga escrita para escapar da contagem sai como texto cru, com 512 MB: %s', (kind, size, tokens) => {
+      const r = heavy(kind, size, tokens)
+      expect(r).toMatchObject({ raw: true, marks: 0, changes: ['body'] })
+      expect(r.chars).toBeLessThan(MAX_FRONTMATTER_CHARS)
+      expect(r.ms).toBeLessThan(1_000)
+    }, 60_000)
+
   // São 3 leituras do frontmatter pesado; a pior levou 0,6 s cada uma ao medir.
   it.each(KINDS)('logo abaixo dos limites, a pior carga continua barata: %s', kind => {
     const r = heavy(kind, MAX_FRONTMATTER_CHARS - 200, MAX_FRONTMATTER_ALIASES)

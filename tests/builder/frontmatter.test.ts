@@ -172,6 +172,21 @@ describe('frontmatterTooHeavy', () => {
     expect(frontmatterTooHeavy(note(many(line, 3)))).toBe(false)
   })
 
+  // O `\s` do JavaScript inclui estes; para o js-yaml são letras do nome do alias.
+  it.each(['\u00A0', '\uFEFF', '\u2028', '\u3000'])('conta o alias cujo nome é %j', name => {
+    expect(parseYamlFrontmatter(note(`a: &${name} x\nb: *${name}`)).data).toEqual({ a: 'x', b: 'x' })
+    expect(frontmatterTooHeavy(note(many(`- *${name}`)))).toBe(true)
+    expect(frontmatterTooHeavy(note(many(`- *${name}`, 3)))).toBe(false)
+  })
+
+  it('recusa a diretiva %TAG, que dá outro nome à tag de fusão, e o parser continua aceitando', () => {
+    // O js-yaml lê o `\r` solto como quebra de linha; o gray-matter não vê ali o fechamento.
+    const text = note('%TAG !m! tag:yaml.org,2002:mer\r---\ra: {!m!ge : {x: 1}}')
+    expect(parseYamlFrontmatter(text).data).toEqual({ a: { x: 1 } })
+    expect(frontmatterTooHeavy(text)).toBe(true)
+    expect(frontmatterTooHeavy(note('a: 1', '%TAG'))).toBe(false)
+  })
+
   it('não conta asterisco solto, no meio de palavra, nem no corpo', () => {
     expect(frontmatterTooHeavy(note(many('- a*b * c')))).toBe(false)
     expect(frontmatterTooHeavy(note('a: 1', many('*x*')))).toBe(false)

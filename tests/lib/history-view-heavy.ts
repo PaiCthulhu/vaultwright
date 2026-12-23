@@ -37,6 +37,15 @@ const payloads = new Map<string, () => string>([
     `k: &k [${times(Math.floor((size - tokens * 8) / 11), () => '2001-01-01').join(',')}]`,
     'l:', ...times(tokens, () => '- ? *k'),
   ].join('\n')],
+  // Nome de alias que o `\s` do JavaScript tomaria por espaço. `tokens` são os itens da lista.
+  ['nbsp-key', () => [
+    `t: &\u00A0 "${'x'.repeat(size - tokens * 3 - 200)}"`,
+    `k: &k [${times(tokens, () => '*\u00A0').join(',')}]`,
+    'l:', ...times(20, () => '- ? *k'),
+  ].join('\n')],
+  // A tag de fusão com outro nome, dado por uma diretiva.
+  ['tag-directive', () =>
+    `%TAG !m! tag:yaml.org,2002:mer\r---\rb: ${'{!m!ge : '.repeat(tokens)}{${keys(size - tokens * 10 - 50)}}${'}'.repeat(tokens)}`],
 ])
 
 const yaml = payloads.get(kind)!()
