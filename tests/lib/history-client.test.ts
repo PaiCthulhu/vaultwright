@@ -7,7 +7,7 @@ const ITEM = {
   changes: [{ kind: 'property', key: 'status', before: 'a', after: null }],
 }
 const LIST = { current: 'saved', versions: [ITEM], next: null }
-const RENDERED = { title: 'N', html: '<p>x</p>', css: '', properties: [], removed: [], raw: null }
+const RENDERED = { title: 'N', html: '<p>x</p>', css: '', properties: [], raw: null }
 const VIEW = { version: ITEM, rendered: RENDERED, marks: [['status', 'm']], isCurrent: false }
 
 let fetchMock: ReturnType<typeof vi.fn>

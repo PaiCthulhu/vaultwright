@@ -4,7 +4,6 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { renderVersion, versionChanges } from '@/lib/history-view'
-import { parseHtmlSegments } from '@/lib/parse-html-segments'
 import { buildVault } from '@/builder/pipeline'
 import { COMMENTS_MARKER } from '@/builder/comments'
 import { PROPERTIES_MARKER } from '@/builder/plugins/properties'
@@ -174,13 +173,13 @@ describe('renderVersion', () => {
     write('Notas/A.md', text)
     await build()
     const built = page('Notas/A')
-    const v = await renderVersion(vault, 'Notas/A', buf(text), null)
+    const v = await renderVersion(vault, 'Notas/A', buf(text))
     expect(v.html).toBe(built.html.replace(COMMENTS_MARKER, ''))
     expect(v.properties).toEqual(built.properties ?? [])
-    expect(v).toMatchObject({ title: built.title, css: '', removed: [], raw: null })
+    expect(v).toMatchObject({ title: built.title, css: '', raw: null })
   })
 
-  it('usa a visão da base da nota no último build, e a chave tirada não aparece também como ausente', async () => {
+  it('usa a visão da base da nota no último build, com a chave gerida que falta como ausente', async () => {
     write('Base.base', 'filters: file.inFolder("Fichas")\nviews: []\n')
     write('.vaultwright/properties.json', JSON.stringify({
       version: 2,
@@ -197,39 +196,16 @@ describe('renderVersion', () => {
     await build()
     const built = page('Fichas/F')
     expect(built.base).toBe('Base.base')
-    const same = await renderVersion(vault, 'Fichas/F', fs.readFileSync(path.join(vault.path, 'Fichas/F.md')), null)
+    const same = await renderVersion(vault, 'Fichas/F', fs.readFileSync(path.join(vault.path, 'Fichas/F.md')))
     expect(same.properties).toEqual(built.properties)
     expect(same.properties.map(p => p.key)).toEqual(['status', 'site', 'x', 'Nota'])
 
-    const old = await renderVersion(vault, 'Fichas/F', fm('x: 1'), fm('x: 1\nstatus: A'))
-    expect(old.properties.map(p => p.key)).toEqual(['site', 'x', 'nota'])
-    expect(old.removed).toEqual([{ key: 'status', html: built.properties!.find(p => p.key === 'status')!.html, visibility: 'hide' }])
+    const old = await renderVersion(vault, 'Fichas/F', fm('x: 1'))
+    expect(old.properties.map(p => [p.key, p.missing])).toEqual([['status', true], ['site', true], ['x', undefined], ['nota', true]])
 
     // O tipo da linha ausente vem da linha do build, em qualquer grafia da chave.
-    const missing = await renderVersion(vault, 'Fichas/F', fm('x: 1'), null)
+    const missing = await renderVersion(vault, 'Fichas/F', fm('x: 1'))
     expect(missing.properties.find(p => p.key === 'nota')).toMatchObject({ missing: true, type: 'number' })
-  })
-
-  it('marca o que mudou, com o valor de antes', async () => {
-    const v = await renderVersion(
-      vault, 'Notas/A', fm('igual: x\nstatus: B\nnova: n\ncheia: c'), fm('cheia:\nstatus: A\nigual: x\nfoi: "[[Alvo]]"'),
-    )
-    const marks = v.properties.map(p => [p.key, p.changed, p.beforeHtml])
-    expect(marks).toEqual([
-      ['igual', undefined, undefined], ['status', true, 'A'], ['nova', true, null], ['cheia', true, ''],
-    ])
-    expect(Object.hasOwn(v.properties[0], 'changed')).toBe(false)
-    expect(Object.hasOwn(v.properties[0], 'beforeHtml')).toBe(false)
-    expect(v.removed).toEqual([{ key: 'foi', html: '<a href="/vault/v/Pasta/Alvo">Alvo</a>' }])
-  })
-
-  it('quando a linha mostra o mesmo antes e depois, o valor de antes diz a diferença', async () => {
-    const v = await renderVersion(
-      vault, 'Notas/A', fm('d: 2026-01-02T10:30:45\nn: 5'), fm('d: 2026-01-02T10:30:15\nn: "5"'),
-    )
-    expect(v.properties.map(p => [p.html, p.changed, p.beforeHtml])).toEqual([
-      ['02/01/2026 10:30', true, '02/01/2026 10:30:15'], ['5', true, '&quot;5&quot;'],
-    ])
   })
 
   // Cada nível cita o anterior 9 vezes: 9^12 itens num frontmatter de poucas centenas de bytes.
@@ -241,11 +217,8 @@ describe('renderVersion', () => {
   ])('expansão do YAML acima do limite é texto cru: %s', async (_, yaml) => {
     const started = performance.now()
     const bomb = fm(yaml)
-    const v = await renderVersion(vault, 'Notas/A', bomb, fm('a: 1'))
-    expect(v).toMatchObject({ html: '', properties: [], removed: [], raw: bomb.toString('utf8') })
-    const next = await renderVersion(vault, 'Notas/A', fm('a: 1'), bomb)
-    expect(next.properties.map(p => p.changed)).toEqual([undefined])
-    expect(next.removed).toEqual([])
+    const v = await renderVersion(vault, 'Notas/A', bomb)
+    expect(v).toMatchObject({ html: '', properties: [], raw: bomb.toString('utf8') })
     expect(changes(bomb, fm('a: 1'))).toEqual([{ kind: 'body' }])
     expect(changes(fm('a: 1'), bomb)).toEqual([{ kind: 'body' }])
     expect(performance.now() - started).toBeLessThan(2000)
@@ -291,7 +264,7 @@ describe('renderVersion', () => {
   }, 60_000)
 
   it('alias comum continua lido', async () => {
-    const v = await renderVersion(vault, 'Notas/A', fm('a: &x [p, q]\nb: *x'), null)
+    const v = await renderVersion(vault, 'Notas/A', fm('a: &x [p, q]\nb: *x'))
     expect(v.properties.map(p => p.value)).toEqual([['p', 'q'], ['p', 'q']])
   })
 
@@ -300,37 +273,22 @@ describe('renderVersion', () => {
     const v = await renderVersion(
       vault, 'Notas/A',
       fm(`cover: ${img(1)}\nt: ${img(2)}\nl: [${img(3)}]`, '![[../../api/x4.png]]\n'),
-      fm(`t: ${img(5)}\nl: [${img(6)}]\nr: ${img(7)}`),
     )
-    const all = [v.html, ...v.properties.flatMap(p => [p.html, p.beforeHtml]), ...v.removed.map(r => r.html)].join('\n')
+    const all = [v.html, ...v.properties.map(p => p.html)].join('\n')
     const urls = [...all.matchAll(/(?:src="|url\(')([^"')]*)/g)].map(m => m[1])
-    expect(urls.sort()).toEqual([1, 2, 3, 4, 5, 6, 7].map(n => `/vault-assets/v/api/x${n}.png`))
+    expect(urls.sort()).toEqual([1, 2, 3, 4].map(n => `/vault-assets/v/api/x${n}.png`))
   })
 
-  it('só com propriedade tirada, o lugar do bloco existe; chave escondida não aparece', async () => {
-    const v = await renderVersion(vault, 'Notas/A', buf('corpo\n'), fm('a: 1\ncover: capa.png'))
-    expect(v.removed).toEqual([{ key: 'a', html: '1' }])
-    expect(parseHtmlSegments(v.html, { properties: true }).map(s => s.type)).toContain('properties')
-    expect((await renderVersion(vault, 'Notas/A', buf('corpo\n'), fm('cover: capa.png'))).html).not.toContain(PROPERTIES_MARKER)
+  it('sem propriedade à mostra, o lugar do bloco não existe', async () => {
+    expect((await renderVersion(vault, 'Notas/A', fm('a: 1'))).html).toContain(PROPERTIES_MARKER)
+    expect((await renderVersion(vault, 'Notas/A', fm('cover: capa.png'))).html).not.toContain(PROPERTIES_MARKER)
   })
 
-  it('versão anterior ilegível não marca nada', async () => {
-    for (const prev of [fm('a: ['), Buffer.from([0xe9]), null]) {
-      const v = await renderVersion(vault, 'Notas/A', fm('a: 1'), prev)
-      expect(v.properties.map(p => p.changed)).toEqual([undefined])
-      expect(v.removed).toEqual([])
-    }
-  })
-
-  it('valor com HTML sai escapado em html, beforeHtml e removed', async () => {
+  it('valor com HTML sai escapado', async () => {
     const evil = (n: number) => `"<img src=x onerror=alert(${n})>"`
-    const v = await renderVersion(
-      vault, 'Notas/A',
-      fm(`t: ${evil(1)}\nl: [${evil(2)}]`), fm(`t: ${evil(3)}\nl: [${evil(4)}]\nr: ${evil(5)}`),
-    )
-    const htmls = [...v.properties.flatMap(p => [p.html, p.beforeHtml]), ...v.removed.map(r => r.html)]
-    expect(htmls).toHaveLength(5)
-    for (const h of htmls) {
+    const v = await renderVersion(vault, 'Notas/A', fm(`t: ${evil(1)}\nl: [${evil(2)}]`))
+    expect(v.properties).toHaveLength(2)
+    for (const { html: h } of v.properties) {
       expect(h).toContain('&lt;img')
       expect(h).not.toContain('<img')
     }
@@ -338,7 +296,7 @@ describe('renderVersion', () => {
 
   it('o título sai escapado no HTML', async () => {
     vault.titleProperty = 'nome'
-    const v = await renderVersion(vault, 'Notas/A', fm('nome: "<img onerror=x>"'), null)
+    const v = await renderVersion(vault, 'Notas/A', fm('nome: "<img onerror=x>"'))
     expect(v.title).toBe('<img onerror=x>')
     expect(v.html).toContain('&lt;img onerror=x>')
     expect(v.html).not.toContain('<img')
@@ -351,20 +309,20 @@ describe('renderVersion', () => {
     ['frontmatter que não é mapa', '---\n- a\n---\ncorpo\n'],
     ['alias que aponta para si mesmo', '---\na: &x [*x]\n---\ncorpo\n'],
   ])('texto cru, sem rodar nada: %s', async (_, text) => {
-    const v = await renderVersion(vault, 'Notas/A', buf(text), fm('a: 1'))
-    expect(v).toEqual({ title: 'A', html: '', css: '', properties: [], removed: [], raw: text })
+    const v = await renderVersion(vault, 'Notas/A', buf(text))
+    expect(v).toEqual({ title: 'A', html: '', css: '', properties: [], raw: text })
     expect((globalThis as { __ran?: unknown }).__ran).toBeUndefined()
     expect(() => changes(buf(text), fm('a: 1'))).not.toThrow()
   })
 
   it('corpo fundo demais para o render: texto cru', async () => {
-    const text = `---\ntitle: Funda\n---\n${'<div>'.repeat(20_000)}x\n`
-    const v = await renderVersion(vault, 'A', Buffer.from(text), null)
-    expect(v).toEqual({ title: 'A', html: '', css: '', properties: [], removed: [], raw: text })
+    const text = `---\ntitle: Funda\n---\n${'<table><td>'.repeat(1_000)}x\n`
+    const v = await renderVersion(vault, 'A', Buffer.from(text))
+    expect(v).toEqual({ title: 'A', html: '', css: '', properties: [], raw: text })
   }, 60_000)
 
   it('fora de UTF-8: texto cru, com U+FFFD no lugar do que não se lê', async () => {
-    const v = await renderVersion(vault, 'Notas/A', Buffer.concat([buf('---\na: 1\n---\ncaf'), Buffer.from([0xe9])]), null)
+    const v = await renderVersion(vault, 'Notas/A', Buffer.concat([buf('---\na: 1\n---\ncaf'), Buffer.from([0xe9])]))
     expect(v.raw).toBe('---\na: 1\n---\ncaf\uFFFD')
     expect(v.html).toBe('')
   })
@@ -372,20 +330,23 @@ describe('renderVersion', () => {
   it('o Dataview não roda, nem num callout', async () => {
     const v = await renderVersion(vault, 'Notas/A', buf([
       '```dataviewjs', 'globalThis.__ran = true', '```', '', '> [!info] C', '> ```dataview', '> LIST', '> ```', '',
-    ].join('\n')), null)
+    ].join('\n')))
     expect(v.html.split('vault-history-dataview').length - 1).toBe(2)
     expect(executeDQL).not.toHaveBeenCalled()
     expect(executeDataviewJS).not.toHaveBeenCalled()
   })
 
-  it('a chave __proto__ funciona, com o valor de antes', async () => {
-    const v = await renderVersion(vault, 'Notas/A', fm('__proto__: b'), fm('__proto__: a\nconstructor: c'))
-    expect(v.properties).toEqual([{ key: '__proto__', type: 'text', value: 'b', html: 'b', changed: true, beforeHtml: 'a' }])
-    expect(v.removed).toEqual([{ key: 'constructor', html: 'c' }])
+  it('a chave __proto__ funciona', async () => {
+    const v = await renderVersion(vault, 'Notas/A', fm('__proto__: b\nconstructor: c'))
+    expect(v.properties.map(p => [p.key, p.html])).toEqual([['__proto__', 'b'], ['constructor', 'c']])
+    expect(changes(fm('__proto__: a\nconstructor: c'), fm('__proto__: b'))).toEqual([
+      { kind: 'property', key: '__proto__', before: 'a', after: 'b' },
+      { kind: 'property', key: 'constructor', before: 'c', after: null },
+    ])
   })
 
   it('nota apagada do disco e nunca gerada: o caminho é só um nome', async () => {
-    const v = await renderVersion(vault, 'Sumiu/Nota: velha', fm('a: 1', '[[Alvo]]\n'), null)
+    const v = await renderVersion(vault, 'Sumiu/Nota: velha', fm('a: 1', '[[Alvo]]\n'))
     expect(v.title).toBe('Nota: velha')
     expect(v.html).toContain('href="/vault/v/Pasta/Alvo"')
   })
@@ -393,14 +354,14 @@ describe('renderVersion', () => {
   it('configuração ilegível não impede ver: valem os padrões gerais', async () => {
     write('.vaultwright/properties.json', '{')
     fs.mkdirSync(path.join(vault.path, '.obsidian', 'types.json'), { recursive: true })
-    const v = await renderVersion(vault, 'Notas/A', fm('a: 1'), null)
+    const v = await renderVersion(vault, 'Notas/A', fm('a: 1'))
     expect(v.properties).toEqual([{ key: 'a', type: 'number', value: 1, html: '1' }])
   })
 
   it('não grava nada no vault', async () => {
     const files = () => fs.readdirSync(vault.path, { recursive: true }).map(String).sort()
     const before = files()
-    await renderVersion(vault, 'Notas/A', buf(NOTE), null)
+    await renderVersion(vault, 'Notas/A', buf(NOTE))
     expect(files()).toEqual(before)
   })
 })

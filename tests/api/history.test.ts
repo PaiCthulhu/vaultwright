@@ -85,7 +85,7 @@ import { GET as deletedGet } from '@/app/api/vault/[slug]/history/deleted/route'
 import { POST as restorePost } from '@/app/api/vault/[slug]/history/restore/route'
 import { buildVault } from '@/builder/pipeline'
 import {
-  CHANGES_MAX, CHANGE_TEXT_MAX, PAGE_SIZE, SUMMARIES_MAX_CHARS, forgetSummaries, historyErrorResponse, summariesSize, summaryLimit,
+  CHANGES_MAX, CHANGE_TEXT_MAX, PAGE_SIZE, READ_PATIENCE_MS, SUMMARIES_MAX_CHARS, forgetSummaries, historyErrorResponse, summariesSize, summaryLimit,
 } from '@/lib/history-api'
 import { RESTORE_ATTEMPTS, restoreHooks } from '@/lib/history-restore'
 import { closeHistory, hashOf, historyFile, readHistory, withHistory, type VersionMeta } from '@/lib/history-store'
@@ -400,6 +400,54 @@ describe('listar', () => {
   })
 })
 
+describe('banco preso por outro programa', () => {
+  // `BEGIN EXCLUSIVE` tranca também as leituras.
+  const locked = async (fn: () => Promise<void>) => {
+    const other = new Database(historyFile(v.dir))
+    other.exec('BEGIN EXCLUSIVE')
+    try {
+      await fn()
+    } finally {
+      other.exec('ROLLBACK')
+      other.close()
+    }
+  }
+
+  it.each([['aberto', false], ['com a conexão do servidor já aberta', true]])(
+    'ler: 503 depois de uma espera curta, ao todo: banco %s', async (_, warm) => {
+      v.write(FILE, V2)
+      const id = record(V1)
+      closeHistory()
+      if (warm) await list()
+      await locked(async () => {
+        for (const read of [() => list(), () => show(id), () => show('current'), deleted]) {
+          const started = performance.now()
+          const r = await read()
+          expect([r.status, r.json.code]).toEqual([503, 'unavailable'])
+          expect(performance.now() - started).toBeLessThan(READ_PATIENCE_MS + 1000)
+        }
+      })
+      expect((await list()).status).toBe(200)
+    }, 30_000)
+
+  it('preso no meio da lista: a espera é uma só, e não uma por versão', async () => {
+    for (let i = 0; i < 20; i++) record(note(`n: ${i}\n`))
+    const other = new Database(historyFile(v.dir))
+    view.onChanges = () => {
+      if (!other.inTransaction) other.exec('BEGIN EXCLUSIVE')
+    }
+    const started = performance.now()
+    try {
+      expect((await list()).status).toBe(503)
+      expect(performance.now() - started).toBeLessThan(READ_PATIENCE_MS + 1000)
+    } finally {
+      view.onChanges = () => {}
+      other.exec('ROLLBACK')
+      other.close()
+    }
+  }, 30_000)
+})
+
 describe('conteúdo danificado no banco', () => {
   it.each([
     ['que não se descomprime', Buffer.from([1, 2, 3])],
@@ -424,10 +472,8 @@ describe('conteúdo danificado no banco', () => {
     }
     expect(bytes()).toEqual(b(V1))
     expect(runRebuild).not.toHaveBeenCalled()
-    // A seguinte se vê e se restaura, sem nada marcado.
-    const next = await show(ids[2])
-    expect(next.status).toBe(200)
-    expect(next.json.rendered.properties[0]).not.toHaveProperty('changed')
+    // A seguinte se vê e se restaura.
+    expect((await show(ids[2])).status).toBe(200)
     expect((await restore(ids[2])).status).toBe(200)
   })
 
@@ -614,11 +660,11 @@ describe('ver uma versão', () => {
     expect(res.json.rendered).toMatchObject({ title: 'My Note', raw: null })
     expect(res.json.rendered.html).toContain('Um.')
     expect(res.json.rendered.properties).toEqual([
-      expect.objectContaining({ key: 'status', value: 'done', changed: true, beforeHtml: 'todo' }),
+      expect.objectContaining({ key: 'status', value: 'done' }),
     ])
+    expect(Object.keys(res.json.rendered).sort()).toEqual(['css', 'html', 'properties', 'raw', 'title'])
     const old = (await show(a)).json
     expect(old.isCurrent).toBe(false)
-    expect(old.rendered.properties[0]).not.toHaveProperty('changed')
   })
 
   it('conteúdo igual ao do disco é o atual, seja a versão que for', async () => {
@@ -684,7 +730,6 @@ describe('ver o estado atual (`id=current`)', () => {
     expect(res.json).toMatchObject({ version: null, isCurrent: true, rendered: { title: 'My Note', raw: null } })
     expect(res.json.rendered.html).toContain('Dois.')
     expect(res.json.rendered.properties).toEqual([expect.objectContaining({ key: 'status', value: 'done' })])
-    expect(res.json.rendered.properties[0]).not.toHaveProperty('changed')
     expect(tree(v.dir)).toEqual(before)
     expect(historyState()).toBeNull()
   })

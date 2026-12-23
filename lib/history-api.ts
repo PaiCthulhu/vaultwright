@@ -10,7 +10,7 @@ import { yamlString } from '@/lib/frontmatter-edit'
 import { NotHistoryNote, isGone } from '@/lib/history-capture'
 import { HistoryError, isShownPath, noteNotFound, openNote, versionOf } from '@/lib/history-note'
 import {
-  DamagedContent, HistoryUnavailable, hashOf, readHistory, type HistoryDb, type HistoryVersion, type VersionSource,
+  DamagedContent, HistoryUnavailable, hashOf, readHistory, withPatience, type HistoryDb, type HistoryVersion, type VersionSource,
 } from '@/lib/history-store'
 import { renderVersion, valueMarks, versionChanges, versionTitle, type RenderedVersion, type VersionChange } from '@/lib/history-view'
 import { operationRecords } from '@/lib/operation-list'
@@ -20,6 +20,8 @@ import { runRebuild } from '@/lib/rebuild'
 import { json } from '@/lib/vault-session'
 
 export const PAGE_SIZE = 50
+/** Quanto um pedido de leitura espera, ao todo, por um banco preso: a espera para o servidor inteiro. */
+export const READ_PATIENCE_MS = 500
 /** O texto de um valor, no resumo de uma versão, é cortado neste tamanho (e ganha `…`). */
 export const CHANGE_TEXT_MAX = 300
 /** Quantas mudanças uma versão traz; as outras só se contam (`moreChanges`). */
@@ -219,7 +221,10 @@ async function itemsOf(vault: VaultConfig, versions: HistoryVersion[]): Promise<
 }
 
 /** Uma página das versões da nota, da mais nova para a mais velha, a partir de `before` (fora ela). */
-export async function listVersions(vault: VaultConfig, path: string, before?: number): Promise<HistoryList> {
+export const listVersions = (vault: VaultConfig, path: string, before?: number): Promise<HistoryList> =>
+  withPatience(READ_PATIENCE_MS, () => readVersions(vault, path, before))
+
+async function readVersions(vault: VaultConfig, path: string, before?: number): Promise<HistoryList> {
   const note = await openNote(vault, path)
   const { versions, next } = note.last
     ? inHistory(vault, h => h.versions(note.path, { limit: PAGE_SIZE, before }))
@@ -229,38 +234,39 @@ export async function listVersions(vault: VaultConfig, path: string, before?: nu
 }
 
 /** Uma versão renderizada no caminho de hoje da nota, que é onde ela voltaria. */
-export async function showVersion(vault: VaultConfig, path: string, id: number): Promise<VersionView> {
+export const showVersion = (vault: VaultConfig, path: string, id: number): Promise<VersionView> =>
+  withPatience(READ_PATIENCE_MS, () => readVersion(vault, path, id))
+
+async function readVersion(vault: VaultConfig, path: string, id: number): Promise<VersionView> {
   const note = await openNote(vault, path)
   const v = versionOf(vault, note, id)
-  const prev = inHistory(vault, h => h.previous(v))
   const bytes = inHistory(vault, h => h.content(v.hash))
   const [version] = await itemsOf(vault, [v])
-  let before: Buffer | null = null
-  try {
-    before = contentOf(vault, prev?.hash ?? null)
-  } catch (e) {
-    if (!(e instanceof DamagedContent)) throw e // a anterior não se lê: nada sai marcado
-  }
   return {
     version,
-    rendered: await renderVersion(vault, note.path, bytes, before),
+    rendered: await renderVersion(vault, note.path, bytes),
     marks: valueMarks(bytes),
     isCurrent: note.disk !== null && hashOf(note.disk.bytes) === v.hash,
   }
 }
 
 /** O estado atual, do disco, renderizado como uma versão. Não o guarda: só lê. */
-export async function showCurrent(vault: VaultConfig, path: string): Promise<VersionView> {
+export const showCurrent = (vault: VaultConfig, path: string): Promise<VersionView> =>
+  withPatience(READ_PATIENCE_MS, () => readCurrent(vault, path))
+
+async function readCurrent(vault: VaultConfig, path: string): Promise<VersionView> {
   const note = await openNote(vault, path)
   if (!note.disk) throw noteNotFound()
   const { bytes } = note.disk
   return {
-    version: null, rendered: await renderVersion(vault, note.path, bytes, null), marks: valueMarks(bytes), isCurrent: true,
+    version: null, rendered: await renderVersion(vault, note.path, bytes), marks: valueMarks(bytes), isCurrent: true,
   }
 }
 
 /** As notas apagadas, a mais recente primeiro: as que o scanner veria e que não voltaram ao disco. */
-export async function listDeleted(vault: VaultConfig): Promise<DeletedNote[]> {
+export const listDeleted = (vault: VaultConfig): Promise<DeletedNote[]> => withPatience(READ_PATIENCE_MS, () => readDeleted(vault))
+
+async function readDeleted(vault: VaultConfig): Promise<DeletedNote[]> {
   const ig = loadVaultIgnore(vault.path)
   const notes: DeletedNote[] = []
   for (const [i, { path, at, versionId }] of (readHistory(vault.path, h => h.deleted()) ?? []).entries()) {

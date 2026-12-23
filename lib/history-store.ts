@@ -9,6 +9,7 @@
 //     forma do acento: num disco que diferencia caixa, `P/M` e `P/m` são duas notas. Quem sabe
 //     que a nota só mudou de grafia chama `rename`.
 //   - A ordem das versões é a do `id`, não a da data: o relógio pode voltar.
+import { AsyncLocalStorage } from 'async_hooks'
 import { createHash } from 'crypto'
 import fs from 'fs'
 import path from 'path'
@@ -584,29 +585,51 @@ function dropOrphans(db: Database.Database): void {
  * grava: até o próximo `withHistory` (a varredura, no máximo), a leitura é `HistoryUnavailable`.
  * Um banco da versão 1 se lê sem migrar, e nele não há operações.
  *
- * Síncrona, ela para o processo enquanto outro segura o banco: até uns 7 s. Com `wait: false` o banco
- * travado é `HistoryUnavailable` na hora, também para uma `readHistory` do mesmo vault dentro de `fn`.
+ * Síncrona, ela para o processo enquanto outro segura o banco: até uns 7 s, ou o que resta da
+ * paciência de quem a chama (`withPatience`). Com `wait: false` o banco travado é `HistoryUnavailable`
+ * na hora, também para uma `readHistory` do mesmo vault dentro de `fn`.
  */
 export function readHistory<T>(vaultPath: string, fn: (h: HistoryDb) => T, opts: { wait?: boolean } = {}): T | null {
-  const noWait = opts.wait === false
+  const patience = patiences.getStore()
+  const started = performance.now()
+  const waitMs = () =>
+    opts.wait === false ? 0
+      : patience ? Math.max(0, Math.round(patience.left - (performance.now() - started)))
+        : BUSY_MS
   const open = () => {
     const file = existingFile(vaultPath)
-    const db = file === null ? null : connect(file, 'read', noWait ? 0 : BUSY_MS)
-    // As próximas chamadas usam esta conexão, e esperam.
-    if (noWait) db?.pragma(`busy_timeout = ${BUSY_MS}`)
+    const ms = waitMs()
+    const db = file === null ? null : connect(file, 'read', ms)
+    // As próximas chamadas usam esta conexão, cada uma com a sua espera.
+    if (ms !== BUSY_MS) db?.pragma(`busy_timeout = ${BUSY_MS}`)
     return db
   }
-  return withConnection(keyOf('read', vaultPath), open, db => {
-    if (!noWait) return fn(apiOf(db))
-    const before = db.pragma('busy_timeout', { simple: true })
-    db.pragma('busy_timeout = 0')
-    try {
-      return fn(apiOf(db))
-    } finally {
-      db.pragma(`busy_timeout = ${before}`)
-    }
-  })
+  try {
+    return withConnection(keyOf('read', vaultPath), open, db => {
+      const ms = waitMs()
+      if (ms === BUSY_MS) return fn(apiOf(db))
+      const before = db.pragma('busy_timeout', { simple: true })
+      db.pragma(`busy_timeout = ${ms}`)
+      try {
+        return fn(apiOf(db))
+      } finally {
+        db.pragma(`busy_timeout = ${before}`)
+      }
+    })
+  } finally {
+    if (patience) patience.left -= performance.now() - started
+  }
 }
+
+// Quanto as leituras de cada `withPatience` em curso ainda podem esperar, ao todo.
+const patiences = new AsyncLocalStorage<{ left: number }>()
+
+/**
+ * Roda `fn`, em que as `readHistory` esperam por um banco travado no máximo `ms` ao todo, e não 5 s cada
+ * uma. O tempo gasto lendo também conta: esgotado, uma trava é `HistoryUnavailable` na hora, e um
+ * banco livre se lê do mesmo jeito.
+ */
+export const withPatience = <T>(ms: number, fn: () => Promise<T>): Promise<T> => patiences.run({ left: ms }, fn)
 
 /** Fecha as conexões do vault, ou todas. Uma em uso fecha quando a chamada termina. */
 export function closeHistory(vaultPath?: string): void {

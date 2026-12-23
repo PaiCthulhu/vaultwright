@@ -1,7 +1,7 @@
 // Processo filho do teste das cargas de YAML do `history-view`: monta a carga, vê a versão e resume
 // a mudança com pouca memória. Um estouro do heap derruba o processo, então não dá para testar no
 // próprio Vitest. Uso: node --max-old-space-size=512 --import tsx history-view-heavy.ts <vault> <tipo> <tamanho> <aliases>
-import { renderVersion, versionChanges } from '../../lib/history-view'
+import { renderVersion, valueMarks, versionChanges } from '../../lib/history-view'
 import type { VaultConfig } from '../../types'
 
 const [vaultPath, kind, sizeArg, tokensArg] = process.argv.slice(2)
@@ -56,14 +56,13 @@ const vault: VaultConfig = { slug: 'v', name: 'V', path: vaultPath, description:
 
 async function main() {
   const started = performance.now()
-  const asCurrent = await renderVersion(vault, 'A', bytes, small)
-  const asPrevious = await renderVersion(vault, 'A', small, bytes)
+  const rendered = await renderVersion(vault, 'A', bytes)
   const changes = versionChanges({ path: 'A', bytes }, { path: 'A', bytes: small })
   process.stdout.write(JSON.stringify({
     ms: performance.now() - started,
     chars: yaml.length,
-    raw: asCurrent.raw === text,
-    marks: asPrevious.properties.filter(p => p.changed).length + asPrevious.removed.length,
+    raw: rendered.raw === text,
+    marks: valueMarks(bytes)?.length ?? 0,
     changes: changes.map(c => c.kind),
   }))
 }

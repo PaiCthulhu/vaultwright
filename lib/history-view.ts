@@ -13,14 +13,11 @@ import { newSlotNonce } from '@/builder/dataview-slots'
 import { extractTags, frontmatterTooHeavy, parseYamlFrontmatter, withinLimits } from '@/builder/frontmatter'
 import { ImageHandler } from '@/builder/image-handler'
 import { noteFamilyFields } from '@/builder/note-family'
-import { escapeHtml } from '@/builder/link-resolver'
 import { placeTitle, resolveTitle } from '@/builder/page-html'
 import { renderBanner } from '@/builder/plugins/banners'
 import {
   buildPageProperties,
-  isHiddenProperty,
   PROPERTIES_MARKER,
-  toPageProperty,
   type PropertyRenderContext,
 } from '@/builder/plugins/properties'
 import {
@@ -49,17 +46,10 @@ export interface RenderedVersion {
   title: string // texto puro
   html: string  // banner + artigo, como `PageMeta.html`, sem o marcador de comentários
   css: string
+  properties: PageProperty[]
   /**
-   * `changed` e `beforeHtml` só na linha que mudou; `beforeHtml` null = a chave não existia. Quando a
-   * linha mostraria o mesmo antes e depois (só os segundos ou o tipo mudaram), ele é o valor de antes
-   * por extenso (`10:30:15`, `"5"`).
-   */
-  properties: (PageProperty & { changed?: true; beforeHtml?: string | null })[]
-  /** Propriedades que a versão anterior tinha e esta não; `visibility` como em `PageProperty`. */
-  removed: Pick<PageProperty, 'key' | 'html' | 'visibility'>[]
-  /**
-   * O texto da nota quando o frontmatter não se lê (ou é grande demais), os bytes não são UTF-8 ou o corpo é fundo demais
-   * para o render (e aí `html` é '').
+   * O texto da nota quando o frontmatter não se lê (ou é grande demais), os bytes não são UTF-8, ou o corpo é
+   * fundo demais para o render (e aí `html` é '').
    * É texto puro, NÃO é HTML: quem mostra tem de escapar (um nó de texto do React já escapa).
    */
   raw: string | null
@@ -242,17 +232,12 @@ export function versionTitle(vault: VaultConfig, path: string, bytes: Buffer): s
 
 // ─── Render ───────────────────────────────────────────────────────────────────
 
-/**
- * A versão `bytes` da nota `path` (sem `.md`), com as propriedades que mudaram em relação a
- * `previous` marcadas. Sem versão anterior, ou com ela ilegível, nada sai marcado.
- */
-export async function renderVersion(
-  vault: VaultConfig, path: string, bytes: Buffer, previous: Buffer | null,
-): Promise<RenderedVersion> {
+/** A versão `bytes` da nota `path` (sem `.md`). */
+export async function renderVersion(vault: VaultConfig, path: string, bytes: Buffer): Promise<RenderedVersion> {
   const fileTitle = path.slice(path.lastIndexOf('/') + 1)
   const note = readNote(bytes)
   const rawVersion = (title: string): RenderedVersion =>
-    ({ title, html: '', css: '', properties: [], removed: [], raw: new TextDecoder('utf-8').decode(bytes) })
+    ({ title, html: '', css: '', properties: [], raw: new TextDecoder('utf-8').decode(bytes) })
   if (!note) return rawVersion(fileTitle)
   const { frontmatter, body } = note
   const title = resolveTitle(frontmatter, fileTitle, vault.titleProperty)
@@ -275,33 +260,13 @@ export async function renderVersion(
     view: baseView(config, base, getBases(vault.slug).map(b => b.path)),
   }
 
-  const before = previous && readNote(previous)
-  const diff = before && diffKeys(before, note)
-  const isFamily = (fm: Record<string, unknown>) => noteFamilyFields(fm).noteType !== null
-  const removedKeys = before && diff
-    ? diff.removed.filter(k => !isHiddenProperty(k, isFamily(before.frontmatter)))
-    : []
-  const rowBefore = (key: string) => toPageProperty(key, before!.frontmatter[key], ctx)
-  const htmlBefore = (key: string, row: PageProperty): string => {
-    const html = rowBefore(key).html
-    return html !== row.html ? html : escapeHtml(changeTexts(before!.values.get(key), note.values.get(row.key)).before)
-  }
-
-  const rows = buildPageProperties(frontmatter, ctx, {
-    familyNote: isFamily(frontmatter),
+  const properties = buildPageProperties(frontmatter, ctx, {
+    familyNote: noteFamilyFields(frontmatter).noteType !== null,
     observedType: key => {
       const found = findKey(built?.properties?.map(row => row.key) ?? [], key)
       return built?.properties?.find(row => row.key === found)?.type
     },
   })
-  const properties = rows
-    // A chave gerida que esta versão perdeu já sai em `removed`: não aparece de novo como ausente.
-    .filter(row => !row.missing || findKey(removedKeys, row.key) === undefined)
-    .map((row): RenderedVersion['properties'][number] => {
-      const old = row.missing ? undefined : diff?.changed.get(row.key)
-      return old === undefined ? row : { ...row, changed: true, beforeHtml: old === null ? null : htmlBefore(old, row) }
-    })
-  const removed = removedKeys.map(rowBefore).map(({ key, html, visibility }) => ({ key, html, ...(visibility && { visibility }) }))
 
   const css: string[] = []
   const current: PageMeta = {
@@ -320,13 +285,12 @@ export async function renderVersion(
     return rawVersion(title) // elementos demais um dentro do outro: o render é recursivo e estoura a pilha
   }
   const { banner, titleHtml, bodyHtml } = placed
-  const marker = properties.length > 0 || removed.length > 0 ? PROPERTIES_MARKER : ''
+  const marker = properties.length > 0 ? PROPERTIES_MARKER : ''
   return {
     title,
     html: `${banner}<article class="vault-content">${titleHtml}${marker}${bodyHtml}</article>`,
     css: css.join('\n'),
     properties,
-    removed,
     raw: null,
   }
 }
