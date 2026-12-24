@@ -8,6 +8,8 @@ describe('safeAnchorId', () => {
   it.each([
     ['__next_f', 'user-content-__next_f'],
     ['__NEXT_DATA__', 'user-content-__NEXT_DATA__'],
+    ['TURBOPACK', 'user-content-TURBOPACK'],
+    ['turbopack', 'turbopack'],
     ['_x', '_x'],
     ['intro', 'intro'],
     ['a__b', 'a__b'],
@@ -29,6 +31,11 @@ describe('rehypeSafeIds no href', () => {
       '<a href="#user-content-__x">a</a><a href="#user-content-__X">b</a><a href="#intro">c</a><a href="/vault/v/N#__x">d</a>' +
         '<a href="#user-content-__x">e</a><a href="#_x">f</a><a href="__x">g</a><map><area href="#user-content-__y"></map>',
     )
+  })
+
+  it('o global dos chunks do Turbopack: id e link', async () => {
+    expect(await renderMarkdown('<p id="TURBOPACK"><a href="#TURBOPACK">x</a></p>'))
+      .toBe('<p id="user-content-TURBOPACK"><a href="#user-content-TURBOPACK">x</a></p>')
   })
 
   it('link markdown e href cru no corpo acompanham o id', async () => {
