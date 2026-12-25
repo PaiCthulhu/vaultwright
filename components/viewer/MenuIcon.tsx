@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react'
 
-// Ícones dos itens do menu da propriedade: desenhos de traço num quadro de 24, como os de
+// Ícones dos itens dos menus (o da propriedade e o da nota): desenhos de traço num quadro de 24, como os de
 // `PropertyIcon`. São enfeite (`aria-hidden`); o `data-icon` identifica o desenho.
 
-export type MenuIconName = 'eye' | 'eye-off' | 'empty' | 'copy' | 'trash' | 'sliders' | 'back' | 'lock' | 'chevron' | 'more'
+export type MenuIconName = 'eye' | 'eye-off' | 'empty' | 'copy' | 'trash' | 'sliders' | 'back' | 'lock' | 'chevron' | 'more' | 'history'
 
 const PATHS: Record<MenuIconName, ReactNode> = {
   eye: <><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></>,
@@ -24,6 +24,7 @@ const PATHS: Record<MenuIconName, ReactNode> = {
   chevron: <path d="m9 6 6 6-6 6" />,
   // As reticências do "…" (editar a opção no seletor de valor): três pontos.
   more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
+  history: <path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3.5 2" />,
 }
 
 /** A alça de reordenar (seis pontos cheios): na linha do bloco, na lista de opções do menu e no seletor de valor. */

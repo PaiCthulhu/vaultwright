@@ -449,8 +449,8 @@ export const ptBR: Record<string, string> = {
   // ── Histórico de versões ──
   'history.dataviewOff': 'Conteúdo gerado pelo Dataview: não aparece no histórico',
   'history.embedOff': 'Conteúdo incorporado: não aparece no histórico',
-  'history.open': 'Histórico',
-  'history.openTitle': 'Ver e restaurar versões anteriores desta nota',
+  'noteMenu.open': 'Mais ações desta nota',
+  'history.open': 'Histórico de versões',
   'history.deletedNotes': 'Notas apagadas',
   'history.close': 'Fechar',
   'history.list': 'Versões',

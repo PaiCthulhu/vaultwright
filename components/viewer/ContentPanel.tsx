@@ -39,6 +39,8 @@ interface ContentPanelProps {
   notice?: React.ReactNode
   // 'overlay': antes de tudo (faixa sobreposta). 'after': depois dos segmentos (logo abaixo do título).
   noticePlacement?: 'overlay' | 'after'
+  // O menu da nota (`NoteMenu`), que fica no canto do painel enquanto ela rola.
+  menu?: React.ReactNode
   // Barra de abas (mãe e abas da nota-filha), no topo, fora do artigo.
   tabs?: PageTab[]
   comments?: ContentPanelComments
@@ -73,7 +75,7 @@ const externalPreviewCache = new Map<string, Promise<ExternalPreviewData>>()
 const PREVIEW_DELAY = 350
 const CARD_WIDTH = 320
 
-export function ContentPanel({ segments: incoming, css, articleClass, slug, pagePath, notice, noticePlacement = 'overlay', tabs, comments, properties, editProperties, propertyBase, propertyBaseConflict, manageProperties, propertyOperation }: ContentPanelProps) {
+export function ContentPanel({ segments: incoming, css, articleClass, slug, pagePath, notice, noticePlacement = 'overlay', menu, tabs, comments, properties, editProperties, propertyBase, propertyBaseConflict, manageProperties, propertyOperation }: ContentPanelProps) {
   // Um router.refresh() entrega um `segments` novo mesmo quando o HTML não mudou (só os
   // comentários mudaram, por exemplo). Com o conteúdo igual na mesma página, fica o
   // array antigo: os elementos memoizados continuam os mesmos, o React não reaplica o
@@ -952,6 +954,7 @@ export function ContentPanel({ segments: incoming, css, articleClass, slug, page
       style={{ background: 'var(--bg)' }}
     >
       {noticePlacement === 'overlay' && notice}
+      {menu}
 
       <NoteTabs slug={slug} tabs={tabs} currentPath={pagePath} />
 

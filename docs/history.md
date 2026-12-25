@@ -130,7 +130,7 @@ The estimate leans to counting too much (when it can't tell where a paragraph en
 
 `components/viewer/HistoryWindow.tsx`, with `HistoryFrame.tsx`, `HistoryNote.tsx`, `lib/history-html.ts`, `lib/history-client.ts` and `app/history.css`.
 
-- **Where it opens:** "History" at the top of a note, and "Deleted notes" at the bottom of the side bar, both only for editors and admins. A folder page and a page made only of a canvas have none.
+- **Where it opens:** "Version history" in the note's menu (the ••• in the corner of the note's panel, `components/viewer/NoteMenu.tsx`), and "Deleted notes" at the bottom of the side bar, both only for editors and admins. A folder page and a page made only of a canvas have none.
 - **What it shows:** the chosen version on the left, the current note on the right, and the versions by day in a list. A property that differs between the two sides is highlighted. A narrower window shows one side at a time, and a phone the list first and then the version.
 - **It is for reading.** Links and controls do nothing, embeds become a notice, and the note's `cssclasses` aren't applied.
 - **A side that fails to load** says why and has a button to try again, except when trying again can't help (a deleted or damaged version).

@@ -16,7 +16,7 @@ vi.mock('@/components/i18n/I18nProvider', async () => {
 vi.mock('@/components/viewer/GraphPanel', () => ({ GraphPanel: () => null }))
 vi.mock('@/components/viewer/GlobalGraph', () => ({ GlobalGraph: () => null }))
 vi.mock('@/components/viewer/PageStatusNotice', () => ({ PageStatusNotice: () => <i data-notice /> }))
-type WindowProps = { slug: string; note: { path: string; title: string } | null; onClose: () => void; onRestored: (p: string) => void; onUndoOperation?: (id: string) => void }
+type WindowProps = { slug: string; opener: HTMLElement; note: { path: string; title: string } | null; onClose: () => void; onRestored: (p: string) => void; onUndoOperation?: (id: string) => void }
 let shown: WindowProps | null = null
 vi.mock('@/components/viewer/HistoryWindow', () => ({
   HistoryWindow: (props: WindowProps) => { shown = props; return <div data-history /> },
@@ -34,6 +34,8 @@ const viewer = (path = 'A/Nota 1', over: Partial<React.ComponentProps<typeof Vau
   />
 )
 const byText = (text: string) => Array.from(document.querySelectorAll('button')).find(b => b.textContent === text)
+const dots = () => document.querySelector<HTMLElement>('.vault-note-menu-btn')
+const openHistory = () => { fireEvent.click(dots()!); fireEvent.click(byText('Histórico de versões')!) }
 
 beforeEach(() => {
   shown = null
@@ -52,25 +54,69 @@ afterEach(() => {
 describe('quem vê', () => {
   it('leitor: nem botão, nem item, nem requisição', () => {
     render(viewer(undefined, { canEditProperties: false, noteHistory: false }))
-    expect(byText('Histórico')).toBeUndefined()
+    expect(dots()).toBeNull()
     expect(byText('Notas apagadas')).toBeUndefined()
     expect(fetch).not.toHaveBeenCalled()
   })
 
   it('página sem nota (pasta, canvas): só as apagadas', () => {
     render(viewer(undefined, { noteHistory: false }))
-    expect(byText('Histórico')).toBeUndefined()
+    expect(dots()).toBeNull()
     expect(byText('Notas apagadas')).toBeDefined()
+  })
+})
+
+describe('o menu da nota', () => {
+  const menu = () => document.querySelector('[role="menu"]')
+
+  it('fica no painel da nota, e não na barra do app', () => {
+    render(viewer())
+    expect(dots()!.closest('.vault-content-scroll')).not.toBeNull()
+    expect(dots()!.closest('header')).toBeNull()
+    expect(dots()!.getAttribute('aria-label')).toBe('Mais ações desta nota')
+  })
+
+  it('abre com o foco no item; Esc e Tab fecham e devolvem o foco ao botão', () => {
+    render(viewer())
+    for (const key of ['Escape', 'Tab']) {
+      fireEvent.click(dots()!)
+      expect(dots()!.getAttribute('aria-expanded')).toBe('true')
+      expect(document.activeElement).toBe(byText('Histórico de versões'))
+      fireEvent.keyDown(document.activeElement!, { key })
+      expect(menu()).toBeNull()
+      expect(document.activeElement).toBe(dots())
+    }
+  })
+
+  it('o clique fora fecha, e o foco não cai no body', () => {
+    vi.useFakeTimers()
+    try {
+      render(viewer())
+      fireEvent.click(dots()!)
+      fireEvent.mouseDown(document.body)
+      act(() => { vi.runAllTimers() })
+      expect(menu()).toBeNull()
+      expect(document.activeElement).toBe(dots())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a janela fecha para o botão, já que o item some', () => {
+    render(viewer())
+    openHistory()
+    expect(menu()).toBeNull()
+    expect(shown!.opener).toBe(dots())
   })
 })
 
 describe('abrir e fechar', () => {
   it('o histórico da nota, com o que está por baixo inerte', () => {
     const { container } = render(viewer())
-    fireEvent.click(byText('Histórico')!)
+    openHistory()
     expect(shown!.note).toEqual({ path: 'A/Nota 1', title: 'Nota 1' })
     expect(container.querySelector('[data-history]')!.closest('[inert]')).toBeNull()
-    expect(byText('Histórico')!.closest('[inert]')).not.toBeNull()
+    expect(dots()!.closest('[inert]')).not.toBeNull()
     act(() => shown!.onClose())
     expect(container.querySelector('[data-history], [inert]')).toBeNull()
   })
@@ -84,7 +130,7 @@ describe('abrir e fechar', () => {
   it('o aviso de página pendente, que atualiza a página, espera a janela fechar', () => {
     const { container } = render(viewer(undefined, { pending: { mode: 'updating', path: 'A/Nota 1' } }))
     expect(container.querySelector('[data-notice]')).not.toBeNull()
-    fireEvent.click(byText('Histórico')!)
+    openHistory()
     expect(container.querySelector('[data-notice]')).toBeNull()
     act(() => shown!.onClose())
     expect(container.querySelector('[data-notice]')).not.toBeNull()
@@ -96,7 +142,7 @@ describe('desfazer uma operação', () => {
     const strip = vi.fn()
     const off = onUndoRequest(strip)
     render(viewer())
-    fireEvent.click(byText('Histórico')!)
+    openHistory()
     act(() => { shown!.onClose(); shown!.onUndoOperation!('op-1') })
     expect(strip).toHaveBeenCalledExactlyOnceWith('op-1')
     off()
@@ -104,7 +150,7 @@ describe('desfazer uma operação', () => {
 
   it('sem a faixa, a janela não oferece', () => {
     render(viewer())
-    fireEvent.click(byText('Histórico')!)
+    openHistory()
     expect(shown!.onUndoOperation).toBeUndefined()
   })
 })
@@ -117,12 +163,12 @@ describe('a nota voltou', () => {
     const { container } = render(viewer())
     const region = container.querySelector('[data-announce]')!
     expect(region.getAttribute('role')).toBe('status')
-    fireEvent.click(byText('Histórico')!)
+    openHistory()
     expect(region.closest('[inert]')).toBeNull()
     act(() => shown!.onRestored('A/Nota 1'))
     expect(container.querySelector('[data-announce]')).toBe(region)
     expect(region.textContent).toBe('Versão restaurada.')
-    fireEvent.click(byText('Histórico')!)
+    openHistory()
     expect(said()).toBe('')
   })
 
@@ -146,20 +192,20 @@ describe('a nota voltou', () => {
 
   it('no mesmo caminho: fecha e pede a página de novo', () => {
     const { container } = render(viewer())
-    fireEvent.click(byText('Histórico')!)
+    openHistory()
     act(() => shown!.onRestored('A/Nota 1'))
     expect(container.querySelector('[data-history]')).toBeNull()
     expect(router.refresh).toHaveBeenCalledTimes(1)
     expect(router.push).not.toHaveBeenCalled()
   })
 
-  it('noutro caminho: navega para ele, e o foco vai para o Histórico da página nova', () => {
+  it('noutro caminho: navega para ele, e o foco vai para o menu da página nova', () => {
     const { rerender } = render(viewer())
     fireEvent.click(byText('Notas apagadas')!)
     act(() => shown!.onRestored('B & C/Outra #2'))
     expect(router.push).toHaveBeenCalledExactlyOnceWith('/vault/v/B%20%26%20C/Outra%20%232')
     rerender(viewer('B & C/Outra #2'))
-    expect(document.activeElement).toBe(byText('Histórico'))
+    expect(document.activeElement).toBe(dots())
     ;(document.activeElement as HTMLElement).blur()
     rerender(viewer('Terceira'))
     expect(document.activeElement).toBe(document.body)

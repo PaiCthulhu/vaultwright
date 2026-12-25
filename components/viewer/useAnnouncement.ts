@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 
 // O que a página nova diz ao montar: uma nota que volta noutro caminho troca a página inteira, e a
-// região de antes some com ela (como o foco, em `HistoryButton`).
+// região de antes some com ela (como o foco, em `NoteMenu`).
 let onNextPage: string | null = null
 
 /** A próxima página a montar anuncia `key` (uma chave do dicionário). */

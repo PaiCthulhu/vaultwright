@@ -337,17 +337,3 @@ html:has(> .vault-history-frame) { height: 100%; overflow: hidden; background: v
   border: 1px dashed var(--border);
   border-radius: 6px;
 }
-
-/* ── O botão que abre, no alto da página ── */
-
-.vault-history-open {
-  padding: 0.15rem 0.6rem;
-  font-size: 0.85rem;
-  color: var(--text-muted);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  cursor: pointer;
-}
-.vault-history-open:hover { color: var(--accent-text); border-color: var(--accent); }
-.vault-history-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

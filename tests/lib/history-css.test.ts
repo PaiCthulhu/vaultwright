@@ -32,7 +32,7 @@ describe('app/history.css', () => {
   it('cada regra da janela tem o prefixo e ao menos uma classe a mais', () => {
     const loose = rules.flatMap(r => r.selector.split(/,\s*\n/)).map(s => s.trim()).filter(s =>
       !/^\.vault-history(\.vault-history)? [^ ]*(\.vault-history|\[|:is\(|:where\()/.test(s) && s !== '.vault-history.vault-history' &&
-      !/^\.vault-history-frame\b/.test(s) && !/^\.vault-history(-open(:[\w-]+)?|-dataview)$/.test(s) && !/^html:has\(> \.vault-history-frame\)$/.test(s))
+      !/^\.vault-history-frame\b/.test(s) && !/^\.vault-history-dataview$/.test(s) && !/^html:has\(> \.vault-history-frame\)$/.test(s))
     expect(loose).toEqual([])
   })
 
@@ -44,6 +44,6 @@ describe('app/history.css', () => {
 
   it('todo controle da janela tem foco visível', () => {
     const focus = rules.filter(r => r.selector.includes(':focus-visible') && r.body.includes('outline: 2px solid var(--accent)')).map(r => r.selector).join()
-    for (const c of ['.vault-history-btn', '.vault-history-switch button', '.vault-history-item', '.vault-history-undo', '.vault-history-frame', '.vault-history-open']) expect(focus, c).toContain(c)
+    for (const c of ['.vault-history-btn', '.vault-history-switch button', '.vault-history-item', '.vault-history-undo', '.vault-history-frame']) expect(focus, c).toContain(c)
   })
 })

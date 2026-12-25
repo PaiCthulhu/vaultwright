@@ -10,7 +10,7 @@ import { PageStatusNotice } from './PageStatusNotice'
 import { PageWatcher } from './PageWatcher'
 import { GraphPanel } from './GraphPanel'
 import { GlobalGraph } from './GlobalGraph'
-import { HistoryButton, focusNextHistoryButton } from './HistoryButton'
+import { NoteMenu, focusNextNoteMenu } from './NoteMenu'
 import { HistoryWindow } from './HistoryWindow'
 import { announceOnNextPage, useAnnouncement } from './useAnnouncement'
 import { canOpenUndo, openUndoPreview } from './undo-request'
@@ -50,7 +50,7 @@ interface VaultViewerProps {
   canManageProperties?: boolean
   // A operação de estrutura do vault, lida no servidor só para quem gerencia, numa nota de base.
   propertyOperation?: OpStatusReply
-  // Quem vê edita e a página é de uma nota: há o botão do histórico. Também fora do `page`.
+  // Quem vê edita e a página é de uma nota: há o menu da nota, com o histórico. Também fora do `page`.
   noteHistory?: boolean
 }
 
@@ -118,7 +118,7 @@ export function VaultViewer({
       return router.refresh()
     }
     announceOnNextPage(done)
-    focusNextHistoryButton()
+    focusNextNoteMenu()
     router.push(`/vault/${vault.slug}/${path.split('/').map(encodeURIComponent).join('/')}`)
   }
 
@@ -136,7 +136,6 @@ export function VaultViewer({
         vaultName={vault.name}
         vaultSlug={vault.slug}
         pageName={page.title}
-        actions={noteHistory && <HistoryButton onOpen={opener => openHistory('note', opener)} />}
       />
 
       <div className="vault-panels flex flex-1 min-h-0 flex-row overflow-hidden">
@@ -220,6 +219,7 @@ export function VaultViewer({
                   ? { threads: page.comments, displayNames: displayNames ?? {}, username, isAdmin }
                   : undefined
               }
+              menu={noteHistory && <NoteMenu onOpenHistory={opener => openHistory('note', opener)} />}
               noticePlacement={pending?.mode === 'generating' ? 'after' : 'overlay'}
               notice={
                 // Ele atualiza a página quando ela fica pronta: com a janela do histórico aberta, espera.

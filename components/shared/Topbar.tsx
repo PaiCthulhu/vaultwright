@@ -14,11 +14,9 @@ interface TopbarProps {
   vaultName?: string
   vaultSlug?: string
   pageName?: string
-  /** O que age sobre a página aberta, antes dos controles do app. */
-  actions?: React.ReactNode
 }
 
-export function Topbar({ username, isAdmin, vaultName, vaultSlug, pageName, actions }: TopbarProps) {
+export function Topbar({ username, isAdmin, vaultName, vaultSlug, pageName }: TopbarProps) {
   const router = useRouter()
   const { t } = useI18n()
   const headerRef = useRef<HTMLElement>(null)
@@ -73,7 +71,6 @@ export function Topbar({ username, isAdmin, vaultName, vaultSlug, pageName, acti
       </div>
 
       <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 md:ml-auto md:flex-nowrap md:justify-normal">
-        {actions}
         <ThemeToggle />
         <LangToggle />
         {isAdmin && (
