@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import type { PageMeta, VaultIndex, BuildGraph, PageSummary, RelationEntry, BaseSummary } from './types'
+import type { PageMeta, VaultIndex, BuildGraph, PageSummary, RelationEntry, RelationTargets, BaseSummary } from './types'
 import { buildTree } from '@/lib/vault-tree'
 
 // Chars ilegais em nomes de arquivo no Windows
@@ -117,30 +117,24 @@ export function prunePages(dataDir: string, written: Iterable<string>): number {
   return removed
 }
 
-// Ordem: páginas → pages-index/tree → graph → assets → property-values → poda →
-// index.json por último, para o viewer saber que o build terminou quando o index.json
-// novo aparece.
-// `bases.json` e `base-values.json` só existem em vault com `.base`. Sem bases, apaga os
-// antigos, mas só quando o build achou páginas: com zero páginas a varredura falhou (disco
-// fora), como na poda.
-function writeBases(
-  dataDir: string, bases: BaseSummary[], baseValues: Record<string, Record<string, string[]>>, pageCount: number,
-): void {
-  const files: [string, unknown][] = [['bases.json', bases], ['base-values.json', baseValues]]
-  for (const [name, content] of files) {
-    const file = path.join(dataDir, name)
-    if (bases.length > 0) writeFileAtomic(file, JSON.stringify(content))
-    else if (pageCount > 0) {
-      // Como na poda: um arquivo preso (Windows) só avisa, e o build segue.
-      try {
-        fs.rmSync(file, { force: true })
-      } catch (e) {
-        console.warn(`[bases] não consegui apagar ${file}: ${(e as Error).message}`)
-      }
+// Um índice que só existe em alguns vaults. Com `content` null apaga o antigo, mas só quando o
+// build achou páginas: com zero páginas a varredura falhou (disco fora), como na poda.
+function writeOptional(dataDir: string, name: string, content: unknown, pageCount: number): void {
+  const file = path.join(dataDir, name)
+  if (content !== null) writeFileAtomic(file, JSON.stringify(content))
+  else if (pageCount > 0) {
+    // Como na poda: um arquivo preso (Windows) só avisa, e o build segue.
+    try {
+      fs.rmSync(file, { force: true })
+    } catch (e) {
+      console.warn(`[índices] não consegui apagar ${file}: ${(e as Error).message}`)
     }
   }
 }
 
+// Ordem: páginas → pages-index/tree → graph → assets → property-values → property-relations →
+// relation-targets → bases → poda → index.json por último, para o viewer saber que o build
+// terminou quando o index.json novo aparece.
 export function writeOutput(
   slug: string,
   pages: PageMeta[],
@@ -156,6 +150,9 @@ export function writeOutput(
     propertyValues?: Record<string, string[]>
     // `propertyRelations`: candidatos e itens resolvidos das listas de relação (`property-relations.json`).
     propertyRelations?: Record<string, RelationEntry>
+    // `relationTargets`: os alvos das relações (`relation-targets.json`). null, num vault sem
+    // relação, apaga um antigo; ausente não mexe nele.
+    relationTargets?: RelationTargets | null
     // `bases`: as bases do vault (`bases.json`). Lista vazia apaga um `bases.json` antigo;
     // ausente não mexe nele. `baseValues` vai junto (`base-values.json`), com a mesma regra.
     bases?: BaseSummary[]
@@ -184,7 +181,13 @@ export function writeOutput(
   if (opts.propertyRelations) {
     writeFileAtomic(path.join(dataDir, 'property-relations.json'), JSON.stringify(opts.propertyRelations))
   }
-  if (opts.bases) writeBases(dataDir, opts.bases, opts.baseValues ?? {}, pages.length)
+  if (opts.relationTargets !== undefined) writeOptional(dataDir, 'relation-targets.json', opts.relationTargets, pages.length)
+  if (opts.bases) {
+    // Os dois só existem em vault com `.base`.
+    const some = opts.bases.length > 0
+    writeOptional(dataDir, 'bases.json', some ? opts.bases : null, pages.length)
+    writeOptional(dataDir, 'base-values.json', some ? opts.baseValues ?? {} : null, pages.length)
+  }
 
   // Sem páginas, algo deu errado na varredura: não apaga o que já existe.
   if (pages.length > 0) prunePages(dataDir, written)

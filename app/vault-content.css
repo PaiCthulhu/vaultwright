@@ -386,7 +386,13 @@
 /* Sem fundo, o título precisa de um respiro a mais que o gap para não grudar no vizinho. */
 .vault-properties .vault-prop-multiselect .vault-prop-note { margin: 0 0.35rem 0 0; }
 /* O aviso do item grande demais, numa linha própria dentro da caixa. */
-.vault-properties .vault-prop-multiselect .vault-prop-error { flex-basis: 100%; }
+.vault-properties .vault-prop-multiselect .vault-prop-error,
+.vault-properties .vault-prop-reason { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
+/* Por que o seletor de relação não oferece "Criar". */
+.vault-properties .vault-prop-reason { font-size: 0.8rem; color: var(--text-muted); }
+/* A nota que só nasce ao salvar: o sublinhado tracejado. Um nome longo quebra dentro da caixa. */
+.vault-prop-note.is-new > .vault-prop-note-title { text-decoration-style: dashed; }
+.vault-properties .vault-prop-multiselect .vault-prop-note { min-width: 0; overflow-wrap: anywhere; }
 .vault-properties .vault-prop-list-input {
   border: none;
   flex: 1 1 8ch;
@@ -462,6 +468,11 @@
   white-space: nowrap;
 }
 .vault-properties .vault-prop-option .vault-prop-note { margin: 0; }
+/* O "Criar" de uma relação: a frase quebra onde precisar (nome e pasta longos não estouram o menu), e
+   o aviso vai numa linha própria, menor. */
+.vault-properties .vault-prop-option-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.vault-properties .vault-prop-option-text .vault-prop-note { display: inline; }
+.vault-properties .vault-prop-option-hint { display: block; font-size: 0.8rem; color: var(--text-muted); }
 /* O chip tem fundo próprio: o destaque da opção ativa é da linha (fundo e uma barra à esquerda),
    que continua visível por cima do chip. */
 .vault-properties .vault-prop-option.is-active {
@@ -1134,7 +1145,17 @@ details.vault-callout:not([open]) .vault-callout-fold {
 .vault-properties .vault-prop-keymenu-item.is-danger:not([aria-disabled="true"]) .vault-prop-micon { color: inherit; }
 .vault-properties .vault-prop-keymenu-text { flex: 1 1 auto; min-width: 0; padding: 0.2rem 0; }
 .vault-properties .vault-prop-keymenu-label { display: block; }
-.vault-properties .vault-prop-keymenu-value { flex: none; color: var(--text-muted); font-size: 0.82rem; }
+/* O valor comprido (o nome do alvo de uma relação) corta com reticências, sem empurrar o rótulo. */
+.vault-properties .vault-prop-keymenu-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
 .vault-properties .vault-prop-keymenu-sep { height: 1px; margin: 0.25rem 0; background: var(--border); }
 /* O ✓ do item marcado (os submenus Tipo e Visibilidade) fica no fim da linha, como nas cores: antes
    dos ícones, ele tiraria do alinhamento o ícone da linha marcada. */
@@ -1150,6 +1171,49 @@ details.vault-callout:not([open]) .vault-callout-fold {
   color: var(--text-muted);
 }
 .vault-properties .vault-prop-keymenu-status { margin: 0.3rem 0.45rem; color: var(--text-muted); font-size: 0.82rem; }
+
+/* O alvo de uma relação (`RelationTargetPicker`), no menu e no "+ Adicionar": a busca, a lista que
+   rola por dentro, o interruptor "Uma página" e o Voltar. */
+.vault-properties .vault-prop-target-list {
+  max-height: min(14rem, 40vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.vault-properties .vault-prop-target-option {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 28px;
+  padding: 0 0.45rem;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.vault-properties .vault-prop-target-option:hover:not([aria-disabled="true"]),
+.vault-properties .vault-prop-target-option.is-active { background: var(--accent-bg); }
+.vault-properties .vault-prop-target-option[aria-disabled="true"] { color: var(--text-muted); cursor: default; }
+.vault-properties .vault-prop-target-option[aria-selected="true"]::after { content: '✓'; flex: none; }
+/* O interruptor diz o estado pela trilha, não pelo ✓ dos itens marcados. */
+.vault-properties .vault-prop-target-limit[aria-checked="true"]::after { content: none; }
+.vault-properties .vault-prop-switch {
+  flex: none;
+  box-sizing: border-box;
+  width: 28px;
+  height: 16px;
+  padding: 2px;
+  border: 1px solid var(--text-muted);
+  border-radius: 8px;
+}
+.vault-properties .vault-prop-switch::before {
+  content: '';
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.vault-properties [aria-checked="true"] > .vault-prop-switch { border-color: var(--accent-strong); background: var(--accent-strong); }
+.vault-properties [aria-checked="true"] > .vault-prop-switch::before { margin-left: auto; background: var(--on-accent); }
 
 /* Opções de uma seleção, no menu: a lista compacta (linhas de 28 px: alça, chip na cor da opção e
    chevron, que gira para baixo na linha aberta) e a edição de uma opção, por cima da lista e fora
@@ -1459,6 +1523,15 @@ details.vault-callout:not([open]) .vault-callout-fold {
   margin-top: 0.4rem;
 }
 .vault-properties .vault-prop-add-form .vault-prop-input { flex: 1 1 9rem; width: auto; min-width: 0; }
+.vault-properties .vault-prop-add-target {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: 320px;
+  box-sizing: border-box;
+  padding: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
 .vault-properties .vault-prop-add-form .vault-prop-op-actions { margin-top: 0; }
 .vault-properties .vault-prop-add-form .vault-prop-error { flex-basis: 100%; margin: 0; }
 .vault-properties .vault-prop-add .vault-prop-op-confirm { margin-top: 0.4rem; }

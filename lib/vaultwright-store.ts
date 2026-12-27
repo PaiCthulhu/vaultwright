@@ -24,6 +24,7 @@ import { isValidOptionName, matchBaseEntry, orphanEntries, type BaseView, type P
 import { isChipColor, type ChipColor } from '@/lib/property-color'
 import { nearestChipColor, validCustom, type CustomColor } from '@/lib/custom-color'
 import { findKey, foldKey, nfc } from '@/lib/nfc'
+import type { RelationSetting } from '@/lib/relation-target'
 import { CONFIG_UNREADABLE, CUSTOM_COLOR_INVALID, PropertyError, WRITE_NOT_VERIFIED } from '@/lib/property-messages'
 import { getBases } from '@/lib/vault'
 import { codeOf, overLocks, replaceFileIfUnchanged, writeNewFile } from '@/lib/vault-write'
@@ -83,8 +84,14 @@ export interface MutableBase {
    * entrada de `copy` que já exista não muda.
    */
   duplicateKey(key: string, copy: string): void
-  /** Toca a chave e declara o `format` dela. */
+  /** Toca a chave e declara o `format` dela. Um que não é `relation` tira `relation` e `limit` da entrada. */
   setFormat(key: string, format: PropertyFormat): void
+  /**
+   * Toca a chave e a declara relação: `relation` com o alvo, `limit` (sem ele, o campo sai) e sempre
+   * o `format`, sem o qual a chave que nenhuma nota tem viraria uma linha de texto. Chave cuja
+   * configuração não é objeto é 503.
+   */
+  setRelation(key: string, setting: RelationSetting): void
   /**
    * Toca a chave e declara a `visibility` dela. `always` é o padrão: tira o campo, e numa chave
    * sem entrada não muda nada.
@@ -526,6 +533,9 @@ export function dropField(o: JObject, key: string): void {
   if (at >= 0) o.entries.splice(at, 1)
 }
 
+const sameScalar = (a: JValue, b: JValue): boolean =>
+  a.kind === 'string' ? b.kind === 'string' && a.value === b.value : a.kind === 'raw' && b.kind === 'raw' && a.text === b.text
+
 // As cores gerais (`colors`) da chave, e a de um nome (exata, depois NFC).
 function generalColors(config: GeneralConfig, key: string): Map<string, ChipColor> {
   return (config && lookupIn(config.colors, key)) ?? new Map<string, ChipColor>()
@@ -789,12 +799,36 @@ class Draft implements MutableBase {
     this.touch(key)
     const config = this.keyConfig(key)
     if (!isObject(config)) return
-    const field = config.entries.find(([k]) => k === 'format')
-    if (field?.[1].kind === 'string' && field[1].value === format) return
-    this.prepare()
-    if (field) field[1] = jString(format)
-    else config.entries.push(['format', jString(format)])
-    this.changed = true
+    this.setFields(config, {
+      format: jString(format),
+      ...(format === 'relation' ? {} : { relation: undefined, limit: undefined }),
+    })
+  }
+
+  setRelation(key: string, { target, limit }: RelationSetting): void {
+    const existing = this.keyConfig(key)
+    if (existing !== undefined && !isObject(existing)) {
+      unreadable(`base ${JSON.stringify(this.path)}: ${JSON.stringify(key)} não é um objeto`)
+    }
+    this.touch(key)
+    this.setFields(this.keyConfig(key) as JObject, {
+      format: jString('relation'),
+      relation: jString(target),
+      limit: limit === undefined ? undefined : { kind: 'raw', text: String(limit) },
+    })
+  }
+
+  // Deixa os campos da entrada com estes valores (`undefined` tira); o que já está igual não se mexe.
+  private setFields(config: JObject, fields: Record<string, JValue | undefined>): void {
+    for (const [name, value] of Object.entries(fields)) {
+      const field = config.entries.find(([k]) => k === name)
+      if (value === undefined ? !field : field && sameScalar(field[1], value)) continue
+      this.prepare()
+      if (value === undefined) dropField(config, name)
+      else if (field) field[1] = value
+      else config.entries.push([name, value])
+      this.changed = true
+    }
   }
 
   setVisibility(key: string, visibility: Visibility): void {

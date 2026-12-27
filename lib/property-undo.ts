@@ -601,8 +601,9 @@ const emptyPreview = (op: StoredOperation): UndoPreview => ({
   whole: 0, keys: 0, kept: 0, keptNotes: [], deleted: 0, done: 0, failing: 0, files: [],
 })
 
-// Só a propriedade que a operação criou leva embora os ajustes feitos depois nela.
-const canDrop = ({ kind }: OpPlan): boolean => kind === 'create' || kind === 'duplicate'
+// As operações que, desfeitas, podem levar embora um ajuste feito depois: a propriedade que a operação
+// criou sai com o que houver nela, e o formato que volta leva o alvo e o limite de uma relação.
+const canDrop = ({ kind }: OpPlan): boolean => kind === 'create' || kind === 'duplicate' || kind === 'retype'
 
 /**
  * O que o desfazer faria agora, sem gravar nada, nem no histórico. A recusa vem em `refusal`; com

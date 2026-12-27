@@ -1,5 +1,7 @@
 import fs from 'fs'
 import path from 'path'
+import { findKey } from '../lib/nfc'
+import type { FolderState } from './relation-places'
 import type { VaultIgnore } from './vault-ignore'
 
 export const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif'])
@@ -40,6 +42,42 @@ export function isScannedPath(relPath: string, ig: VaultIgnore): boolean {
     if (ig.ignoresDir(parts.slice(0, i).join('/'))) return false
   }
   return !ig.ignores(relPath)
+}
+
+// O estado de uma pasta do vault, segmento a segmento pela listagem do disco, sem diferenciar caixa
+// nem forma Unicode. Um link, uma junção, um arquivo ou um apelido do Windows (nome curto) no
+// caminho não é pasta comum: a varredura não o visita. Cada pasta é listada uma vez só.
+export function folderStates(vaultPath: string): (folder: string) => FolderState {
+  const listings = new Map<string, { folders: string[]; others: string[] }>()
+  const list = (rel: string) => {
+    let l = listings.get(rel)
+    if (!l) {
+      const entries = fs.readdirSync(path.join(vaultPath, rel), { withFileTypes: true })
+      const names = (dirs: boolean) => entries.filter(e => e.isDirectory() === dirs).map(e => e.name)
+      listings.set(rel, (l = { folders: names(true), others: names(false) }))
+    }
+    return l
+  }
+  return folder => {
+    if (folder === '/') return { kind: 'folder', folder }
+    const segments = folder.split('/')
+    let rel = ''
+    try {
+      for (const [i, seg] of segments.entries()) {
+        const { folders, others } = list(rel)
+        const name = findKey(folders, seg)
+        if (name === undefined) {
+          const taken = findKey(others, seg) !== undefined || fs.existsSync(path.join(vaultPath, rel, seg))
+          if (taken) return { kind: 'blocked' }
+          return { kind: 'missing', folder: [...(rel === '' ? [] : [rel]), ...segments.slice(i)].join('/') }
+        }
+        rel = rel === '' ? name : `${rel}/${name}`
+      }
+      return { kind: 'folder', folder: rel }
+    } catch {
+      return { kind: 'blocked' }
+    }
+  }
 }
 
 // Varre o vault aplicando `.viewerignore`: pula diretórios e arquivos casados.

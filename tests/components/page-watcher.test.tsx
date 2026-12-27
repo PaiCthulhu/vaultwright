@@ -7,6 +7,7 @@ const refresh = vi.fn()
 const router = { refresh }
 vi.mock('next/navigation', () => ({ useRouter: () => router }))
 
+import { expectPageChange } from '@/components/viewer/page-change'
 import { PageWatcher } from '@/components/viewer/PageWatcher'
 
 let vis: 'visible' | 'hidden' = 'visible'
@@ -100,6 +101,23 @@ describe('PageWatcher', () => {
       await vi.advanceTimersByTimeAsync(0)
     })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('mudança esperada (`expectPageChange`) consulta na hora; desmontado, não', async () => {
+    const fetchMock = respond('v1')
+    vi.stubGlobal('fetch', fetchMock)
+    const { unmount } = render(el('v1'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      expectPageChange()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    unmount()
+    expectPageChange()
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('desmontar para tudo', async () => {

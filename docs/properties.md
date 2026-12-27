@@ -16,9 +16,11 @@ Changing a base's properties is off by default, per vault. Turn it on with `"man
 - **Off:** nobody gets those controls, the operation routes refuse, and nothing writes the settings file. Editing a value works as it always did and changes only that key's lines.
 - **Either way:** reading always counts. The groups, the version 2 settings, the formats, the visibility and the order show for every reader, whatever the flag says, and the builder ignores the flag.
 
-Readers never get a control. Only someone with the `editor` level on the vault (or an admin) does, and only on a note that belongs to exactly one supported base.
+Readers never get one of these controls. Only someone with the `editor` level on the vault (or an admin) does, and only on a note that belongs to exactly one supported base.
 
 The same operations are available from the command line, through `scripts/properties.ts` (see [The script](#the-script)).
+
+Creating a note from the picker of a relation doesn't depend on `manageProperties`: it has a flag of its own, `createNotes`, also for editors and admins only, and works on a note outside any base too (see [Creating a note](#creating-a-note)).
 
 ## Bases and groups
 
@@ -87,7 +89,7 @@ Version 1 holds the vault's general settings, per key, under `properties`:
 - `readonly: true` makes the key read-only everywhere.
 - `select` (a list of texts) makes a text key a single select with those options.
 - `colors` maps a value to one of the 9 chip colors (`gray`, `brown`, `orange`, `yellow`, `green`, `blue`, `purple`, `pink`, `red`) or `default`, a fainter neutral. A value with no color gets one from a hash of the key and the value, the same everywhere.
-- `relation` (a folder of the vault) makes a list key cite the notes of that folder.
+- `relation` (a folder of the vault, or the path of a `.base`) makes a list key cite the notes of that folder or base (see [Relations](#relations)).
 
 ### Version 2
 
@@ -112,7 +114,8 @@ Version 2 keeps `properties` exactly as in version 1 (the general settings, whic
           "visibility": "hide-empty",
           "protected": true
         },
-        "rating": { "format": "number" }
+        "rating": { "format": "number" },
+        "places": { "format": "relation", "relation": "World/Places.base", "limit": 1 }
       }
     }
   }
@@ -132,12 +135,14 @@ Field by field:
   | `multi-select`, `relation` | `multitext` (Obsidian's list) |
   | the others | the same name |
 
-  A declared `format` counts only when it fits the key's type on disk, so if someone changes the type in Obsidian, Obsidian wins and the format is ignored. `relation` also needs a general `relation` folder for the key. Without `format`, the app derives one: a text key with options is a `select`, a list key with a relation folder is a `relation`, any other list (and `tags`, `aliases`) is a `multi-select`, and the rest is the type itself. There is no separate "list" type: a plain list *is* a multi-select.
+  A declared `format` counts only when it fits the key's type on disk, so if someone changes the type in Obsidian, Obsidian wins and the format is ignored. `relation` also needs a target for the key: the `relation` of the entry, or the general one. Without `format`, the app derives one: a text key with options is a `select`, a list key with a relation target is a `relation`, any other list (and `tags`, `aliases`) is a `multi-select`, and the rest is the type itself. There is no separate "list" type: a plain list *is* a multi-select.
 - **`options`**: the options of a `select` or `multi-select` key in this base, in display order. Each is `{ "name": <text> }` with an optional `color` (one of the 9 names or `default`) and an optional `custom` color, `{ "hex": "#rrggbb", "opacity": <integer 0 to 100> }`, which counts only next to a `color`.
 - **`visibility`**: `always` (the default), `hide-empty` or `hide`.
-- **`protected: true`**: another tool relies on this key by name. It blocks renaming, deleting and changing the type of the key, and renaming or deleting its options. Values, creating options, colors, order, visibility and duplicating stay free. It has no control in the interface: it is set by hand in the file.
+- **`protected: true`**: another tool relies on this key by name. It blocks renaming, deleting and changing the type of the key, renaming or deleting its options, and changing the target or the limit of a relation. Values, creating options, colors, order, visibility and duplicating stay free. It has no control in the interface: it is set by hand in the file.
+- **`relation`**: what a relation of this base points at, as a vault path. A path that ends in `.base` (in any case) is a base; anything else is a folder. Spaces at the ends and a trailing `/` are dropped, and a path that can't be inside the vault (absolute, with `..`, with a segment that starts with a dot) is ignored with a warning, as in the general `relation`. A base target is found by the rules of [Matching an entry to its `.base`](#matching-an-entry-to-its-base), so moving the base doesn't break the relation.
+- **`limit`**: only the integer `1` counts, for a relation of a single page. Absent, there is no limit; any other value is ignored with a warning. It counts only on a relation, whether the target comes from the entry or from the general settings, and the general settings have no `limit`.
 
-`readonly` and `relation` stay in the general `properties` only.
+`readonly` stays in the general `properties` only.
 
 ### How a key's settings are resolved
 
@@ -145,6 +150,7 @@ For a note of a base, each key's settings come from the base's entry first, then
 
 - when the entry declares `options` for the key (even `[]`), that is the whole list of options, with their colors;
 - otherwise the general `select` and `colors` count;
+- the target of a relation is the entry's `relation`, else the general one; the `limit` is only the entry's;
 - a note without a base, or in two bases, uses only the general settings, exactly as with a version 1 file.
 
 ### Matching an entry to its `.base`
@@ -155,8 +161,10 @@ Whenever the app writes the settings of a base matched by case or by file name, 
 
 ### What an outside reader can rely on
 
-- Version 1 files keep working. The app turns a file into version 2 only on the first change made through it (a structure operation, an option, a visibility or an order), changing `version` in place and keeping `properties` as it is.
+- Version 1 files keep working. The app turns a file into version 2 only on the first change made through it (a structure operation, an option, a visibility, an order, or the target or limit of a relation), changing `version` in place and keeping `properties` as it is.
 - The file is replaced atomically (a temporary file and a rename), and only while it still holds the bytes the app read; a change made in between makes the app read it again.
+- `relation` and `limit` in a base's entry are optional fields of version 2: a file without them means what it always meant.
+- Whenever the app writes the target of a relation, it writes `format: "relation"` next to it, with the target spelled as on disk. Changing the key to another type removes `relation` and `limit` from the entry; renaming and duplicating carry them.
 - Unknown fields are kept, and so are the order of keys and the raw text of numbers and strings. The whole file is written again in `JSON.stringify` layout, with the original indentation and line break, so only the spacing of hand-formatted parts changes.
 - Option names are trimmed, in Unicode NFC, unique in NFC and without line breaks.
 - A `custom` is always written with a `color` next to it: the named color nearest to the hex, for readers that only know names.
@@ -170,7 +178,46 @@ Whenever the app writes the settings of a base matched by case or by file name, 
 - **Formats.** A `url` value is a link only when it is a whole `http(s)` URL; an `email` with a plain address shape becomes `mailto:`; a `phone` with 3 to 15 digits becomes `tel:`. Anything else shows as plain text: a value of these formats never shows as a wikilink or an image.
 - **Suggestions.** On a note of a base, the value editor suggests the base's options and the values used in that base's notes, not in the whole vault. The suggestions come from the last build.
 - **New options while editing a value** (with `manageProperties` on): typing a new value into a select or multi-select whose base declares `options` also appends it as an option, with no color. It works on a `protected` key too.
-- **Relation** shows in the type menu but can't be picked there, since it needs a folder: configure it in the general settings. An existing relation is renamed, duplicated, deleted, hidden and reordered like any other property; declaring it a `multi-select` in a base turns it into a plain list for that base's notes.
+- **Relation** is a type like the others, picked in the type menu together with its target (see [Relations](#relations)). An existing relation is renamed, duplicated, deleted, hidden and reordered like any other property; declaring it a `multi-select` in a base turns it into a plain list for that base's notes.
+
+## Relations
+
+A relation is a list property whose items cite notes. On disk it stays a plain Obsidian list of `[[links]]`, one item even when it is limited to one page. The relation has a **target**, which decides the notes its picker offers:
+
+- a **folder**: the notes in it and in its subfolders;
+- a **base** (a `.base` file): the notes its global filter accepts, wherever they are. A note that is also in another base still counts.
+
+Notes hidden by `.viewerignore`, tabs, comments and canvases are never offered. A value can cite a note outside the target, or hold plain text: it shows and saves as it is.
+
+The relation is one-way: nothing is written into the notes it cites.
+
+### Setting it up
+
+With `manageProperties` on, from the property menu:
+
+- **Type → Relation**, or **+ Add property** with the type Relation, asks for the target: a search field, the supported bases first and then the folders with notes, and a **One page** switch. The usual preview and confirmation follow, and the preview says how many items are already links, how many become links and how many stay as plain text (see [Type conversion](#type-conversion)).
+- An existing relation has **Related to** and **Limit** in its menu. They change only the base's settings, at once, with no note touched. A key that is `protected` or `readonly` refuses them.
+
+The interface always writes the base's own entry. The general `relation`, which counts for every note, is edited by hand in the file.
+
+### Creating a note
+
+With `"createNotes": true` in `vaults.config.json`, or the **Create notes** checkbox in the admin panel, **Create** in the picker makes the note itself. The flag is off by default, needs no rebuild and is independent of `manageProperties`: it works for editors and admins on any relation they can edit, in a note of a base or not. With it off, Create only writes the link, which stays dead until the note exists.
+
+- **When.** Choosing Create adds a provisional item (dashed underline). The note is created when the property is saved, in the same request, just before the value. Esc, or the × of the item, gives it up and leaves nothing behind. If the value can't be saved, the note is removed again. Up to 20 notes per save.
+- **Where.** In the folder of the relation or, for a base, in a folder where the note can enter the base: the one its filter names, else the ones its notes are in when the filter only tests part of the folder's path, else the folder of the `.base` itself. With more than one, the menu has one line per folder ("Create X in Places") and Enter alone doesn't choose. A folder the filter names and that doesn't exist yet is created.
+- **With what.** The vault's `titleProperty` (when it has one) with the name, and what the base's filter requires (`tags.contains("City")` gives `tags: ["City"]`), in the base's `order`. The body is empty, and with nothing to write the file is empty, as in Obsidian.
+- **When the filter doesn't say the value** ("has a `kind`", or different values accepted), the app uses the value that all the base's notes in that folder share, when there are two or more of them and the value doesn't cite an image of the vault. Otherwise the key is written empty and the option warns that the note stays out of the base until it is filled in. The picker still finds such a note by typing its whole name, and offers it, with the same warning, instead of Create.
+- **The name** can't be empty, start or end with a dot, hold `/`, `\`, `[`, `]`, `|`, `#`, `^` or a character Windows rejects, be a Windows device name (`CON`, `NUL`, `COM1`, with or without an extension), end in `.md`, `.canvas`, `.base` or an image extension, or pass 200 bytes in UTF-8. Nor can it be the name of a note the relation already offers, or of a note or canvas in that folder, ignoring case and Unicode form. When the target is a folder, the name of a child note (a tab) anywhere inside it is refused too, although the picker doesn't list it. No note is ever written over.
+- **The link** is `[[Name]]` when that name leads to the new note, else `[[Folder/Name]]`.
+
+Create isn't offered, with the reason in the picker, when the folder or the base of the relation doesn't exist, the base is unsupported, its filter opens into more than 64 alternatives, or no folder fits it. A filter that only accepts a value citing an image of the vault (`cover == "[[x.png]]"`) counts as one no folder fits: the app never writes such a value.
+
+If the save is refused, the editor opens again with what was chosen and the reason. When the value changed on disk meanwhile, the choice is joined to the value now on disk; in a relation limited to one page there is nothing to join, so the row shows the value on disk and the choice is dropped.
+
+### One page
+
+In a relation limited to one page, picking another note replaces the current one. Turning the limit on doesn't cut anything: a note that already cites several keeps showing them all. The server then refuses a value with more than one item unless it has fewer items than before.
 
 ## Order and visibility
 
@@ -183,7 +230,7 @@ Whenever the app writes the settings of a base matched by case or by file name, 
 
 Every key listed in a base's `properties` is a **managed key**. A note of the group that lacks a managed key shows it as an empty row, as in Notion, where every page of a database has every property. With `manageProperties` on, an editor can fill it: the key is written into the note at its place in the base's `order` (right after the nearest key before it that the note has; before the first key when there is none; at the end for a key outside `order`). A note with no frontmatter gets one. This is the only case where editing a value writes a new key.
 
-A key that only some notes have, and that the base doesn't manage, keeps showing only on those notes until it gets settings in the base: creating, renaming, duplicating or changing the type of a key, and changing its visibility or its options, all give it an entry.
+A key that only some notes have, and that the base doesn't manage, keeps showing only on those notes until it gets settings in the base: creating, renaming, duplicating or changing the type of a key, and changing its visibility, its options or the target or limit of a relation, all give it an entry.
 
 A missing row also counts as a property: a note of a base with managed keys gets a Properties block (and, on vaults with comments, a comment strip) even without frontmatter.
 
@@ -221,10 +268,10 @@ A long option name is cut with an ellipsis in the options list and in the select
 
 | Operation | In the notes of the group | Outside the notes |
 |---|---|---|
-| Create | adds the key after the last one, empty (`false` for a checkbox, `[]` for a list); a note without frontmatter gets one | `types.json` declares the type; the base's settings get the key with its `format` (so the base manages it), at the end of `order` when the base has a non-empty `order` |
+| Create | adds the key after the last one, empty (`false` for a checkbox, `[]` for a list); a note without frontmatter gets one | `types.json` declares the type; the base's settings get the key with its `format`, and the target and limit of a relation (so the base manages it), at the end of `order` when the base has a non-empty `order` |
 | Rename | changes only the key's text; the value stays, and so does the position unless the base's `order` reorders the note. A change of case only is allowed | the `.base` (columns, sort, grouping, image, sizes, summaries; never filters or formulas), `types.json`, the base's settings |
 | Duplicate | adds `X (cópia)` right after the key, with the same value (`X (cópia 2)` and so on when taken) | `types.json` gives the copy the key's declared type; the base's settings give the copy the key's entry (options and colors included, `protected` left out), right after the key in `order`. The `.base` isn't touched |
-| Change type | converts the value (table below) when it doesn't already read as the new type | `types.json`, the base's settings; becoming a select creates options from the converted values |
+| Change type | converts the value (table below) when it doesn't already read as the new type | `types.json`, the base's settings; becoming a select creates options from the converted values, becoming a relation stores its target and limit, and leaving one removes them |
 | Delete | removes the key's lines | the `.base`, the base's settings; `types.json` only when no note of the vault uses the key any more and no other base declares it |
 | Rename option | turns the option into the new name in every note that has it | the base's settings |
 | Delete option | empties a select; takes the item out of a multi-select | the base's settings |
@@ -238,6 +285,7 @@ Every operation that writes notes has a dry run, used by the confirmation in the
 - the notes that would change;
 - the notes that would **lose** a value (a delete, a deleted option, a conversion that drops something), shown in the danger color;
 - the notes expected to fail;
+- when the type becomes a relation, the items that are already links, the ones that become links and the ones that stay as plain text;
 - the notes outside the base that have the key too (they don't change);
 - the notes left out, and why (a conflict, `.viewerignore`, a note that couldn't be read);
 - warnings: a formula or a view filter reads the key (they are never rewritten), or the `.base` can't be rewritten safely.
@@ -269,7 +317,7 @@ A stopped operation shows on its base with:
 
 Continue and Abandon name the stopped operation the strip shows. If another one took its place since the page read the state, nothing is done, and the strip shows the current state with a warning.
 
-While an operation is stopped, values still edit normally. Settings changes (visibility, order, options) are refused in that base, and no other operation can start in the vault. A settings step that keeps failing for good (a `.base` that was deleted, a malformed `types.json`, a read-only file) is listed as not done and Abandon still ends. Only a failure that may pass by itself (a file held by another program, a full disk, a disk error) keeps the operation stopped after Abandon, so it can be run again.
+While an operation is stopped, values still edit normally. Settings changes (visibility, order, options, the target and limit of a relation) are refused in that base, and no other operation can start in the vault. A settings step that keeps failing for good (a `.base` that was deleted, a malformed `types.json`, a read-only file) is listed as not done and Abandon still ends. Only a failure that may pass by itself (a file held by another program, a full disk, a disk error) keeps the operation stopped after Abandon, so it can be run again.
 
 ### Type conversion
 
@@ -283,6 +331,7 @@ A value that already reads as the new type is left as it is, as Obsidian does (`
 | list → multi-select | the same items, without repeats |
 | text → multi-select | split at commas (not inside a `[[wikilink]]`), without repeats |
 | select, URL, email, phone, number, date → multi-select | one item, never split |
+| → relation | the items a multi-select would have (a list keeps its items, a text is split at commas); a link stays as it is, a text equal to the file name or the title of exactly one note of the target, ignoring case and Unicode form, becomes its link, and any other text stays as plain text. A text that is, whole, the name of a note of the target (`Silva, Ana`) isn't split. No text counts as lost; the seconds of a date and time do, when the result doesn't keep them |
 | → number | a number, with a decimal point or comma and optional thousands separators; anything else becomes empty (a loss) |
 | → date, date and time | `yyyy-MM-dd[THH:mm]` or `dd/MM/yyyy[ HH:mm]` that exists in the calendar; a date gets `00:00` as time; anything else becomes empty (a loss) |
 | → checkbox | `true`, `sim`, `yes`, `1`, `x` (any case) check it; `false`, `não`, `nao`, `no`, `0` uncheck it; anything else unchecks it (a loss) |
@@ -307,6 +356,7 @@ An operation is refused, with a message and nothing written, when:
 | `nested` | changing the type, while some note holds a nested value or a vault image in the key |
 | `other-base` | changing the type of a key that another base protects (the type is the whole vault's) |
 | `other-type` | the new name is already used outside the base with another type (the message says which, and in how many notes or in which base) |
+| `target` | creating a relation, or changing a type to one, with a target that isn't a supported base or a folder with notes |
 | `option` | renaming or deleting an option of a key that isn't a select or multi-select, or that neither the group's notes nor the base's settings have, or an option that isn't in its list |
 | `running`, `pending` | another operation is running in the vault, or one is stopped; these come first |
 | `disabled` | `manageProperties` is off (the script's preview and `bases` still work; every route of the feature answers 403) |
@@ -324,10 +374,10 @@ npx tsx scripts/properties.ts <command> --vault <slug> [--base <path of the .bas
 | Command | Options |
 |---|---|
 | `bases` | lists the bases, whether each is supported (and why not), its note count, the notes in conflict, the entry that counts for it and the orphan entries |
-| `create` | `--key`, `--format` |
+| `create` | `--key`, `--format`; with `--format relation`, `--target` and optional `--limit 1` |
 | `rename` | `--key`, `--to` |
 | `duplicate` | `--key` |
-| `retype` | `--key`, `--format` |
+| `retype` | `--key`, `--format`; with `--format relation`, `--target` and optional `--limit 1` |
 | `delete` | `--key` |
 | `rename-option` | `--key`, `--option`, `--to` |
 | `delete-option` | `--key`, `--option` |
@@ -336,7 +386,7 @@ npx tsx scripts/properties.ts <command> --vault <slug> [--base <path of the .bas
 | `operations` | lists the operations in the history (id, date, who, what it did, notes changed, whether it can be undone), the newest first; optional `--base` |
 | `undo <id>` | undoes a whole operation; the id comes from `operations` |
 
-Formats: `text`, `number`, `select`, `multi-select`, `date`, `datetime`, `checkbox`, `url`, `email`, `phone`.
+Formats: `text`, `number`, `select`, `multi-select`, `date`, `datetime`, `checkbox`, `url`, `email`, `phone`, `relation`. `--target` is a folder of the vault or the path of a `.base`; it is required with `relation` and refused with any other format, and so is `--limit`.
 
 For example, to rename an option in every note of a base, first see the preview, then apply it:
 
@@ -355,7 +405,7 @@ npx tsx scripts/properties.ts undo <id> --vault my-vault --yes
 
 On the page, the strip that shows the end of an operation has an "Undo" button, with the same preview.
 
-Only the newest operation of a base not undone yet can be undone; undoing it frees the one before, and the refusal of an older one gives the id to start from. A note edited since then gets back only what the operation changed, and one whose property itself was edited stays as it is: the script lists those with the reason, and they are not an error. An undo that stops halfway is resumed with `continue`; `abandon` leaves what already came back and writes nothing else, so its exit code is 0 even with notes left. When settings made later on a created property (options, colors, visibility) would go away with it, the preview says so, and `--yes` only confirms what it printed.
+Only the newest operation of a base not undone yet can be undone; undoing it frees the one before, and the refusal of an older one gives the id to start from. A note edited since then gets back only what the operation changed, and one whose property itself was edited stays as it is: the script lists those with the reason, and they are not an error. An undo that stops halfway is resumed with `continue`; `abandon` leaves what already came back and writes nothing else, so its exit code is 0 even with notes left. When settings made later on a created property (options, colors, visibility, the target and limit of a relation) would go away with it, or a target or limit chosen after the type change being undone would, the preview says so, and `--yes` only confirms what it printed.
 
 - Without `--yes`, or with `--dry-run`, nothing is written: it prints the preview (or the state).
 - With `--yes` it confirms the loss its own preview showed, writes, waits for the end and then for the vault's build.
@@ -368,6 +418,12 @@ The script runs outside the server, so it doesn't share the server's write queue
 ## Known limits
 
 - **Another tab doesn't see an operation at once.** A tab that is already open shows an operation started elsewhere (another tab, another person, the script) only after its page refreshes: when the build that ends the operation changes the page, on a reload, or when an action of its own is refused because of the operation (then it reads the state and shows it).
+- **A new note can take over links.** `[[Name]]` leads to the note with that file name on the shortest path. When a new note has the name of an existing one outside the relation's target, it receives from then on every `[[Name]]` of the vault that led to the existing note if its own path is shorter (fewer folders), or if both are at the same depth and the build scans the new one first.
+- **A crash can leave a created note uncited.** The note is written just before the value. If the server dies between the two, the note stays in the vault and the property doesn't cite it. Pick it in the relation once the vault is built, or delete it.
+- **A created note that couldn't be removed.** When the value isn't saved and the note can't be deleted either (another program holds it, or already changed it), the error names the note that stayed.
+- **Some filters offer no Create.** One that opens into more than 64 alternatives, or for which the app finds no folder: a `file.folder == "world"` when the folder on disk is `World`, say, or a filter that only tests part of the folder's path in a base with no notes yet. The relation still offers its notes.
+- **Commas split a text that becomes a relation.** A text with several names is split at every comma, so `Silva, Ana, Bob` gives three items even when a note is called `Silva, Ana`. Only a text that is that name alone stays whole.
+- **No `/` in a new note's name.** Typing `Places/Harbor` doesn't create `Harbor` in `Places`: a name with `/` offers no Create, and the folder comes from the relation.
 - **Another base's filter isn't checked.** Creating, renaming or duplicating to a name that the global filter of *another* base reads is not refused; only the base's own filter counts. Giving that key a value later can make the note enter the other base too, and then it is in conflict (no operation touches it, and it shows the general settings).
 - **Refusing a name the base's filter reads goes beyond Obsidian.** Obsidian would accept creating, renaming or duplicating to such a name; the app refuses it (`filter`), since notes would enter or leave the group halfway through the operation.
 - **A disk error that never passes holds the vault.** Errors such as `EIO` or `UNKNOWN` count as passing ones, so if one keeps happening on the `.base`, `.obsidian/types.json` or `.vaultwright/properties.json`, every Abandon ends with the operation still stopped, and no other operation can start in the vault. To free it, with no operation running: delete `data/<slug>/pending-operation.json` (and `data/<slug>/pending-operation.claim`, if it is there) by hand. The notes the operation didn't reach keep their old state, and the settings steps it didn't do stay undone: check that file, the `.base` and `types.json` by hand.

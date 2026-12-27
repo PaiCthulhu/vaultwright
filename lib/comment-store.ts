@@ -29,7 +29,8 @@ import { yamlString } from '@/lib/frontmatter-edit'
 import { safePagePath, scannedVaultFile, type VaultFile } from '@/lib/pending-page'
 import { pageFilePath } from '@/lib/vault'
 import {
-  codeOf, markWrote, overLocks, replaceFile, vaultLinkResolver, withVaultLock, writeNewFile, wroteFirst,
+  NotPlainDir, codeOf, ensureVaultDir, markWrote, overLocks, replaceFile, vaultLinkResolver, withVaultLock,
+  writeNewFile, wroteFirst,
 } from '@/lib/vault-write'
 
 export const MAX_COMMENT_CHARS = 10_000
@@ -140,36 +141,14 @@ export function commentFileName(now: Date, username: string, suffix: string): st
 
 // ─── Escrita de arquivo novo ──────────────────────────────────────────────────
 
-// Cria `<vault>/<relDir>` (que começa em `_comments`) segmento a segmento. Um segmento que
-// já existe tem de ser pasta comum: link ou junção levaria a escrita para fora do vault.
-// Devolve o caminho absoluto canônico.
+// A pasta do comentário (`ensureVaultDir`), com a recusa que a rota devolve.
 function ensureCommentDir(vaultPath: string, relDir: string): string {
-  const realRoot = fs.realpathSync.native(vaultPath)
-  const refuse = () => new CommentError(409, 'A pasta de comentários do vault não é uma pasta comum')
-  let cur = realRoot
-  for (const seg of relDir.split('/')) {
-    cur = path.join(cur, seg)
-    let st: fs.Stats | null = null
-    try {
-      st = fs.lstatSync(cur)
-    } catch (e) {
-      if (codeOf(e) !== 'ENOENT') throw e
-    }
-    if (st === null) {
-      try {
-        fs.mkdirSync(cur)
-        continue
-      } catch (e) {
-        if (codeOf(e) !== 'EEXIST') throw e
-        st = fs.lstatSync(cur)
-      }
-    }
-    if (!st.isDirectory()) throw refuse()
+  try {
+    return ensureVaultDir(vaultPath, relDir)
+  } catch (e) {
+    if (e instanceof NotPlainDir) throw new CommentError(409, 'A pasta de comentários do vault não é uma pasta comum')
+    throw e
   }
-  const real = fs.realpathSync.native(cur)
-  const canon = path.relative(realRoot, real).split(path.sep).join('/')
-  if (canon.toLowerCase() !== relDir.toLowerCase()) throw refuse()
-  return real
 }
 
 // ─── Leitura e resolução ──────────────────────────────────────────────────────

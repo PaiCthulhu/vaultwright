@@ -112,6 +112,50 @@ describe('propertyErrorKey', () => {
   })
 })
 
+describe('patchProperty com create', () => {
+  const base = { path: 'A', key: 'games', value: ['[[Nova]]'], expected: [] }
+  const create = [{ item: '[[Nova]]', folder: 'Games' }]
+
+  it('manda value e create no mesmo corpo; sem create, a chave não vai', async () => {
+    const fn = mockFetch(200, { property: ROW, created: ['Games/Nova'] })
+    expect((await patchProperty('v', { ...base, create })).ok).toBe(true)
+    await patchProperty('v', { ...base, create: [] })
+    const bodies = (fn.mock.calls as unknown as [string, RequestInit][]).map(c => JSON.parse(String(c[1].body)))
+    expect(bodies[0]).toMatchObject({ value: ['[[Nova]]'], create })
+    expect(bodies[1]).not.toHaveProperty('create')
+  })
+
+  it.each([
+    [403, 'create-disabled', 'createDisabled'], [400, 'create-invalid', 'createInvalid'],
+    [409, 'create-exists', 'createExists'], [409, 'create-place', 'createPlace'], [400, 'relation-limit', 'relationLimit'],
+  ])('%i %s tem mensagem própria', async (status, code, key) => {
+    mockFetch(status, { error: 'x', code })
+    const res = await patchProperty('v', { ...base, create })
+    expect(res).toMatchObject({ ok: false, errorKey: 'properties.error.' + key })
+    expect(res).not.toHaveProperty('leftover')
+    expect(PROPERTY_ERROR_KEYS).toContain('properties.error.' + key)
+  })
+
+  it('code desconhecido (ou de Object.prototype) cai no status', async () => {
+    mockFetch(409, { error: 'x', code: 'constructor' })
+    expect(await patchProperty('v', base)).toMatchObject({ errorKey: 'properties.error.conflict' })
+  })
+
+  it.each([['create-exists', 'createExists'], ['create-place', 'createPlace'], ['create-invalid', 'createInvalid']])(
+    '%s com o item: a mensagem que cita o nome', async (code, key) => {
+      mockFetch(409, { error: 'x', code, item: '[[Nova]]' })
+      expect(await patchProperty('v', { ...base, create })).toMatchObject({ errorKey: `properties.error.${key}Named`, name: 'Nova' })
+      expect(PROPERTY_ERROR_KEYS).toContain(`properties.error.${key}Named`)
+      mockFetch(409, { error: 'x', code, item: 3 })
+      expect(await patchProperty('v', { ...base, create })).toMatchObject({ errorKey: 'properties.error.' + key })
+    })
+
+  it('leftover traz só os caminhos', async () => {
+    mockFetch(500, { error: 'x', leftover: ['Games/Nova', 3] })
+    expect(await patchProperty('v', { ...base, create })).toMatchObject({ leftover: ['Games/Nova'] })
+  })
+})
+
 describe('isPageProperty', () => {
   it('aceita uma linha válida e recusa o resto', () => {
     expect(isPageProperty(ROW)).toBe(true)
@@ -167,6 +211,27 @@ describe('fetchPropertyOptions', () => {
       values: [],
       relation: { candidates: [{ link: '[[A]]', label: 'A', path: 'G/A' }], resolved: { '[[a|x]]': 'G/A' } },
     })
+  })
+  it('com relation descarta lugar e nota de fora malformados, motivo e limite desconhecidos', async () => {
+    const place = { folder: 'G', fill: [{ key: 'k', value: ['a'] }, { key: 'n', value: 2 }], ask: ['t'] }
+    const note = { link: '[[C]]', label: 'C', path: 'G/C', ask: ['t'] }
+    mockFetch(200, {
+      values: [],
+      relation: {
+        candidates: [], resolved: {},
+        outside: [note, { ...note, ask: 't' }, { ...note, ask: [1] }, { ...note, path: 1 }, null],
+        places: [
+          place, { ...place, folder: 1 }, { ...place, fill: [{ key: 'k' }] }, { ...place, fill: [{ key: 'k', value: [1] }] },
+          { ...place, fill: [{ key: 'k', value: null }] }, { ...place, ask: undefined }, 'x',
+        ],
+        problem: 'other', limit: 2,
+      },
+    })
+    expect((await fetchPropertyOptions('v', 'k'))?.relation)
+      .toStrictEqual({ candidates: [], resolved: {}, outside: [note], places: [place] })
+    mockFetch(200, { values: [], relation: { candidates: [], resolved: {}, outside: [], places: [], problem: 'no-place', limit: 1 } })
+    expect((await fetchPropertyOptions('v', 'k'))?.relation)
+      .toStrictEqual({ candidates: [], resolved: {}, outside: [], places: [], problem: 'no-place', limit: 1 })
   })
   it('500 dá null', async () => {
     mockFetch(500, { error: 'x' })

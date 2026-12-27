@@ -75,6 +75,13 @@ const fileName = (file: string, base: string): string =>
 
 /** Os arquivos com linha própria, na prévia e no fim: os que mudam, e os que ficam por algum motivo. */
 const listedFiles = (files: readonly UndoneFile[]): UndoneFile[] => files.filter(f => f.result !== 'same' || f.partial)
+/**
+ * Os ajustes feitos depois que saem com o desfazer (`drops`, vão sair; `dropped`, saíram). Numa troca de
+ * tipo são só o alvo e o limite da relação: as opções, as cores e a visibilidade ficam.
+ */
+export const dropsText = (t: TFunc, when: 'drops' | 'dropped', op: PropertyOp | null | undefined): string =>
+  t(KEY + when + (op?.kind === 'retype' ? 'Relation' : ''))
+
 const dropsSettings = (files: readonly UndoneFile[]): boolean => files.some(f => f.dropsSettings)
 
 // `will` = a prévia, `did` = o que já aconteceu.
@@ -149,7 +156,7 @@ function UndoCounts({ p }: { p: UndoPreviewReply }) {
       {p.done > 0 ? <li>{counted(t, 'asBefore', p.done)}</li> : null}
       {p.failing > 0 ? <li>{counted(t, 'failing', p.failing)}</li> : null}
       {listedFiles(p.files).map(f => <li key={f.file}>{fileText(t, 'will', f, p.base)}</li>)}
-      {dropsSettings(p.files) ? <li className="vault-prop-op-lost">{t(KEY + 'drops')}</li> : null}
+      {dropsSettings(p.files) ? <li className="vault-prop-op-lost">{dropsText(t, 'drops', p.op)}</li> : null}
     </ul>
   )
 }
@@ -239,7 +246,7 @@ export function UndoResult({ s }: { s: OpStatusReply }) {
       {kept > 0 ? <NoteList text={counted(t, 'kept', kept)} notes={s.keptNotes ?? []} total={kept} /> : null}
       {deleted > 0 ? <li>{counted(t, 'deleted', deleted)}</li> : null}
       {files.map(f => <li key={f.file}>{fileText(t, 'did', f, s.base ?? '')}</li>)}
-      {drops ? <li>{t(KEY + 'dropped')}</li> : null}
+      {drops ? <li>{dropsText(t, 'dropped', s.op)}</li> : null}
       {abandoned ? <li>{t(KEY + (undoableId(s) === null ? 'stays' : 'stillUndoable'))}</li> : null}
     </ul>
   )

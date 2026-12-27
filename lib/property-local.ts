@@ -14,6 +14,8 @@ export interface LocalProperty {
   stale: PropertyValue[]
   // Há uma gravação em andamento: o local vence mesmo com um valor desconhecido no servidor.
   saving: boolean
+  // A gravação criou uma nota: a linha devolvida já leva a ela, e a do servidor, com o mesmo valor, ainda não.
+  created?: true
 }
 
 export type LocalProperties = ReadonlyMap<string, LocalProperty>
@@ -22,9 +24,10 @@ export const NO_LOCAL_PROPERTIES: LocalProperties = new Map()
 
 // O local ainda vale sobre a linha do servidor? Não vale quando o servidor já tem o valor;
 // vale durante a gravação; e depois dela só enquanto o servidor mostra um valor velho (um
-// terceiro valor é de outra pessoa e vence).
+// terceiro valor é de outra pessoa e vence). Com `created`, vale também sobre o mesmo valor: quem o
+// tira é o próximo `PageMeta` (`pruneLocalProperties`).
 export function localWins(entry: LocalProperty, server: PageProperty): boolean {
-  if (sameValue(server.value, entry.row.value)) return false
+  if (sameValue(server.value, entry.row.value)) return entry.created === true
   if (entry.saving) return true
   return entry.stale.some(v => sameValue(v, server.value))
 }
@@ -47,7 +50,7 @@ export function pruneLocalProperties(server: PageProperty[], local: LocalPropert
   for (const [key, entry] of local) {
     if (entry.saving) continue
     const row = byKey.get(key)
-    if (row === undefined || !localWins(entry, row)) {
+    if (row === undefined || sameValue(row.value, entry.row.value) || !localWins(entry, row)) {
       next ??= new Map(local)
       next.delete(key)
     }

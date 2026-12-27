@@ -22,6 +22,7 @@ import {
   MAX_PROPERTY_TEXT, initialChecked, initialItems, initialText, isEditable, isListType, listDraftValue,
   provisionalRow, sameValue, textDraftValue, visibleText, type ScalarEditorType,
 } from '@/lib/property-edit'
+import { resumeDraft, type RelationDraft } from '@/lib/property-relation'
 import { foldKey, nfc } from '@/lib/nfc'
 import { truncatedTitle } from '@/lib/truncated-title'
 import {
@@ -118,6 +119,9 @@ export interface PropertiesEditContext {
   // da operação e uma linha `missing` (chave da base que a nota não tem) se preenche. `operation` é
   // a operação do vault quando a página foi montada no servidor. Vem de fora do `PageMeta`.
   manage?: { base: string; operation?: OpStatusReply }
+  // Quem vê edita e o vault deixa criar notas (`createNotes`): o seletor de uma relação cria a nota.
+  // Também de fora do `PageMeta`.
+  canCreateNotes?: boolean
 }
 
 // Visibilidade mudada pelo menu e ainda não refletida pelo build: vale enquanto o servidor mostra
@@ -197,15 +201,20 @@ function applyOrder(rows: PageProperty[], keys: string[]): PageProperty[] {
 }
 
 // O que está aberto. Um por vez: abrir outro troca este, e uma confirmação pendente some
-// sem gravar. `base` é a linha mostrada quando o editor abriu: o `expected` da gravação.
+// sem gravar. `base` é a linha mostrada quando o editor abriu: o `expected` da gravação. `draft` é o
+// que uma relação com nota a criar volta a mostrar, porque a gravação falhou; com `quiet`, o editor reabriu sozinho e o foco da pessoa está noutro lugar.
 type Active =
-  | { key: string; mode: 'edit'; base: PageProperty }
+  | { key: string; mode: 'edit'; base: PageProperty; draft?: Pick<RelationDraft, 'items' | 'creates' | 'text'>; quiet?: boolean }
   | { key: string; mode: 'confirm'; base: PageProperty; value: PropertyValue }
 
-interface Notice {
+type Notice = {
   key: string
-  errorKey: string
-}
+  // As notas que a gravação que falhou deixou no vault.
+  leftover?: string[]
+  // A nota de que o erro fala.
+  name?: string
+  // A chave do erro, ou o texto já escrito (a falha tardia de um menu traz o motivo da recusa).
+} & ({ errorKey: string; text?: undefined } | { text: string; errorKey?: undefined })
 
 function scalarType(type: PropertyType): ScalarEditorType | null {
   return type === 'text' || type === 'number' || type === 'date' || type === 'datetime' ? type : null
@@ -253,6 +262,9 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   const unmounted = useUnmountSignal()
   const [active, setActive] = useState<Active | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
+  // Por linha, a escolha de uma gravação com nota a criar que falhou: sai quando a pessoa salva de novo
+  // ou desiste. Se outro editor estava aberto na hora da falha, volta quando a linha for reaberta.
+  const drafts = useRef(new Map<string, RelationDraft>())
   const [visLocal, setVisLocal] = useState<ReadonlyMap<string, LocalVisibility>>(() => new Map())
   // A cor trocada de uma opção no menu, enquanto o build não a traz (por linha, por nome em NFC).
   const [colorLocal, setColorLocal] = useState<LocalColors>(() => new Map())
@@ -344,8 +356,9 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     target?.focus()
   })
 
-  // A falha de uma visibilidade que chegou depois de o menu sumir (a linha foi para trás do "Mais N"
-  // e voltou): o foco, que caiu no body com o menu, vai para o nome da linha.
+  // A falha de uma mudança do menu (visibilidade, alvo ou limite da relação, opção) que chegou com ele
+  // já fora da tela, fechado ou levado pela linha que foi para trás do "Mais N": se o foco caiu no
+  // body, vai para o nome da linha; em qualquer outro lugar, fica.
   const keyFocus = useRef<string | null>(null)
   useEffect(() => {
     const key = keyFocus.current
@@ -470,9 +483,9 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     return {
       row: p, ops, optionReason: reasons.optionReason, configReason: reasons.optionConfigReason,
       onColor: (name, color, custom) => optionColor(p.key, name, color, custom),
-      onFailure: errorKey => {
+      onFailure: text => {
         keyFocus.current = p.key
-        setNotice({ key: p.key, errorKey })
+        setNotice({ key: p.key, text })
       },
     }
   }
@@ -480,11 +493,34 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   function openEditor(p: PageProperty) {
     if (isSaving(p.key)) return
     setNotice(null)
-    setActive({ key: p.key, mode: 'edit', base: p })
+    setActive(editing(p))
+  }
+
+  // O editor da linha, com o rascunho dela sobre o valor de agora, se ainda há o que gravar.
+  function editing(p: PageProperty): Active & { mode: 'edit' } {
+    const kept = drafts.current.get(p.key)
+    if (kept && p.relation) {
+      const now = initialItems(p)
+      const draft = resumeDraft(kept, now, p.limit === 1)
+      if (draft.creates.length > 0 || !sameValue(draft.items, now)) {
+        return { key: p.key, mode: 'edit', base: p, draft: { ...draft, text: kept.text } }
+      }
+    }
+    drafts.current.delete(p.key)
+    return { key: p.key, mode: 'edit', base: p }
   }
 
   function cancel() {
     rememberFocus()
+    // Desistir do que voltou com o erro leva o aviso junto.
+    if (active && drafts.current.delete(active.key)) setNotice(null)
+    setActive(null)
+  }
+
+  // Saiu do editor reaberto por um erro sem mudar a escolha: ela se perde, a linha mostra o valor de
+  // agora e o aviso fica.
+  function abandon(key: string) {
+    drafts.current.delete(key)
     setActive(null)
   }
 
@@ -507,8 +543,12 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
 
   // Lista: sem mudança (os mesmos itens, na mesma ordem) é como o Enter sem mudança do
   // texto: fecha, ou segue para a confirmação numa linha fora do tipo.
-  function commitList(base: PageProperty, items: string[]) {
+  // Com nota a criar (`fresh`) há sempre o que gravar (uma relação nunca está fora do tipo).
+  function commitList(base: PageProperty, items: string[], fresh?: Pick<RelationDraft, 'creates' | 'text'>) {
     rememberFocus()
+    // O aviso da falha anterior era do rascunho que esta gravação substitui.
+    if (drafts.current.delete(base.key)) setNotice(null)
+    const draft = fresh && { from: initialItems(base), items, ...fresh }
     // O campo não corta a colagem (sem maxLength): o item grande demais é recusado aqui, com o
     // mesmo aviso do texto.
     if (items.some(i => i.trim().length > MAX_PROPERTY_TEXT)) {
@@ -516,11 +556,12 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
       setNotice({ key: base.key, errorKey: 'properties.error.tooLong' })
       return
     }
-    if (!base.mismatch && sameValue(items, initialItems(base))) {
+    if (!draft && !base.mismatch && sameValue(items, initialItems(base))) {
       setActive(null)
       return
     }
-    commitValue(base, listDraftValue(items))
+    if (draft) void save(base, listDraftValue(items), draft)
+    else commitValue(base, listDraftValue(items))
   }
 
   // Seleção única: o mesmo valor de antes (aparado, comparado em NFC) só fecha, sem chamada;
@@ -565,9 +606,11 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
   // Mostra o valor novo na hora e grava. A linha provisória fica até a resposta; depois, a
   // que a API devolveu, enquanto o servidor ainda mostrar um valor de antes (`stale`). Num 429 o
   // cliente reenvia sozinho, e a linha diz que a edição aguarda; com o bloco fora da tela, a espera
-  // acaba e nada vai para o estado.
-  async function save(base: PageProperty, value: PropertyValue) {
+  // acaba e nada vai para o estado. Com `draft` (notas a criar), o pedido leva o `create`, e uma falha
+  // reabre o editor com o que a pessoa escolheu.
+  async function save(base: PageProperty, value: PropertyValue, draft?: RelationDraft) {
     if (!edit) return
+    const rowEl = bodyRef.current?.querySelector('.vault-prop.is-editing')
     const key = base.key
     const serverAtStart = serverRef.current
     const serverRow = serverAtStart.find(p => p.key === key)
@@ -590,6 +633,7 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     }))
     const res = await patchProperty(edit.slug, {
       path: edit.pagePath, key, value, expected: base.value, confirm: base.mismatch === true || undefined,
+      create: draft?.creates.map(({ item, folder }) => ({ item, folder })),
     }, busy)
     if (busy.signal.aborted) return
     // Comparado com o servidor de agora: se o build já trouxe o valor, o local sai. Sem refresh
@@ -600,9 +644,20 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
     const now = serverRef.current.find(p => p.key === key)
     const refreshed = serverRef.current !== serverAtStart
     const keep = (e: LocalProperty) => (!refreshed || (now && localWins(e, now)) ? e : undefined)
+    // `row` é a linha de que a próxima gravação parte. Outro editor aberto segue aberto: o rascunho
+    // espera a linha ser reaberta. O foco só volta ao campo se estava nesta linha ou em lugar nenhum.
+    const reopen = (row: PageProperty) => {
+      if (!draft) return
+      drafts.current.set(key, draft)
+      const next = editing(row)
+      if (!next.draft) return
+      const el = document.activeElement
+      const quiet = el !== null && el !== document.body && !rowEl?.querySelector('.vault-prop-val-wrap')?.contains(el)
+      setActive(a => a ?? { ...next, quiet })
+    }
     if (res.ok) {
       const saved = res.property
-      setLocal(l => withLocal(l, key, keep({ row: saved, stale: entry.stale, saving: false })))
+      setLocal(l => withLocal(l, key, keep({ row: saved, stale: entry.stale, saving: false, ...(draft ? { created: true } : {}) })))
     } else if (res.status === 409 && res.property && res.property.key === key) {
       // O valor mudou em outro lugar: a linha mostra o que está no disco, e o próximo editor
       // parte dele (e o manda como `expected`). Uma linha de outra chave (a ausente que alguém
@@ -610,11 +665,23 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
       // e o refresh traz a da outra grafia.
       const current = res.property
       setLocal(l => withLocal(l, key, keep({ row: current, stale: entry.stale, saving: false })))
-      setNotice({ key, errorKey: res.errorKey })
+      setNotice({ key, errorKey: res.errorKey, leftover: res.leftover, name: res.name })
+      reopen(current)
     } else {
-      setLocal(l => withLocal(l, key, prev))
-      setNotice({ key, errorKey: res.errorKey })
+      // Um refresh no meio da gravação que já traz o valor de `prev` o supera: o `prune` pulou a linha,
+      // que estava salvando.
+      const reached = refreshed && now !== undefined && prev !== undefined && sameValue(now.value, prev.row.value)
+      setLocal(l => withLocal(l, key, reached ? undefined : prev))
+      setNotice({ key, errorKey: res.errorKey, leftover: res.leftover, name: res.name })
+      reopen(base)
     }
+  }
+
+  // Abrir o menu é tentar de novo: o aviso que ficou na linha sai, senão sobraria depois de um
+  // sucesso e se repetiria ao lado do erro novo. O do editor de valor que ainda guarda um rascunho
+  // fica: explica o que aparece ao reabrir o editor.
+  function menuOpened(key: string) {
+    setNotice(n => (n?.key === key && (n.text !== undefined || !drafts.current.has(key)) ? null : n))
   }
 
   function renderRow(p: PageProperty) {
@@ -626,9 +693,10 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
         {ops ? (
           <PropertyMenu
             row={p} ops={ops} onVisibility={applyVisibility} onOptionColor={optionColor}
-            onFailure={(key, errorKey) => {
+            onOpen={menuOpened}
+            onFailure={(key, text) => {
               keyFocus.current = key
-              setNotice({ key, errorKey })
+              setNotice({ key, text })
             }}
           />
         ) : (
@@ -641,8 +709,13 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
         {showLocks && p.locked ? <LockIcon reason={p.locked} /> : null}
       </span>
     )
-    const message = edit && notice?.key === p.key
-      ? <span className="vault-prop-error" role="alert">{t(notice.errorKey)}</span>
+    const error = edit && notice?.key === p.key
+      ? (notice.text ?? t(notice.errorKey, notice.name === undefined ? undefined : { name: notice.name })) + (notice.leftover ? ' ' + t('properties.error.leftover', { notes: notice.leftover.join(', ') }) : '')
+      : undefined
+    // O editor reaberto com o rascunho mostra o erro dentro dele: abaixo, o menu o cobriria.
+    const inEditor = active?.key === p.key && active.mode === 'edit' && active.draft !== undefined
+    const message = error !== undefined && !inEditor
+      ? <span className="vault-prop-error" role="alert">{error}</span>
       : null
 
     // A linha `missing` só se preenche com `manageProperties` ligado; sem ele, a API recusa.
@@ -706,7 +779,9 @@ export function PropertiesBlock({ properties, showLocks = true, edit, baseConfli
         <ListEditor
           propKey={p.key} slug={edit.slug} base={edit.base} initial={initialItems(base)} colors={p.colors} custom={p.custom} relation={p.relation}
           label={t('properties.edit.label', { key: p.key })} manage={editorManage(p)}
-          onCommit={items => commitList(base, items)} onCancel={cancel}
+          limited={p.limit === 1} canCreateNotes={edit.canCreateNotes === true}
+          draft={mine.draft} error={mine.draft ? error : undefined} takeFocus={!mine.quiet}
+          onCommit={(items, fresh) => commitList(base, items, fresh)} onCancel={cancel} onAbandon={() => abandon(p.key)}
         />
       )
     } else if (mine?.mode === 'confirm') {

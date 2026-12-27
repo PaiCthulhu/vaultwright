@@ -19,7 +19,8 @@ import { OptionPopover, type OptionPopoverClose } from '@/components/viewer/Opti
 import { useOptionEdits, type OptionEdits } from '@/components/viewer/useOptionEdits'
 import { useSuggestionReorder } from '@/components/viewer/useSuggestionReorder'
 import {
-  candidateOf, relationCreate, relationEnterPick, relationExclude, removeHints,
+  MAX_NEW_NOTES, candidateOf, choiceKey, relationCreate, relationCreates, relationEnterPick, relationExclude,
+  relationOutside, removeHints, type CreateChoice, type RelationDraft,
 } from '@/lib/property-relation'
 import { isNoteItem, itemLabel } from '@/lib/wikilink-label'
 import { truncatedTitle } from '@/lib/truncated-title'
@@ -175,8 +176,8 @@ export interface EditorManage {
   configReason: string | null
   /** Mostra a cor nova de uma opção na página já; devolve como desfazê-la. */
   onColor: (name: string, color: ChipColor, custom?: CustomColor) => () => void
-  /** Falha que chega depois de o seletor fechar. */
-  onFailure: (errorKey: string) => void
+  /** O texto de uma falha que chega depois de o seletor fechar. */
+  onFailure: (text: string) => void
 }
 
 /** A edição aberta no seletor: a opção (como a configuração a tem), a linha dela e o seletor. */
@@ -366,10 +367,12 @@ function useOptionMenuEdit({ source, visible, inputRef, onStarted }: {
 // Um item como o bloco o mostra. Numa relação, a nota (o item que é, inteiro, um wikilink) é o
 // título dela, sem pílula nem cor, como na leitura; o resto é o chip na cor do valor. `children`
 // vem depois do nome (o ×). `fitTitle`: o chip corta o nome comprido (o menu de sugestões).
-function ItemView({ value, label, note, propKey, colors, custom, fitTitle, children }: {
+function ItemView({ value, label, note, fresh, propKey, colors, custom, fitTitle, children }: {
   value: string
   label: string
   note: boolean
+  // A nota ainda não existe: nasce quando o editor salva. É a dica do título, e texto para o leitor de tela.
+  fresh?: string
   propKey: string
   colors?: ChosenColors
   custom?: PageProperty['custom']
@@ -377,7 +380,11 @@ function ItemView({ value, label, note, propKey, colors, custom, fitTitle, child
   children?: ReactNode
 }) {
   if (note) {
-    return <span className="vault-prop-note"><span className="vault-prop-note-title">{label}</span>{children}</span>
+    return <span className={'vault-prop-note' + (fresh ? ' is-new' : '')} title={fresh}>
+      <span className="vault-prop-note-title">{label}</span>
+      {fresh ? <span className="vault-prop-sr">({fresh})</span> : null}
+      {children}
+    </span>
   }
   return <Chip propKey={propKey} value={value} colors={colors} custom={custom} fitTitle={fitTitle}>{label}{children}</Chip>
 }
@@ -404,6 +411,16 @@ function Chip({ propKey, value, colors, custom, fitTitle, children }: {
   )
 }
 
+// Uma linha do menu de uma relação além das sugestões: a nota a criar (uma por lugar) ou a que já existe
+// fora da base. `before` e `after` são a frase em volta do nome; `hint` é o aviso, em letra menor.
+interface NoteRow {
+  key: string
+  name: string
+  before: string
+  after: string
+  hint: string | null
+}
+
 // Menu de opções (lista e seleção única): "Carregando", as sugestões, a linha "Mais n" e o
 // "Criar". Só desenha: o estado (texto, opção ativa, itens) é de quem o usa. `active` é o
 // índice em [sugestões..., "Criar"], o mesmo das setas e do Enter; `onPick` recebe o valor.
@@ -412,7 +429,7 @@ function Chip({ propKey, value, colors, custom, fitTitle, children }: {
 // seletor); o resto da linha continua escolhendo o valor. Com o campo vazio (`typed` falso) e a
 // configuração livre, cada sugestão que é opção declarada ganha também a alça, antes do chip, para
 // reordenar as opções arrastando (`useSuggestionReorder`); a alça não leva o foco nem escolhe o valor.
-export function OptionMenu({ id, label, menuRef, loading, model, active, optionId, onPick, propKey, colors, custom, relation, manage, typed }: {
+export function OptionMenu({ id, label, menuRef, loading, model, active, optionId, onPick, propKey, colors, custom, relation, noteRows, manage, typed }: {
   id: string
   label: string
   menuRef?: Ref<HTMLUListElement>
@@ -424,9 +441,10 @@ export function OptionMenu({ id, label, menuRef, loading, model, active, optionI
   propKey: string
   colors?: ChosenColors
   custom?: PageProperty['custom']
-  // Relação: as notas aparecem como título, sem chip, e o "Criar" é uma nota nova (`[[nome]]`),
-  // mostrada pelo nome, não pelo `[[...]]`.
+  // Relação: as notas aparecem como título, sem chip, e no lugar do "Criar" do modelo vão as
+  // `noteRows`, depois das sugestões; `onPick` recebe a `key` da escolhida.
   relation?: boolean
+  noteRows?: readonly NoteRow[]
   manage?: OptionMenuManage
   // O campo tem texto: a lista é a busca, sem ordem para mexer, e não há alça.
   typed?: boolean
@@ -445,16 +463,13 @@ export function OptionMenu({ id, label, menuRef, loading, model, active, optionI
   function renderOption(value: string, create: boolean, i: number) {
     const shown = (
       <ItemView
-        value={value} label={create && !relation ? value : itemLabel(value)} fitTitle
+        value={value} label={create ? value : itemLabel(value)} fitTitle
         note={relation === true && isNoteItem(value)} propKey={propKey} colors={colors} custom={custom}
       />
     )
     // O "Criar" mostra o texto digitado cru (o chip é o que ele vai ser; o nome só aparece
     // depois de criado). O modelo da frase vem sem variáveis e é partido em `{value}`.
-    // Em relação, o modelo é o de "Criar nota {name}", e o nome aparece como título.
-    const [before, after = ''] = create
-      ? t(relation ? 'properties.edit.createNote' : 'properties.edit.create').split(relation ? '{name}' : '{value}')
-      : []
+    const [before, after = ''] = create ? t('properties.edit.create').split('{value}') : []
     // A sugestão que é opção da base (o "Criar" nunca é).
     const option = create ? undefined : optionByName.get(nfc(value))
     // A opção declarada que a sugestão é, com a alça ligada.
@@ -521,6 +536,30 @@ export function OptionMenu({ id, label, menuRef, loading, model, active, optionI
     )
   }
 
+  // `i` é o índice na lista inteira, depois das sugestões. O nome acessível junta a frase e o aviso.
+  function renderNoteRow(row: NoteRow, i: number) {
+    const phrase = row.before + row.name + row.after
+    return (
+      <li
+        key={'+' + row.key}
+        id={optionId(i)}
+        role="option"
+        aria-selected={i === active}
+        aria-label={row.hint === null ? phrase : phrase + ', ' + row.hint}
+        className={'vault-prop-option' + (i === active ? ' is-active' : '')}
+        onMouseDown={keepFocus}
+        onClick={() => onPick(row.key)}
+      >
+        <span className="vault-prop-option-text">
+          {row.before}
+          <span className="vault-prop-note"><span className="vault-prop-note-title">{row.name}</span></span>
+          {row.after}
+          {row.hint !== null ? <span className="vault-prop-option-hint">{row.hint}</span> : null}
+        </span>
+      </li>
+    )
+  }
+
   const open = editable?.open ?? null
   return (
     <>
@@ -541,6 +580,7 @@ export function OptionMenu({ id, label, menuRef, loading, model, active, optionI
           </li>
         ) : null}
         {model.create !== null ? renderOption(model.create, true, model.suggested.length) : null}
+        {noteRows?.map((row, i) => renderNoteRow(row, model.suggested.length + i))}
       </ul>
       {/* A falha de uma ordem (ou de uma cor) gravada daqui: com a edição aberta, ela aparece lá. */}
       {editable && !open && editable.edits.error ? (
@@ -578,31 +618,56 @@ export function OptionMenu({ id, label, menuRef, loading, model, active, optionI
 // editor sem gravar os itens, porque a operação troca os valores das notas. As sugestões declaradas
 // vêm na ordem da configuração (`useOptionOrder`) e, com o campo vazio, têm a alça para reordená-las
 // arrastando (no `OptionMenu`).
-export function ListEditor({ propKey, slug, base, initial, label, colors, custom, relation, manage, onCommit, onCancel }: {
+//
+// Numa relação com `canCreateNotes`, o Criar põe um item provisório (`creates`), e a nota nasce no
+// servidor quando os itens são gravados: o × ou o Esc desistem dela. Se a gravação falha, o pai reabre
+// o editor com o `draft` (o que a pessoa tinha escolhido) e o `error`; sair dele sem mudar a escolha é
+// `onAbandon`, que não pede de novo o que já foi recusado.
+export function ListEditor({
+  propKey, slug, base, initial, label, colors, custom, relation, limited, canCreateNotes, draft, error, takeFocus = true,
+  manage, onCommit, onCancel, onAbandon,
+}: {
   propKey: string
   slug: string
   // O `.base` da nota: as sugestões são as opções dela seguidas dos valores usados nela.
   base?: string
   colors?: ChosenColors
   custom?: PageProperty['custom']
-  // Linha de relação: as sugestões são as notas da pasta e criar é `[[nome]]`.
+  // Linha de relação: as sugestões são as notas do alvo e criar é `[[nome]]`.
   relation?: boolean
+  // Relação de uma página só: escolher troca o item.
+  limited?: boolean
+  // O Criar de uma relação faz a nota; sem isto, grava só o link.
+  canCreateNotes?: boolean
+  draft?: Pick<RelationDraft, 'items' | 'creates' | 'text'>
+  // Por que a gravação do `draft` falhou: some quando os itens ou o texto mudam.
+  error?: string
+  // Falso quando o editor reabre sozinho com o foco da pessoa noutro lugar.
+  takeFocus?: boolean
   manage?: EditorManage
   initial: string[]
   label: string
-  onCommit(items: string[]): void
+  // `fresh` só vem com nota a criar; `text` é o que ficou digitado no campo sem virar item.
+  onCommit(items: string[], fresh?: Pick<RelationDraft, 'creates' | 'text'>): void
   onCancel(): void
+  onAbandon?(): void
 }) {
   const { t } = useI18n()
   const menuId = useId()
   const hintId = useId()
+  const reasonId = useId()
   const closed = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const menuRef = useRef<HTMLUListElement>(null)
   // Os itens de quando abriu, para saber se mudou: `initial` chega novo a cada render do pai.
   const [start] = useState(initial)
-  const [items, setItems] = useState(initial)
-  const [text, setText] = useState('')
+  const [items, setItems] = useState(draft?.items ?? initial)
+  // As notas a criar, cada uma com o item dela em `items`.
+  const [creates, setCreates] = useState<CreateChoice[]>(draft?.creates ?? [])
+  const [text, setText] = useState(draft?.text ?? '')
+  const [showError, setShowError] = useState(error !== undefined)
+  // O foco já esteve no editor: sem isso (reaberto com o foco noutro lugar), o menu não abre.
+  const [entered, setEntered] = useState(takeFocus)
   // A opção ativa, pelo valor (`activeIndex`).
   const [active, setActive] = useState<string | null>(null)
   // O texto do campo passou do limite ao tentar adicionar: o aviso fica até o texto mudar.
@@ -642,12 +707,24 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, custom
   const baseModel = menuModel(ordered, text, relation
     ? { exclude: relationExclude(rel, items), taken: items }
     : { exclude: items, taken: items, always })
-  // Na relação o "Criar" é a nota nova (`[[nome]]`), nunca o texto cru.
-  const model = relation ? { ...baseModel, create: relationCreate(text, rel, items) } : baseModel
-  // Na ordem do menu, e o índice das setas: as sugestões, depois o "Criar".
-  const options = model.create !== null ? [...model.suggested, model.create] : model.suggested
   const loading = suggestions === undefined
-  const open = loading || options.length > 0
+  // Na relação o "Criar" é a nota nova (`[[nome]]`), nunca o texto cru, e tem linhas próprias.
+  const model = relation ? { ...baseModel, create: null } : baseModel
+  const link = relation ? relationCreate(text, rel, items) : null
+  const outside = relation ? relationOutside(text, rel, items) : null
+  // Uma relação de uma página só troca o item: nunca junta notas novas.
+  const full = !limited && creates.length >= MAX_NEW_NOTES
+  const choices = canCreateNotes && !full ? relationCreates(text, rel, items) : []
+  const noteRows = relation ? relationRows() : []
+  // Por que não se cria aqui: quando o texto criaria uma nota, ou logo de cara se não há o que escolher.
+  const blocked = !relation || !canCreateNotes || loading ? null
+    : rel?.problem ? t('properties.edit.problem.' + rel.problem)
+      : !rel?.places?.length ? t('properties.edit.createUnavailable')
+        : full ? t('properties.edit.createMax', { n: MAX_NEW_NOTES }) : null
+  const reason = link !== null || (rel?.problem && rel.candidates.length === 0) ? blocked : null
+  // Na ordem do menu, e o índice das setas: as sugestões, depois o "Criar" (na relação, `noteRows`).
+  const options = [...model.suggested, ...(model.create !== null ? [model.create] : []), ...noteRows.map(r => r.key)]
+  const open = entered && (loading || options.length > 0)
   const current = activeIndex(options, active)
   const optionId = (i: number) => `${menuId}-${i}`
   const edit = useOptionMenuEdit({
@@ -659,12 +736,47 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, custom
     if (current >= 0) menuRef.current?.querySelector('.is-active')?.scrollIntoView?.({ block: 'nearest' })
   }, [current])
 
+  function relationRows(): NoteRow[] {
+    if (outside) {
+      return [{
+        key: outside.link, name: outside.label, before: '', after: '',
+        hint: t('properties.edit.outside', { keys: outside.ask.join(', ') }),
+      }]
+    }
+    // O modelo da frase vem sem variáveis e é partido no nome; a pasta entra depois, crua.
+    const row = (key: string, name: string, template: string, folder: string, ask: string[]): NoteRow => {
+      const [before, after = ''] = t(template).split('{name}').map(part => part.split('{folder}').join(folder))
+      return { key, name, before, after, hint: ask.length > 0 ? t('properties.edit.createAsk', { keys: ask.join(', ') }) : null }
+    }
+    if (!canCreateNotes) return link === null ? [] : [row(link, itemLabel(link), 'properties.edit.createNote', '', [])]
+    return choices.map(c => row(
+      choiceKey(c), c.name,
+      c.folderLabel === null ? 'properties.edit.createNote'
+        : c.folderLabel === '/' ? 'properties.edit.createNoteRoot' : 'properties.edit.createNoteIn',
+      c.folderLabel ?? '', c.ask,
+    ))
+  }
+
   function finish(how: 'enter' | 'leave' | 'escape') {
     if (closed.current) return
     closed.current = true
     if (how === 'escape') return onCancel()
-    if (how === 'leave' && sameValue(items, start)) return onCancel()
-    onCommit(items)
+    if (how === 'leave' && draft && onAbandon && sameValue(items, draft.items) &&
+      creates.length === draft.creates.length && creates.every((c, i) => choiceKey(c) === choiceKey(draft.creates[i]))) {
+      return onAbandon()
+    }
+    // Com nota a criar há o que gravar, mesmo com os itens de antes (um link morto refeito como nota).
+    if (how === 'leave' && creates.length === 0 && sameValue(items, start)) return onCancel()
+    if (creates.length > 0) onCommit(items, { creates, text })
+    else onCommit(items)
+  }
+
+  // A opção escolhida, pela chave dela no menu: uma nota a criar ou um valor.
+  function pick(key: string) {
+    const choice = choices.find(c => choiceKey(c) === key)
+    if (!choice) return add(key)
+    add(choice.item)
+    setCreates(limited ? [choice] : [...creates, choice])
   }
 
   // Item repetido não entra (comparação exata; os itens e as sugestões já vêm aparados).
@@ -678,13 +790,19 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, custom
     setText('')
     setActive(null)
     setTooLong(false)
-    if (value !== '' && !items.includes(value)) setItems([...items, value])
+    setShowError(false)
+    if (value === '' || items.includes(value)) return
+    setItems(limited ? [value] : [...items, value])
+    if (limited) setCreates([])
   }
 
   // Pelo índice: um valor do disco pode ter item repetido.
   function remove(index: number) {
-    setItems(items.filter((_, i) => i !== index))
+    const rest = items.filter((_, i) => i !== index)
+    setItems(rest)
+    setCreates(creates.filter(c => rest.includes(c.item)))
     setActive(null)
+    setShowError(false)
   }
 
   // Dois chips de mesmo nome (`[[A]]` e `[[B|A]]`) não se distinguem pelo nome: o × leva uma dica.
@@ -693,9 +811,11 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, custom
   return (
     <div
       className="vault-prop-multiselect"
+      onFocus={() => setEntered(true)}
       onMouseDown={e => {
         // Clique num chip, no espaço entre eles ou no menu: o foco fica no campo.
         if (!takesFocus(e.target, inputRef.current)) e.preventDefault()
+        if (!entered) inputRef.current?.focus()
       }}
       onKeyDown={e => {
         // Esc vale também com o foco num ×. O da edição de uma opção é dela; com ela aberta e o foco
@@ -723,6 +843,7 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, custom
         <ItemView
           key={i + '\u0000' + item} value={item} label={itemLabel(item)}
           note={relation === true && isNoteItem(item)} propKey={propKey} colors={colors} custom={custom}
+          fresh={creates.some(c => c.item === item) ? t('properties.edit.newNote') : undefined}
         >
           <button
             type="button"
@@ -752,9 +873,10 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, custom
         aria-autocomplete="list"
         aria-activedescendant={current >= 0 ? optionId(current) : undefined}
         // Quem gerencia a base: a dica da seta para a direita, que abre a edição da opção ativa.
-        aria-describedby={edit.menu ? hintId : undefined}
+        // Na relação, o motivo de não haver "Criar".
+        aria-describedby={edit.menu ? hintId : reason !== null ? reasonId : undefined}
         placeholder={t('properties.edit.listPlaceholder')}
-        autoFocus
+        autoFocus={takeFocus}
         // Sem maxLength: ele cortaria a colagem em silêncio. O `add` recusa o item grande demais
         // com o aviso.
         value={text}
@@ -762,6 +884,7 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, custom
           setText(e.target.value)
           setActive(null)
           setTooLong(false)
+          setShowError(false)
         }}
         onKeyDown={e => {
           // Durante a composição (IME), as teclas são da composição.
@@ -779,17 +902,19 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, custom
               edit.openActive(options[current], document.getElementById(optionId(current)))) e.preventDefault()
           } else if (e.key === 'Enter') {
             e.preventDefault()
-            if (current >= 0) add(options[current])
+            if (current >= 0) pick(options[current])
             else if (query !== '') {
               if (relation) {
                 // Nota já escolhida: só limpa o campo, como na lista comum. Nome que não serve
                 // (ou de uma nota da pasta, que o menu já mostra): nada entra e o texto fica.
-                const pick = relationEnterPick(entries, text, items, rel)
-                if (pick !== null) add('value' in pick ? pick.value : '')
+                // Com mais de um lugar para a nota nova, quem escolhe é a pessoa: o texto fica.
+                const create = !canCreateNotes ? link : choices.length === 1 ? choiceKey(choices[0]) : null
+                const found = relationEnterPick(entries, text, items, rel, create)
+                if (found !== null) pick('value' in found ? found.value : '')
               } else {
                 // Já entre os itens: não entra nada, só limpa o campo.
-                const pick = enterPick(entries, text, items)
-                add(pick.chosen ? '' : pick.value)
+                const found = enterPick(entries, text, items)
+                add(found.chosen ? '' : found.value)
               }
             }
             else finish('enter')
@@ -802,11 +927,13 @@ export function ListEditor({ propKey, slug, base, initial, label, colors, custom
       {edit.menu ? <span id={hintId} className="vault-prop-sr">{t('properties.edit.optionHint')}</span> : null}
       {/* Dentro da caixa, numa linha própria: o menu abre logo abaixo dela e não o cobre. */}
       {tooLong ? <span className="vault-prop-error" role="alert">{t('properties.error.tooLong')}</span> : null}
+      {error !== undefined && showError ? <span className="vault-prop-error" role="alert">{error}</span> : null}
+      {reason !== null ? <span id={reasonId} className="vault-prop-reason">{reason}</span> : null}
       {open ? (
         <OptionMenu
           id={menuId} label={label} menuRef={menuRef} loading={loading} model={model}
-          active={current} optionId={optionId} onPick={add} propKey={propKey} colors={colors} custom={custom}
-          relation={relation} manage={edit.menu} typed={text !== ''}
+          active={current} optionId={optionId} onPick={pick} propKey={propKey} colors={colors} custom={custom}
+          relation={relation} noteRows={noteRows} manage={edit.menu} typed={text !== ''}
         />
       ) : null}
     </div>

@@ -48,6 +48,8 @@ interface VaultViewerProps {
   // Ele edita e o vault tem `manageProperties` ligado: preenche as chaves da base que a nota não
   // tem. Também fora do `page`.
   canManageProperties?: boolean
+  // Ele edita e o vault tem `createNotes` ligado: o seletor de uma relação cria a nota. Também fora do `page`.
+  canCreateNotes?: boolean
   // A operação de estrutura do vault, lida no servidor só para quem gerencia, numa nota de base.
   propertyOperation?: OpStatusReply
   // Quem vê edita e a página é de uma nota: há o menu da nota, com o histórico. Também fora do `page`.
@@ -69,6 +71,7 @@ export function VaultViewer({
   displayNames,
   canEditProperties,
   canManageProperties,
+  canCreateNotes,
   propertyOperation,
   noteHistory,
 }: VaultViewerProps) {
@@ -212,6 +215,7 @@ export function VaultViewer({
               propertyBase={page.base}
               propertyBaseConflict={page.baseConflict}
               manageProperties={canManageProperties}
+              canCreateNotes={canCreateNotes}
               propertyOperation={propertyOperation}
               comments={
                 // A flag do vault é aplicada aqui: o `PageMeta` traz os comentários mesmo com ela desligada.

@@ -136,8 +136,59 @@ describe('GET /api/vault/[slug]/property-values', () => {
         relation: {
           candidates: [{ link: '[[Alpha]]', label: 'Alpha', path: 'Games/Alpha' }],
           resolved: { '[[Alpha]]': 'Games/Alpha' },
+          outside: [],
+          places: [{ folder: 'Games', fill: [], ask: [] }],
         },
       })
+    })
+
+    it('build antigo, sem relation-targets.json: a relação como era', async () => {
+      const old = { candidates: [{ link: '[[Alpha]]', label: 'Alpha', path: 'Games/Alpha' }], resolved: { '[[Alpha]]': 'Games/Alpha' } }
+      const targets = path.join(root, 'data', 'v', 'relation-targets.json')
+      fs.writeFileSync(targets, '{quebrado')
+      expect((await get('?key=related')).json.relation).toEqual(old)
+      fs.rmSync(targets)
+      expect((await get('?key=related&base=Nada.base')).json.relation).toEqual(old)
+    })
+
+    it('com base: a entrada dela, com alvo, limite e o que falta; sem entrada, a geral', async () => {
+      const LOG = 'Notas/Log.base'
+      write(LOG, 'filters: file.inFolder("Log")\n')
+      write('Mundo/Lugares.base', 'filters:\n  and:\n    - file.inFolder("Mundo")\n    - escala\n')
+      write('Mundo/Vila.md', '---\nescala: vila\n---\n')
+      write('Mundo/Rio.md', '---\nescala: rio\n---\n')
+      write('Mundo/Rascunho.md', 'x\n')
+      write('Log/Dia.md', '---\nrelated: ["[[Vila]]"]\noutra: ["[[Alpha]]"]\n---\n')
+      write('.vaultwright/properties.json', JSON.stringify({
+        version: 2,
+        properties: { related: { relation: 'Games' }, outra: { relation: 'Games' } },
+        bases: { [LOG]: { properties: { Related: { format: 'relation', relation: 'Mundo/Lugares.base', limit: 1 } } } },
+      }))
+      await buildVault(vault, { dataRoot: path.join(root, 'data') })
+      const q = `&base=${encodeURIComponent(LOG)}`
+      expect((await get(`?key=related${q}`)).json.relation).toEqual({
+        candidates: [
+          { link: '[[Rio]]', label: 'Rio', path: 'Mundo/Rio' },
+          { link: '[[Vila]]', label: 'Vila', path: 'Mundo/Vila' },
+        ],
+        resolved: { '[[Vila]]': 'Mundo/Vila' },
+        outside: [{ link: '[[Rascunho]]', label: 'Rascunho', path: 'Mundo/Rascunho', ask: ['escala'] }],
+        places: [{ folder: 'Mundo', fill: [], ask: ['escala'] }],
+        limit: 1,
+      })
+      const general = (await get('?key=related')).json.relation
+      expect(general.places).toEqual([{ folder: 'Games', fill: [], ask: [] }])
+      expect('limit' in general).toBe(false)
+      expect((await get(`?key=outra${q}`)).json.relation.candidates.map((c: { path: string }) => c.path)).toEqual(['Games/Alpha'])
+      expect((await get('?key=related&base=__proto__')).json.relation).toEqual(general)
+    })
+
+    it('alvo com problema: sem lugar, com o motivo', async () => {
+      write('.vaultwright/properties.json', JSON.stringify({ version: 1, properties: { related: { relation: 'Nada.base' } } }))
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      await buildVault(vault, { dataRoot: path.join(root, 'data') })
+      expect((await get('?key=related')).json.relation)
+        .toEqual({ candidates: [], resolved: {}, outside: [], places: [], problem: 'missing-target' })
     })
 
     it('chave comum traz só values', async () => {

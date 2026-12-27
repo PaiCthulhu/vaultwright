@@ -7,7 +7,9 @@ import {
 import {
   baseView,
   FORMAT_DISK_TYPE,
+  isBaseTarget,
   matchBaseEntry,
+  matchBasePath,
   orphanEntries,
   type BaseConfig,
 } from '../../builder/vaultwright'
@@ -159,6 +161,40 @@ describe('parser v2', () => {
     expect(base?.properties.get('c')).toEqual({ protected: true })
   })
 
+  it('relation da entrada: aparada, sem / no fim, pasta ou .base', () => {
+    const text = v2({ [BASE]: { properties: {
+      places: { relation: ' World/Places.base ' }, games: { relation: 'Games/Sub/' },
+    } } })
+    const { warnings } = parse(text)
+    expect(warnings).toEqual([])
+    expect(baseOf(text)?.properties.get('places')).toEqual({ relation: 'World/Places.base' })
+    expect(baseOf(text)?.properties.get('games')).toEqual({ relation: 'Games/Sub' })
+  })
+
+  it.each(['../x', '', '  ', '/', 5, null, 'a\\b', '.hidden/x.base'])(
+    'relation %j da entrada sai com aviso e o resto fica', bad => {
+      const text = v2({ [BASE]: { properties: { k: { format: 'relation', relation: bad, limit: 1, visibility: 'hide' } } } })
+      const { warnings } = parse(text)
+      expect(baseOf(text)?.properties.get('k')).toEqual({ format: 'relation', limit: 1, visibility: 'hide' })
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0].startsWith(`.vaultwright/properties.json: base "${BASE}": "k": `)).toBe(true)
+      expect(warnings[0]).toContain('relation')
+      expect(warnings[0].endsWith('; ignorado')).toBe(true)
+    },
+  )
+
+  it('limit só com o inteiro 1; outro valor sai com aviso e o resto fica', () => {
+    const entry = (limit: unknown) => v2({ [BASE]: { properties: { k: { relation: 'Games', limit } } } })
+    expect(baseOf(entry(1))?.properties.get('k')).toEqual({ relation: 'Games', limit: 1 })
+    expect(parse(entry(1)).warnings).toEqual([])
+    for (const bad of [2, 0, 1.5, '1', true, null]) {
+      expect(baseOf(entry(bad))?.properties.get('k')).toEqual({ relation: 'Games' })
+      const { warnings } = parse(entry(bad))
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain('limit')
+    }
+  })
+
   it('order que não é lista vira vazia, com aviso; item não texto ou repetido sai', () => {
     const a = parse(v2({ [BASE]: { order: 'Nome', properties: {} } }))
     expect(a.out?.bases?.get(BASE)?.order).toEqual([])
@@ -238,6 +274,29 @@ describe('matchBaseEntry e orphanEntries', () => {
   })
 })
 
+describe('isBaseTarget e matchBasePath', () => {
+  it('isBaseTarget: termina em .base, sem diferenciar caixa', () => {
+    expect(isBaseTarget('World/Places.base')).toBe(true)
+    expect(isBaseTarget('Places.BASE')).toBe(true)
+    expect(isBaseTarget('World/Places')).toBe(false)
+    expect(isBaseTarget('World.base/Sub')).toBe(false)
+    expect(isBaseTarget('database')).toBe(false)
+  })
+
+  it('matchBasePath: exato, depois NFC sem caixa, depois o nome do arquivo', () => {
+    expect(matchBasePath('A/X.base', ['A/X.base', 'a/x.base', 'B/X.base'])).toBe('A/X.base')
+    expect(matchBasePath('a/ac\u0327a\u0303o.BASE', ['A/Ação.base', 'B/Ação.base'])).toBe('A/Ação.base')
+    expect(matchBasePath('Old/x.base', ['New/X.base', 'New/Y.base'])).toBe('New/X.base')
+  })
+
+  it('matchBasePath: ambíguo ou sem par é undefined', () => {
+    expect(matchBasePath('Old/X.base', ['A/X.base', 'B/X.base'])).toBeUndefined()
+    expect(matchBasePath('a/X.base', ['A/x.base', 'A/X.base'])).toBeUndefined()
+    expect(matchBasePath('Old/Z.base', ['A/X.base'])).toBeUndefined()
+    expect(matchBasePath('A/X.base', [])).toBeUndefined()
+  })
+})
+
 describe('visão efetiva', () => {
   function config(over: Partial<PropertyConfig> = {}, text?: string): PropertyConfig {
     const vw = text ? parseVaultwrightProperties(text) : null
@@ -304,6 +363,39 @@ describe('visão efetiva', () => {
     expect(view.isProtected('a')).toBe(true)
     expect(view.isProtected('b')).toBe(false)
     expect(view.isProtected('c')).toBe(false)
+  })
+
+  it('relationTarget: o da entrada, senão o geral; relationLimit só da entrada', () => {
+    const cfg = config({}, v2(
+      { [BASE]: { properties: {
+        games: { relation: 'World/Places.base', limit: 1 }, refs: { limit: 1 },
+      } } },
+      { games: { relation: 'Games' }, refs: { relation: 'Notes' } },
+    ))
+    const view = baseView(cfg, BASE, [BASE])
+    expect(view.relationTarget('GAMES')).toBe('World/Places.base')
+    expect(view.relationLimit('GAMES')).toBe(1)
+    expect(view.relationTarget('refs')).toBe('Notes')
+    expect(view.relationLimit('refs')).toBe(1)
+    expect(view.relationTarget('constructor')).toBeUndefined()
+    expect(view.relationLimit('constructor')).toBeUndefined()
+    const general = baseView(cfg, null, [BASE])
+    expect(general.relationTarget('games')).toBe('Games')
+    expect(general.relationLimit('games')).toBeUndefined()
+  })
+
+  it('relation só na entrada: relação em multitext, com ou sem format relation; outro format declarado ganha', () => {
+    const cfg = config({}, v2({ [BASE]: { properties: {
+      a: { relation: 'Games' }, b: { format: 'relation', relation: 'X.base' }, c: { format: 'multi-select', relation: 'Games' },
+    } } }))
+    const view = baseView(cfg, BASE, [BASE])
+    expect(view.format('a', 'multitext')).toBe('relation')
+    expect(view.format('a', 'text')).toBe('text')
+    expect(view.format('a', 'tags')).toBe('multi-select')
+    expect(view.format('b', 'multitext')).toBe('relation')
+    expect(view.format('b', 'text')).toBe('text')
+    expect(view.format('c', 'multitext')).toBe('multi-select')
+    expect(baseView(cfg, null, [BASE]).format('a', 'multitext')).toBe('multi-select')
   })
 
   it('base movida casa pelo nome', () => {

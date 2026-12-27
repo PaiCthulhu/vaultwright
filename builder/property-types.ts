@@ -3,7 +3,9 @@ import path from 'node:path'
 import { CHIP_COLORS, isChipColor, type ChipColor } from '../lib/property-color'
 import { findKey } from '../lib/nfc'
 import type { PropertyJson, PropertyType, PropertyValue } from './types'
-import { parseBases, type BaseConfig } from './vaultwright'
+import { normalizeRelation, parseBases, type BaseConfig } from './vaultwright'
+
+export { isValidRelationFolder } from './vaultwright'
 
 // Tipos de propriedade do frontmatter: configuração do vault, inferência e
 // normalização do valor. Tudo aqui é puro e determinístico, exceto o loader.
@@ -32,7 +34,10 @@ export interface PropertyConfig {
   select: Map<string, string[]>
   /** Cor escolhida por valor, por chave (`colors` do `.vaultwright`). */
   colors: Map<string, Map<string, ChipColor>>
-  /** Pasta das notas que uma lista pode citar, por chave (`relation` do `.vaultwright`), já normalizada. */
+  /**
+   * Alvo da relação por chave (`relation` geral do `.vaultwright`), já normalizado: a pasta das
+   * notas que a lista pode citar, ou um `.base`.
+   */
   relation: Map<string, string>
   /**
    * Configuração por base (`bases` da versão 2), pelo caminho do `.base` como está no arquivo.
@@ -90,31 +95,6 @@ function vwWarn(warn: (msg: string) => void, key: string, reason: string): void 
 // Limite de texto da API de propriedades (UTF-16): uma opção maior não poderia ser gravada.
 const MAX_SELECT_OPTION = 10_000
 const SELECT_LINE_BREAK_RE = /[\r\n\u0085\u2028\u2029]/
-
-/** Mesma regra do `safePagePath` (lib/pending-page.ts); um teste mantém as duas iguais. */
-export function isValidRelationFolder(p: string): boolean {
-  if (!p || p.includes('\\')) return false
-  if (/[<>:"|?*\x00-\x1f]/.test(p)) return false
-  return p.split('/').every((seg) => seg !== '' && !seg.startsWith('.'))
-}
-
-/** `relation` de uma chave: a pasta normalizada, ou undefined (com aviso) quando inválida. */
-function parseRelation(key: string, raw: unknown, warn: (msg: string) => void): string | undefined {
-  if (typeof raw !== 'string') {
-    vwWarn(warn, key, 'relation deve ser um texto')
-    return undefined
-  }
-  const folder = raw.trim().replace(/\/+$/, '')
-  if (folder === '') {
-    vwWarn(warn, key, 'relation vazia')
-    return undefined
-  }
-  if (!isValidRelationFolder(folder)) {
-    vwWarn(warn, key, `pasta de relation inválida ${JSON.stringify(raw)}`)
-    return undefined
-  }
-  return folder
-}
 
 /** `select` de uma chave: undefined = a entrada inteira sai (com aviso). */
 function parseSelect(key: string, raw: unknown, warn: (msg: string) => void): string[] | undefined {
@@ -189,8 +169,9 @@ export function parseVaultwrightProperties(
       if (colors) out.colors.set(key, colors)
     }
     if (Object.hasOwn(settings, 'relation')) {
-      const relation = parseRelation(key, settings.relation, warn)
-      if (relation) out.relation.set(key, relation)
+      const relation = normalizeRelation(settings.relation)
+      if (relation.target !== undefined) out.relation.set(key, relation.target)
+      else vwWarn(warn, key, relation.reason)
     }
   }
   return out
@@ -257,7 +238,8 @@ export function lookupChosenColors(config: PropertyConfig, key: string): Map<str
   return lookupKey(config.colors, key)
 }
 
-export function lookupRelationFolder(config: PropertyConfig, key: string): string | undefined {
+/** O alvo da relação geral da chave: uma pasta ou um `.base` (`isBaseTarget`). */
+export function lookupRelationTarget(config: PropertyConfig, key: string): string | undefined {
   return lookupKey(config.relation, key)
 }
 

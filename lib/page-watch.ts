@@ -30,6 +30,7 @@ export interface PageWatchDeps {
 export interface PageWatcher {
   start(): void // ao montar: consulta já se a aba estiver visível
   becameVisible(): void // visibilitychange para visível, ou focus da janela
+  expectChange(): void // esta aba pediu algo que vai mudar a página (o build vem aí)
   becameHidden(): void
   setVersion(v: string): void // a versão renderizada mudou (depois do refresh)
   stop(): void
@@ -105,25 +106,33 @@ export function createPageWatcher(initialVersion: string, deps: PageWatchDeps): 
     if (!stopped && deps.isVisible()) schedule(nextDelay())
   }
 
+  // Consulta já e entra na janela rápida, com a rampa do começo.
+  const hurry = () => {
+    const now = deps.now()
+    fastUntil = now + RETURN_FAST_WINDOW_MS
+    returnStep = 0
+    if (now - lastCheckStartedAt < VISIBLE_DEDUPE_MS) {
+      // Consulta recente: não repete já, mas rearma o timer na cadência
+      // rápida (uma troca rápida de aba pode ter limpado o timer, ou ele
+      // ainda estar na espera de 60 s). Com consulta em andamento, ela mesma reagenda.
+      if (!inFlight && deps.isVisible()) schedule(nextDelay())
+      return
+    }
+    cancel()
+    void check()
+  }
+
   return {
     start() {
       if (stopped || !deps.isVisible()) return
       void check()
     },
     becameVisible() {
-      if (stopped) return
-      const now = deps.now()
-      fastUntil = now + RETURN_FAST_WINDOW_MS
-      returnStep = 0
-      if (now - lastCheckStartedAt < VISIBLE_DEDUPE_MS) {
-        // Consulta recente: não repete já, mas rearma o timer na cadência
-        // rápida (uma troca rápida de aba pode ter limpado o timer, ou ele
-        // ainda estar na espera de 60 s). Com consulta em andamento, ela mesma reagenda.
-        if (!inFlight && deps.isVisible()) schedule(nextDelay())
-        return
-      }
-      cancel()
-      void check()
+      if (!stopped) hurry()
+    },
+    expectChange() {
+      // Oculta, não consulta: a volta para a aba já consulta na hora.
+      if (!stopped && deps.isVisible()) hurry()
     },
     becameHidden() {
       cancel()

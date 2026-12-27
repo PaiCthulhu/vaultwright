@@ -105,6 +105,9 @@ export async function PATCH(
   if ('manageProperties' in body && typeof body.manageProperties !== 'boolean') {
     return NextResponse.json({ error: 'manageProperties deve ser booleano' }, { status: 400 })
   }
+  if ('createNotes' in body && typeof body.createNotes !== 'boolean') {
+    return NextResponse.json({ error: 'createNotes deve ser booleano' }, { status: 400 })
+  }
 
   // --- Read fresh, mutate, write back ---
   const filePath = path.join(process.cwd(), 'vaults.config.json')
@@ -136,9 +139,11 @@ export async function PATCH(
 
   // Apply provided fields only (never change the slug).
   Object.assign(vault, updates)
-  // `manageProperties` só existe no JSON ligada: false tira a chave.
-  if (body.manageProperties === true) vault.manageProperties = true
-  else if (body.manageProperties === false) delete vault.manageProperties
+  // `manageProperties` e `createNotes` só existem no JSON ligadas: false tira a chave.
+  for (const flag of ['manageProperties', 'createNotes'] as const) {
+    if (body[flag] === true) vault[flag] = true
+    else if (body[flag] === false) delete vault[flag]
+  }
 
   try {
     fs.writeFileSync(filePath, JSON.stringify(config, null, 2) + '\n', 'utf-8')

@@ -22,11 +22,11 @@ describe('selectFirstPages', () => {
     expect(selectFirstPages([], iguais, 0)).toEqual(['M', 'Z'])
   })
 
-  it('limite de 20 conta as duas origens', () => {
+  it('limite de 21 conta as duas origens', () => {
     const muitas = Array.from({ length: 31 }, (_, i) => ({ path: `N${i}`, t: 1000 + i }))
     const r = selectFirstPages(['N0'], muitas, 0)
-    expect(FIRST_LIMIT).toBe(20)
-    expect(r).toHaveLength(20)
+    expect(FIRST_LIMIT).toBe(21)
+    expect(r).toHaveLength(21)
     expect(r[0]).toBe('N0')
   })
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
+import { onPageChangeExpected } from '@/components/viewer/page-change'
 import { createPageWatcher, isUserBusy, type PageWatcher as Watcher, type WatchStatus } from '@/lib/page-watch'
 
 // Sem resposta em 10 s a consulta é abandonada (conta como "sem novidade"); senão uma
@@ -67,9 +68,12 @@ export function PageWatcher({ slug, pagePath, version }: { slug: string; pagePat
     window.addEventListener('focus', onFocus)
     for (const ev of interactionEvents) document.addEventListener(ev, onInteraction, true)
 
+    const offExpected = onPageChangeExpected(() => watcher.expectChange())
+
     watcher.start()
 
     return () => {
+      offExpected()
       watcher.stop()
       watcherRef.current = null
       document.removeEventListener('visibilitychange', onVisibility)

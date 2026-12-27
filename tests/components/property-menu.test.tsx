@@ -11,6 +11,8 @@ vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'dark' }) }))
 
 import { I18nProvider } from '@/components/i18n/I18nProvider'
 import { PropertiesBlock, type PropertiesEditContext } from '@/components/viewer/PropertiesBlock'
+import { OpConfirm } from '@/components/viewer/PropertyOperation'
+import { onPageChangeExpected } from '@/components/viewer/page-change'
 import { isUserBusy } from '@/lib/page-watch'
 import type { PageProperty } from '@/builder/types'
 import type { OpStatus } from '@/lib/property-ops'
@@ -248,12 +250,11 @@ describe('operações com confirmação', () => {
     expect(container.querySelector('.vault-prop-op')?.textContent).toContain('Atualizando as notas: 1 de 4 conferidas')
   })
 
-  it('tipo: o atual vem marcado, Relação não se escolhe, e outro pede a prévia de retype', async () => {
+  it('tipo: o atual vem marcado, e outro pede a prévia de retype', async () => {
     const { container } = render(view(edit()))
     await openMenu(container, 'rating')
     fireEvent.click(item(container, 'Tipo'))
     expect(item(container, 'Número').getAttribute('aria-checked')).toBe('true')
-    expect(item(container, 'Relação').getAttribute('aria-disabled')).toBe('true')
     replies.push({ status: 200, body: PREVIEW })
     fireEvent.click(item(container, 'Texto'))
     await flush()
@@ -331,6 +332,48 @@ describe('visibilidade', () => {
     )
     // O menu sumiu com a linha: o foco não fica perdido no body, vai para o nome dela.
     expect(document.activeElement).toBe(keyButton(container, 'rating'))
+  })
+
+  it('falha com o menu já fechado e a linha à mostra: o motivo aparece na linha', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    fireEvent.click(item(container, 'Visibilidade'))
+    const answer = defer()
+    replies.push(answer.promise)
+    fireEvent.click(item(container, 'Ocultar vazia'))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(popup(container)).toBeNull()
+    answer.resolve({ status: 422, body: { error: 'x', code: 'orphan' } })
+    await flush()
+    expect(container.querySelector('.vault-prop .vault-prop-error[role="alert"]')?.textContent).toBe(
+      'A configuração tem uma entrada de base órfã; religue-a antes',
+    )
+    expect(document.activeElement).toBe(keyButton(container, 'rating'))
+  })
+
+  it.each([[200, []], [422, ['no menu']]] as const)('o erro que ficou na linha sai ao reabrir o menu: depois de um %i, só o da tentativa nova', async (status, where) => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    fireEvent.click(item(container, 'Visibilidade'))
+    const answer = defer()
+    replies.push(answer.promise)
+    fireEvent.click(item(container, 'Ocultar vazia'))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    answer.resolve({ status: 422, body: { error: 'x', code: 'orphan' } })
+    await flush()
+    const alerts = () => Array.from(container.querySelectorAll('[role="alert"]')).map(a => (a.closest('.vault-prop-keymenu') ? 'no menu' : 'na linha'))
+    expect(alerts()).toEqual(['na linha'])
+    // O menu de outra propriedade não tira o aviso desta.
+    await openMenu(container, 'status')
+    expect(alerts()).toEqual(['na linha'])
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await openMenu(container, 'rating')
+    expect(alerts()).toEqual([])
+    fireEvent.click(item(container, 'Visibilidade'))
+    replies.push(status === 200 ? { status, body: { ...CONFIG, version: 'v2' } } : { status, body: { error: 'x', code: 'orphan' } })
+    fireEvent.click(item(container, 'Ocultar vazia'))
+    await flush()
+    expect(alerts()).toEqual(where)
   })
 
   it('409: volta o que era, avisa, mantém o menu e usa a versão nova', async () => {
@@ -636,7 +679,7 @@ describe('+ Adicionar propriedade', () => {
     const name = container.querySelector<HTMLInputElement>('.vault-prop-add input')!
     expect(document.activeElement).toBe(name)
     const type = container.querySelector<HTMLSelectElement>('.vault-prop-add select')!
-    expect(type.querySelector<HTMLOptionElement>('option[value="relation"]')?.disabled).toBe(true)
+    expect(type.querySelector<HTMLOptionElement>('option[value="relation"]')?.disabled).toBe(false)
     fireEvent.change(name, { target: { value: 'mood' } })
     fireEvent.change(type, { target: { value: 'select' } })
     replies.push({ status: 200, body: PREVIEW })
@@ -1490,5 +1533,393 @@ describe('itens com ícone e linhas de 28 px', () => {
     size(200, 100)
     fireEvent.focus(name)
     expect(name.title).toBe('rating')
+  })
+})
+
+describe('relação', () => {
+  const TARGETS = { bases: ['World/Places.base'], folders: ['Games', 'World'] }
+  const REL_ROWS: PageProperty[] = [
+    { key: 'place', type: 'multitext', value: ['[[A]]'], html: 'A', relation: true },
+    { key: 'topics', type: 'multitext', value: ['x'], html: 'x' },
+  ]
+  const REL = { ...CONFIG, locks: {}, relationTargets: TARGETS, relations: { place: { target: 'World/Places.base' } } }
+  const LINKS = { links: 3, linked: 1, loose: 2 }
+  const search = (el: HTMLElement) => el.querySelector<HTMLInputElement>('.vault-prop-target input')
+  const option = (el: HTMLElement, label: string) =>
+    Array.from(el.querySelectorAll<HTMLElement>('.vault-prop-target [role="option"]')).find(o => o.textContent === label)!
+  const valueOf = (el: HTMLElement, label: string) => item(el, label).querySelector('.vault-prop-keymenu-value')?.textContent
+  const patches = () => calls.filter(c => c.method === 'PATCH')
+
+  it('Tipo → Relação abre o seletor, e só escolher o alvo pede a prévia, com os três números', async () => {
+    const { container } = render(view(edit(), REL_ROWS))
+    await openMenu(container, 'topics', REL)
+    expect(items(container).some(i => i.textContent?.startsWith('Relacionada a'))).toBe(false)
+    fireEvent.click(item(container, 'Tipo'))
+    fireEvent.click(item(container, 'Relação'))
+    await flush()
+    expect(calls).toHaveLength(1)
+    expect(document.activeElement).toBe(search(container))
+    fireEvent.click(container.querySelector<HTMLElement>('.vault-prop-target [role="switch"]')!)
+    expect(calls).toHaveLength(1)
+    replies.push({ status: 200, body: { ...PREVIEW, relation: LINKS } })
+    fireEvent.click(option(container, 'Places'))
+    await flush()
+    const op = { kind: 'retype', key: 'topics', format: 'relation', relation: { target: 'World/Places.base', limit: 1 } }
+    expect(calls[1].body).toEqual({ base: BASE, op })
+    const text = popup(container)!.textContent!
+    expect(text).toContain('Mudar "topics" para Relação')
+    expect(text).toContain('Relacionada a World/Places.base, com limite de 1 página')
+    expect(text).toContain('3 itens já são links, 1 vira link e 2 ficam como texto solto')
+    expect(document.activeElement?.textContent).toBe('Cancelar')
+    replies.push({ status: 202, body: { ...RUNNING, op } })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    expect(calls[2].body).toEqual({ base: BASE, op, confirmedLost: 0 })
+    expect(document.activeElement).toBe(keyButton(container, 'topics'))
+  })
+
+  it.each([
+    ['pt-BR', { links: 1, linked: 2, loose: 1 }, '1 item já é link, 2 viram link e 1 fica como texto solto'],
+    ['pt-BR', { links: 0, linked: 1, loose: 0 }, '0 itens já são links, 1 vira link e 0 ficam como texto solto'],
+    ['en', { links: 1, linked: 2, loose: 1 }, '1 item is already a link, 2 become links and 1 stays as plain text'],
+    ['en', { links: 3, linked: 1, loose: 2 }, '3 items are already links, 1 becomes a link and 2 stay as plain text'],
+  ])('a frase dos três números em %s: %o', (locale, relation, text) => {
+    const flow = { spec: { title: 'x', start: vi.fn() }, phase: 'confirm' as const, preview: { ...PREVIEW, relation }, error: null }
+    const { container } = render(
+      <I18nProvider locale={locale}><OpConfirm flow={flow} onConfirm={() => {}} onCancel={() => {}} /></I18nProvider>,
+    )
+    expect([...container.querySelectorAll('li')].map(li => li.textContent)).toContain(text)
+  })
+
+  it('Esc no seletor volta ao Tipo, sem fechar o menu nem perder o foco', async () => {
+    const { container } = render(view(edit(), REL_ROWS))
+    await openMenu(container, 'topics', REL)
+    fireEvent.click(item(container, 'Tipo'))
+    fireEvent.click(item(container, 'Relação'))
+    fireEvent.keyDown(search(container)!, { key: 'Escape' })
+    expect(search(container)).toBeNull()
+    expect(item(container, 'Relação')).toBeTruthy()
+    expect(popup(container)!.contains(document.activeElement)).toBe(true)
+  })
+
+  it('a recusa target tem texto próprio', async () => {
+    const { container } = render(view(edit(), REL_ROWS))
+    await openMenu(container, 'topics', REL)
+    fireEvent.click(item(container, 'Tipo'))
+    fireEvent.click(item(container, 'Relação'))
+    replies.push({ status: 200, body: { ...PREVIEW, refusal: { code: 'target', detail: 'nenhuma nota nessa pasta' } } })
+    fireEvent.click(option(container, 'World'))
+    await flush()
+    expect(container.querySelector('.vault-prop-error')?.textContent).toBe('O alvo da relação não serve: escolha uma base suportada ou uma pasta com notas')
+    expect(button(container, 'Confirmar')).toBeUndefined()
+  })
+
+  it('relação existente: mostra alvo e limite, e trocar o alvo mantém o limite e só muda a configuração', async () => {
+    const { container } = render(view(edit(), REL_ROWS))
+    await openMenu(container, 'place', { ...REL, relations: { place: { target: 'World/Places.base', limit: 1 } } })
+    expect(valueOf(container, 'Relacionada a')).toBe('Places')
+    expect(valueOf(container, 'Limite')).toBe('1 página')
+    fireEvent.click(item(container, 'Relacionada a'))
+    expect(option(container, 'Places').getAttribute('aria-selected')).toBe('true')
+    const answer = defer()
+    replies.push(answer.promise)
+    fireEvent.click(option(container, 'World'))
+    await flush()
+    expect(calls[1]).toEqual({
+      url: '/api/vault/my-vault/property-config', method: 'PATCH',
+      body: { base: BASE, version: 'v1', change: { kind: 'relation', key: 'place', target: 'World', limit: 1 } },
+    })
+    // Já à mostra antes da resposta, com o foco no menu.
+    expect(valueOf(container, 'Relacionada a')).toBe('World')
+    expect(popup(container)!.contains(document.activeElement)).toBe(true)
+    answer.resolve({ status: 200, body: { ...REL, version: 'v2', relations: { place: { target: 'World', limit: 1 } } } })
+    await flush()
+    expect(valueOf(container, 'Relacionada a')).toBe('World')
+  })
+
+  it('relação só com alvo geral: ele é o atual, e mudar o limite o grava na base', async () => {
+    const { container } = render(view(edit(), REL_ROWS))
+    await openMenu(container, 'place', { ...REL, relations: { Place: { target: 'Games' } } })
+    expect(valueOf(container, 'Relacionada a')).toBe('Games')
+    expect(valueOf(container, 'Limite')).toBe('Sem limite')
+    fireEvent.click(item(container, 'Limite'))
+    expect(item(container, 'Sem limite').getAttribute('aria-checked')).toBe('true')
+    replies.push({ status: 200, body: { ...REL, relations: { place: { target: 'Games', limit: 1 } } } })
+    fireEvent.click(item(container, '1 página'))
+    await flush()
+    expect(patches().map(c => (c.body as { change: unknown }).change)).toEqual([{ kind: 'relation', key: 'place', target: 'Games', limit: 1 }])
+    expect(valueOf(container, 'Limite')).toBe('1 página')
+  })
+
+  it('duas mudanças seguidas: a segunda espera a primeira e parte dela', async () => {
+    const { container } = render(view(edit(), REL_ROWS))
+    await openMenu(container, 'place', REL)
+    const first = defer()
+    replies.push(first.promise)
+    fireEvent.click(item(container, 'Relacionada a'))
+    fireEvent.click(option(container, 'World'))
+    await flush()
+    fireEvent.click(item(container, 'Limite'))
+    fireEvent.click(item(container, '1 página'))
+    await flush()
+    expect(patches()).toHaveLength(1)
+    replies.push({ status: 200, body: { ...REL, version: 'v3', relations: { place: { target: 'World', limit: 1 } } } })
+    first.resolve({ status: 200, body: { ...REL, version: 'v2', relations: { place: { target: 'World' } } } })
+    await flush()
+    expect(patches()[1].body).toEqual({ base: BASE, version: 'v2', change: { kind: 'relation', key: 'place', target: 'World', limit: 1 } })
+    expect([valueOf(container, 'Relacionada a'), valueOf(container, 'Limite')]).toEqual(['World', '1 página'])
+  })
+
+  it('falha: o valor volta e o motivo aparece; no 409 a configuração é relida', async () => {
+    const { container } = render(view(edit(), REL_ROWS))
+    await openMenu(container, 'place', REL)
+    fireEvent.click(item(container, 'Relacionada a'))
+    replies.push({ status: 422, body: { error: 'x', code: 'target' } })
+    fireEvent.click(option(container, 'World'))
+    await flush()
+    expect(valueOf(container, 'Relacionada a')).toBe('Places')
+    expect(container.querySelector('.vault-prop-keymenu .vault-prop-error')?.textContent).toBe('O alvo da relação não serve: escolha uma base suportada ou uma pasta com notas')
+    fireEvent.click(item(container, 'Relacionada a'))
+    replies.push({ status: 409, body: { error: 'x', version: 'v9', base: { order: [], properties: {} } } })
+    replies.push({ status: 200, body: { ...REL, version: 'v9', relations: { place: { target: 'Games' } } } })
+    fireEvent.click(option(container, 'World'))
+    await flush()
+    expect(valueOf(container, 'Relacionada a')).toBe('Games')
+    expect(container.querySelector('.vault-prop-keymenu .vault-prop-error')?.textContent).toContain('A configuração mudou')
+  })
+
+  it('sem resposta, a mudança pode ter gravado: a configuração é relida, e a mudança seguinte espera por ela', async () => {
+    const { container } = render(view(edit(), REL_ROWS))
+    await openMenu(container, 'place', REL)
+    const lost = defer()
+    const reread = defer()
+    replies.push(lost.promise, reread.promise)
+    fireEvent.click(item(container, 'Relacionada a'))
+    fireEvent.click(option(container, 'World'))
+    fireEvent.click(item(container, 'Limite'))
+    fireEvent.click(item(container, '1 página'))
+    lost.reject(new Error('rede'))
+    await flush()
+    expect(calls.map(c => c.method)).toEqual(['GET', 'PATCH', 'GET'])
+    replies.push({ status: 200, body: { ...REL, version: 'v3', relations: { place: { target: 'World', limit: 1 } } } })
+    reread.resolve({ status: 200, body: { ...REL, version: 'v2', relations: { place: { target: 'World' } } } })
+    await flush()
+    expect(calls[3].body).toMatchObject({ version: 'v2', change: { target: 'World', limit: 1 } })
+    expect([valueOf(container, 'Relacionada a'), valueOf(container, 'Limite')]).toEqual(['World', '1 página'])
+  })
+
+  it('recusa com o menu já fechado: a linha diz o motivo, não só que foi recusada', async () => {
+    const { container } = render(view(edit(), REL_ROWS))
+    await openMenu(container, 'place', REL)
+    fireEvent.click(item(container, 'Relacionada a'))
+    const answer = defer()
+    replies.push(answer.promise)
+    fireEvent.click(option(container, 'World'))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    answer.resolve({ status: 422, body: { error: 'x', code: 'protected' } })
+    await flush()
+    expect(container.querySelector('.vault-prop-error[role="alert"]')?.textContent).toBe('Protegida nesta base')
+  })
+
+  it('falha com o menu já fechado: o motivo aparece na linha', async () => {
+    const { container } = render(view(edit(), REL_ROWS))
+    await openMenu(container, 'place', REL)
+    fireEvent.click(item(container, 'Relacionada a'))
+    const answer = defer()
+    replies.push(answer.promise)
+    fireEvent.click(option(container, 'World'))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(popup(container)).toBeNull()
+    answer.resolve({ status: 503, body: { error: 'x' } })
+    await flush()
+    expect(container.querySelector('.vault-prop-error[role="alert"]')?.textContent).toBe('A configuração de propriedades do vault não pôde ser lida')
+    expect(document.activeElement).toBe(keyButton(container, 'place'))
+  })
+
+  it('chave protected: alvo e limite aparecem com o motivo e sem ação', async () => {
+    const { container } = render(view(edit(), REL_ROWS))
+    await openMenu(container, 'place', { ...REL, locks: { place: 'protected' } })
+    for (const label of ['Relacionada a', 'Limite']) {
+      const i = item(container, label)
+      expect(i.getAttribute('aria-disabled')).toBe('true')
+      expect(document.getElementById(i.getAttribute('aria-describedby')!)?.textContent).toBe('Protegida nesta base')
+      fireEvent.click(i)
+    }
+    expect(valueOf(container, 'Relacionada a')).toBe('Places')
+    expect(search(container)).toBeNull()
+    expect(calls).toHaveLength(1)
+  })
+
+  describe('+ Adicionar propriedade', () => {
+    const add = (el: HTMLElement) => el.querySelector<HTMLElement>('.vault-prop-add')!
+    async function openRelation(el: HTMLElement, reply: Reply = { status: 200, body: REL }) {
+      fireEvent.click(el.querySelector<HTMLButtonElement>('.vault-prop-add-btn')!)
+      fireEvent.change(add(el).querySelector('input')!, { target: { value: 'spot' } })
+      replies.push(reply)
+      const select = add(el).querySelector('select')!
+      select.focus()
+      fireEvent.change(select, { target: { value: 'relation' } })
+      await flush()
+    }
+
+    it('com Relação, só envia com alvo', async () => {
+      const { container } = render(view(edit()))
+      await openRelation(container)
+      // A troca pelo teclado passa por Relação: o seletor aparece sem levar o foco.
+      expect(document.activeElement).toBe(add(container).querySelector('select'))
+      expect((button(container, 'Adicionar') as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.submit(add(container).querySelector('form')!)
+      await flush()
+      expect(calls).toHaveLength(1)
+      fireEvent.click(option(container, 'Games'))
+      const chosen = add(container).querySelector<HTMLElement>('.vault-prop-target-chosen')!
+      expect(chosen.textContent).toContain('Games')
+      expect(document.activeElement).toBe(chosen)
+      replies.push({ status: 200, body: PREVIEW })
+      fireEvent.click(button(container, 'Adicionar')!)
+      await flush()
+      expect(calls[1].body).toEqual({ base: BASE, op: { kind: 'create', key: 'spot', format: 'relation', relation: { target: 'Games' } } })
+      expect(add(container).textContent).toContain('Relacionada a Games')
+    })
+
+    it('reabrir o alvo foca a busca; Esc volta ao alvo escolhido, e sem alvo volta ao tipo', async () => {
+      const { container } = render(view(edit()))
+      await openRelation(container)
+      fireEvent.keyDown(search(container)!, { key: 'Escape' })
+      expect(add(container).querySelector('select')!.value).toBe('text')
+      expect(document.activeElement).toBe(add(container).querySelector('select'))
+      replies.push({ status: 200, body: REL })
+      fireEvent.change(add(container).querySelector('select')!, { target: { value: 'relation' } })
+      await flush()
+      fireEvent.click(option(container, 'Games'))
+      fireEvent.click(add(container).querySelector<HTMLElement>('.vault-prop-target-chosen')!)
+      expect(document.activeElement).toBe(search(container))
+      fireEvent.keyDown(search(container)!, { key: 'Escape' })
+      expect(document.activeElement).toBe(add(container).querySelector('.vault-prop-target-chosen'))
+      expect(add(container).classList.contains('is-open')).toBe(true)
+    })
+
+    it('reaberto com Relação guardada: relê os alvos, e sai do erro', async () => {
+      const { container } = render(view(edit()))
+      const toggle = () => fireEvent.click(container.querySelector<HTMLButtonElement>('.vault-prop-add-btn')!)
+      await openRelation(container, { status: 503, body: { error: 'x' } })
+      toggle()
+      replies.push({ status: 200, body: REL })
+      toggle()
+      await flush()
+      expect(add(container).querySelector('[role="alert"]')).toBeNull()
+      expect(option(container, 'Games')).toBeTruthy()
+      // Com alvo escolhido também: os alvos novos entram no lugar dos antigos.
+      fireEvent.click(option(container, 'Games'))
+      toggle()
+      replies.push({ status: 200, body: { ...REL, relationTargets: { bases: [], folders: ['Games', 'New'] } } })
+      toggle()
+      await flush()
+      fireEvent.click(add(container).querySelector<HTMLElement>('.vault-prop-target-chosen')!)
+      expect(option(container, 'New')).toBeTruthy()
+      expect(option(container, 'Places')).toBeUndefined()
+    })
+
+    it('com alvo escolhido e a releitura que falha: o motivo aparece, e abrir o alvo tenta de novo sem perder o foco', async () => {
+      const { container } = render(view(edit()))
+      const toggle = () => fireEvent.click(container.querySelector<HTMLButtonElement>('.vault-prop-add-btn')!)
+      await openRelation(container)
+      fireEvent.click(option(container, 'Games'))
+      toggle()
+      replies.push({ status: 503, body: { error: 'x' } })
+      toggle()
+      await flush()
+      const chosen = () => add(container).querySelector<HTMLElement>('.vault-prop-target-chosen')!
+      expect(add(container).querySelector('[role="alert"]')).not.toBeNull()
+      const again = defer()
+      replies.push(again.promise)
+      act(() => chosen().focus())
+      fireEvent.click(chosen())
+      expect(document.activeElement).toBe(chosen())
+      again.resolve({ status: 200, body: REL })
+      await flush()
+      expect(document.activeElement).toBe(search(container))
+    })
+
+    it('sem a configuração, mostra o motivo no lugar do seletor', async () => {
+      const { container } = render(view(edit()))
+      await openRelation(container, { status: 503, body: { error: 'x' } })
+      expect(search(container)).toBeNull()
+      expect(add(container).querySelector('[role="alert"]')?.textContent).toBe('A configuração de propriedades do vault não pôde ser lida')
+      expect((button(container, 'Adicionar') as HTMLButtonElement).disabled).toBe(true)
+    })
+  })
+})
+
+describe('o vigia da página é avisado de que ela vai mudar', () => {
+  const expected = vi.fn()
+  let off = () => {}
+  beforeEach(() => {
+    expected.mockReset()
+    off = onPageChangeExpected(expected)
+  })
+  afterEach(() => off())
+
+  it('uma mudança de configuração aceita avisa; a recusada, não', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    fireEvent.click(item(container, 'Visibilidade'))
+    replies.push({ status: 503, body: { error: 'x' } })
+    fireEvent.click(item(container, 'Ocultar vazia'))
+    await flush()
+    expect(expected).not.toHaveBeenCalled()
+    fireEvent.click(item(container, 'Visibilidade'))
+    replies.push({ status: 200, body: { ...CONFIG, version: 'v2' } })
+    fireEvent.click(item(container, 'Ocultar vazia'))
+    await flush()
+    expect(expected).toHaveBeenCalledTimes(1)
+  })
+
+  it('uma mudança de configuração sem resposta pode ter gravado: avisa', async () => {
+    const { container } = render(view(edit()))
+    await openMenu(container, 'rating')
+    fireEvent.click(item(container, 'Visibilidade'))
+    const lost = defer()
+    replies.push(lost.promise)
+    fireEvent.click(item(container, 'Ocultar vazia'))
+    lost.reject(new Error('rede'))
+    await flush()
+    expect(expected).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([['done'], ['incomplete']] as const)('a operação que esta aba acompanha avisa uma vez quando fica %s', async state => {
+    const { container } = render(view(edit(RUNNING)))
+    expect(expected).not.toHaveBeenCalled()
+    replies.push({ status: 200, body: { ...RUNNING, state } })
+    await act(async () => { await new Promise(r => setTimeout(r, 1100)) })
+    await flush()
+    expect(container.querySelector('.vault-prop-op')).not.toBeNull()
+    expect(expected).toHaveBeenCalledTimes(1)
+  })
+
+  it('o desfazer que termina também avisa', async () => {
+    render(view(edit({ ...RUNNING, id: 'undo-1', undoOf: 'op-1' } as OpStatus)))
+    replies.push({ status: 200, body: { ...RUNNING, id: 'undo-1', undoOf: 'op-1', state: 'done', back: 3 } })
+    await act(async () => { await new Promise(r => setTimeout(r, 1100)) })
+    await flush()
+    expect(expected).toHaveBeenCalledTimes(1)
+  })
+
+  it('o resultado guardado no servidor, que esta aba não acompanhou, não avisa', async () => {
+    render(view(edit({ ...RUNNING, state: 'done' })))
+    await flush()
+    expect(expected).not.toHaveBeenCalled()
+  })
+
+  it('Abandonar, que já responde terminado, avisa', async () => {
+    const { container } = render(view(edit(STOPPED)))
+    replies.push({ status: 200, body: { ...PREVIEW, left: 1 } })
+    fireEvent.click(button(container, 'Abandonar')!)
+    await flush()
+    expect(expected).not.toHaveBeenCalled()
+    replies.push({ status: 200, body: { ...STOPPED, state: 'done' } })
+    fireEvent.click(button(container, 'Confirmar')!)
+    await flush()
+    expect(expected).toHaveBeenCalledTimes(1)
   })
 })

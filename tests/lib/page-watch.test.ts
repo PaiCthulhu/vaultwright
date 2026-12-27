@@ -97,6 +97,52 @@ describe('createPageWatcher', () => {
     expect(fetchStatus).toHaveBeenCalledTimes(14) // fora da janela: 60 s
   })
 
+  it('mudança esperada: consulta na hora, segue a rampa e os 20 s, e o build na fila mantém o ritmo', async () => {
+    make([S('v1'), S('v1'), S('v1', true)]).start()
+    await advance(30_000)
+    expect(fetchStatus).toHaveBeenCalledTimes(1)
+    watcher.expectChange()
+    await advance(0)
+    expect(fetchStatus).toHaveBeenCalledTimes(2)
+    await advance(500)
+    expect(fetchStatus).toHaveBeenCalledTimes(3)
+    await advance(30_000) // passou dos 20 s, com o build ainda na fila
+    const before = fetchStatus.mock.calls.length
+    await advance(4_000)
+    expect(fetchStatus.mock.calls.length - before).toBe(2)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('mudança esperada: a versão nova dá um refresh só, adiado enquanto a pessoa está ocupada', async () => {
+    make([S('v1'), S('v1', true), S('v2')]).start()
+    await advance(30_000)
+    busy = true
+    watcher.expectChange()
+    await advance(10_000)
+    expect(refresh).not.toHaveBeenCalled()
+    busy = false
+    await advance(2_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await advance(60_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('mudança esperada com a aba oculta, ou depois de parar: não consulta', async () => {
+    make([S('v1')]).start()
+    await advance(0)
+    watcher.becameHidden()
+    visible = false
+    await advance(5_000)
+    watcher.expectChange()
+    await advance(120_000)
+    expect(fetchStatus).toHaveBeenCalledTimes(1)
+    visible = true
+    watcher.stop()
+    watcher.expectChange()
+    await advance(120_000)
+    expect(fetchStatus).toHaveBeenCalledTimes(1)
+  })
+
   it('cada volta para a aba recomeça a rampa', async () => {
     visible = false
     make([S('v1')]).start()

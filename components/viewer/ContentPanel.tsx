@@ -57,6 +57,8 @@ interface ContentPanelProps {
   // numa nota de base suportada, o menu das propriedades, o "+ Adicionar" e as linhas `missing`.
   // Fora do `PageMeta`, como `editProperties`.
   manageProperties?: boolean
+  // Quem vê edita e o vault deixa criar notas (`createNotes`): o seletor de uma relação cria a nota.
+  canCreateNotes?: boolean
   // A operação de estrutura do vault quando a página foi montada (ausente quando não há nenhuma).
   propertyOperation?: OpStatusReply
 }
@@ -75,7 +77,7 @@ const externalPreviewCache = new Map<string, Promise<ExternalPreviewData>>()
 const PREVIEW_DELAY = 350
 const CARD_WIDTH = 320
 
-export function ContentPanel({ segments: incoming, css, articleClass, slug, pagePath, notice, noticePlacement = 'overlay', menu, tabs, comments, properties, editProperties, propertyBase, propertyBaseConflict, manageProperties, propertyOperation }: ContentPanelProps) {
+export function ContentPanel({ segments: incoming, css, articleClass, slug, pagePath, notice, noticePlacement = 'overlay', menu, tabs, comments, properties, editProperties, propertyBase, propertyBaseConflict, manageProperties, canCreateNotes, propertyOperation }: ContentPanelProps) {
   // Um router.refresh() entrega um `segments` novo mesmo quando o HTML não mudou (só os
   // comentários mudaram, por exemplo). Com o conteúdo igual na mesma página, fica o
   // array antigo: os elementos memoizados continuam os mesmos, o React não reaplica o
@@ -979,7 +981,7 @@ export function ContentPanel({ segments: incoming, css, articleClass, slug, page
                   showLocks={editProperties === true}
                   edit={editProperties
                     ? {
-                        slug, pagePath, base: propertyBase,
+                        slug, pagePath, base: propertyBase, canCreateNotes,
                         ...(manageProperties && propertyBase
                           ? { manage: { base: propertyBase, ...(propertyOperation ? { operation: propertyOperation } : {}) } }
                           : {}),

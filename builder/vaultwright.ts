@@ -24,6 +24,10 @@ export interface BasePropertyConfig {
   options?: OptionConfig[]
   visibility?: Visibility
   protected?: true
+  /** Alvo da relação nesta base, já normalizado: uma pasta do vault, ou um `.base` (`isBaseTarget`). */
+  relation?: string
+  /** Uma página só por relação. Só conta quando a chave é relação. */
+  limit?: 1
 }
 
 export interface BaseConfig {
@@ -65,6 +69,32 @@ function isRecord(x: unknown): x is Record<string, unknown> {
 function warnAt(warn: Warn, base: string, key: string | null, reason: string): void {
   const where = key === null ? '' : ` ${JSON.stringify(key)}:`
   warn(`${FILE}: base ${JSON.stringify(base)}:${where} ${reason}; ignorado`)
+}
+
+// ─── Alvo de uma relação ──────────────────────────────────────────────────────
+
+/** Mesma regra do `safePagePath` (lib/pending-page.ts); um teste mantém as duas iguais. */
+export function isValidRelationFolder(p: string): boolean {
+  if (!p || p.includes('\\')) return false
+  if (/[<>:"|?*\x00-\x1f]/.test(p)) return false
+  return p.split('/').every((seg) => seg !== '' && !seg.startsWith('.'))
+}
+
+/**
+ * O alvo de um `relation` (o geral e o da entrada da base): aparado e sem `/` no fim. Inválido vem
+ * sem `target`, com o motivo do aviso.
+ */
+export function normalizeRelation(raw: unknown): { target: string } | { target?: undefined; reason: string } {
+  if (typeof raw !== 'string') return { reason: 'relation deve ser um texto' }
+  const target = raw.trim().replace(/\/+$/, '')
+  if (target === '') return { reason: 'relation vazia' }
+  if (!isValidRelationFolder(target)) return { reason: `caminho de relation inválido ${JSON.stringify(raw)}` }
+  return { target }
+}
+
+/** O alvo é um `.base` (sem diferenciar caixa); senão, é uma pasta. */
+export function isBaseTarget(target: string): boolean {
+  return /\.base$/i.test(target)
 }
 
 function parseCustom(raw: unknown): OptionConfig['custom'] | undefined {
@@ -134,6 +164,15 @@ function parseBaseProperty(raw: unknown, warn: Warn, base: string, key: string):
     else warnAt(warn, base, key, `visibility desconhecida ${JSON.stringify(raw.visibility)}`)
   }
   if (raw.protected === true) out.protected = true
+  if (Object.hasOwn(raw, 'relation')) {
+    const relation = normalizeRelation(raw.relation)
+    if (relation.target !== undefined) out.relation = relation.target
+    else warnAt(warn, base, key, relation.reason)
+  }
+  if (Object.hasOwn(raw, 'limit')) {
+    if (raw.limit === 1) out.limit = 1
+    else warnAt(warn, base, key, `limit deve ser 1, não ${JSON.stringify(raw.limit)}`)
+  }
   return out
 }
 
@@ -233,6 +272,14 @@ export function matchBaseEntry(
   return assignEntries(entries, allBases).get(basePath)
 }
 
+/**
+ * A base de `allBases` que o alvo `target` cita, pela regra de `matchBaseEntry` para um caminho só:
+ * exato; NFC sem caixa; nome de arquivo. Sem par, ou ambíguo, é undefined.
+ */
+export function matchBasePath(target: string, allBases: readonly string[]): string | undefined {
+  return assignEntries([target], allBases).keys().next().value
+}
+
 /** As entradas que não casam com nenhuma base de `allBases`, na ordem em que vêm. */
 export function orphanEntries(entries: Iterable<string>, allBases: readonly string[]): string[] {
   const list = [...entries]
@@ -253,6 +300,10 @@ export interface BaseView {
   colors(key: string): Map<string, ChipColor> | undefined
   visibility(key: string): Visibility
   isProtected(key: string): boolean
+  /** O alvo da relação (pasta ou `.base`): o da entrada da base, senão o geral. Não olha o formato. */
+  relationTarget(key: string): string | undefined
+  /** O limite que a entrada da base declara. Não olha se a chave é relação. */
+  relationLimit(key: string): 1 | undefined
   /** As chaves com entrada na base: na ordem de `order`, depois o resto na ordem do arquivo. */
   managedKeys(): string[]
   order: string[]
@@ -272,7 +323,7 @@ export function baseView(config: PropertyConfig, basePath: string | null, allBas
   const entryName = basePath === null || !config.bases ? undefined : matchBaseEntry(config.bases.keys(), basePath, allBases)
   const base = entryName === undefined ? undefined : config.bases?.get(entryName)
   const declared = (key: string) => lookup(base?.properties, key)
-  const folder = (key: string) => lookup(config.relation, key)
+  const relationTarget = (key: string) => declared(key)?.relation ?? lookup(config.relation, key)
 
   const options = (key: string): OptionConfig[] | undefined => {
     const own = declared(key)?.options
@@ -288,7 +339,7 @@ export function baseView(config: PropertyConfig, basePath: string | null, allBas
   }
 
   const compatible = (key: string, format: PropertyFormat, type: PropertyType) =>
-    FORMAT_DISK_TYPE[format] === type && (format !== 'relation' || folder(key) !== undefined)
+    FORMAT_DISK_TYPE[format] === type && (format !== 'relation' || relationTarget(key) !== undefined)
 
   return {
     path: basePath,
@@ -297,7 +348,7 @@ export function baseView(config: PropertyConfig, basePath: string | null, allBas
       if (f && compatible(key, f, type)) return f
       switch (type) {
         case 'text': return options(key) !== undefined ? 'select' : 'text'
-        case 'multitext': return folder(key) !== undefined ? 'relation' : 'multi-select'
+        case 'multitext': return relationTarget(key) !== undefined ? 'relation' : 'multi-select'
         case 'tags':
         case 'aliases': return 'multi-select'
         default: return type
@@ -313,6 +364,8 @@ export function baseView(config: PropertyConfig, basePath: string | null, allBas
     },
     visibility: key => declared(key)?.visibility ?? 'always',
     isProtected: key => declared(key)?.protected === true,
+    relationTarget,
+    relationLimit: key => declared(key)?.limit,
     managedKeys() {
       if (!base) return []
       const keys = [...base.properties.keys()]

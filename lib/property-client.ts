@@ -2,6 +2,8 @@
 // `/property-values`). Cada uma devolve o resultado ou a chave i18n de um erro curto.
 // Só tipos de `builder/`: os módulos de valor de lá puxam `node:fs`.
 import type { PageProperty, PropertyValue, RelationEntry } from '@/builder/types'
+import { parseCandidates, parseRelationExtras, parseResolved } from '@/lib/relation-entry'
+import { wikilinkTarget } from '@/lib/wikilink-label'
 import { withBusyRetry, type BusyOptions } from '@/lib/retry-busy'
 import { IMAGE_VALUE_ERROR, TYPE_CHANGE_ERROR } from '@/lib/property-messages'
 
@@ -14,6 +16,8 @@ export interface PropertyPatch {
   value: PropertyValue
   expected: PropertyValue
   confirm?: boolean
+  // Relação: os itens de `value` cujas notas nascem junto, e a pasta de cada uma.
+  create?: { item: string; folder: string }[]
 }
 export type PropertyFailure = {
   ok: false
@@ -21,6 +25,10 @@ export type PropertyFailure = {
   errorKey: string
   // No 409: a linha como está no disco.
   property?: PageProperty
+  // As notas criadas pelo pedido que falhou e que o servidor não conseguiu apagar (caminhos sem `.md`).
+  leftover?: string[]
+  // O nome da nota recusada: é a variável `{name}` de `errorKey`.
+  name?: string
 }
 export type PropertyResult = { ok: true; property: PageProperty } | PropertyFailure
 
@@ -30,9 +38,25 @@ const KEY_PREFIX = 'properties.error.'
 export const PROPERTY_ERROR_KEYS: readonly string[] = [
   'network', 'session', 'forbidden', 'gone', 'conflict', 'clearChangesType', 'valueChangesType',
   'image', 'invalid', 'number', 'date', 'tooLong', 'unsupported', 'unavailable', 'busy', 'generic',
+  'createDisabled', 'createInvalid', 'createExists', 'createPlace', 'relationLimit',
+  'createInvalidNamed', 'createExistsNamed', 'createPlaceNamed',
 ].map((k) => KEY_PREFIX + k)
 
-export function propertyErrorKey(status: number, error: string | null, sentNull: boolean): string {
+// As recusas com `code` próprio, que o status sozinho não distingue.
+const CODE_KEYS = new Map<unknown, string>([
+  ['create-disabled', 'createDisabled'],
+  ['create-invalid', 'createInvalid'],
+  ['create-exists', 'createExists'],
+  ['create-place', 'createPlace'],
+  ['relation-limit', 'relationLimit'],
+])
+
+// As que têm um texto com o nome da nota (`Named`), quando o servidor diz qual foi.
+const NAMED_CODES = new Set<unknown>(['create-invalid', 'create-exists', 'create-place'])
+
+export function propertyErrorKey(status: number, error: string | null, sentNull: boolean, code?: unknown): string {
+  const own = CODE_KEYS.get(code)
+  if (own !== undefined) return KEY_PREFIX + own
   switch (status) {
     case 0: return KEY_PREFIX + 'network'
     case 401: return KEY_PREFIX + 'session'
@@ -98,6 +122,7 @@ export async function patchProperty(
     path: patch.path, key: patch.key, value: patch.value, expected: patch.expected,
   }
   if (patch.confirm === true) payload.confirm = true
+  if (patch.create && patch.create.length > 0) payload.create = patch.create
   const { status, data } = await withBusyRetry(() => request('/api/vault/' + encodeURIComponent(slug) + '/properties', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -110,33 +135,25 @@ export async function patchProperty(
   }
   const error = data && typeof data.error === 'string' ? data.error : null
   const fail: PropertyFailure = {
-    ok: false, status, errorKey: propertyErrorKey(status, error, patch.value === null),
+    ok: false, status, errorKey: propertyErrorKey(status, error, patch.value === null, data?.code),
   }
   if (status === 409 && data && isPageProperty(data.property)) fail.property = data.property
+  const name = typeof data?.item === 'string' && NAMED_CODES.has(data.code) ? wikilinkTarget(data.item) : null
+  if (name) {
+    fail.errorKey += 'Named'
+    fail.name = name
+  }
+  const leftover = Array.isArray(data?.leftover)
+    ? data.leftover.filter((p): p is string => typeof p === 'string') : []
+  if (leftover.length > 0) fail.leftover = leftover
   return fail
 }
 
 // O índice de relação da resposta, só com o que tem forma certa; null quando ausente.
 function parseRelation(v: unknown): RelationEntry | null {
   if (typeof v !== 'object' || v === null) return null
-  const r = v as Record<string, unknown>
-  const candidates = Array.isArray(r.candidates)
-    ? r.candidates.flatMap(c => {
-        if (typeof c !== 'object' || c === null) return []
-        const { link, label, path } = c as Record<string, unknown>
-        return typeof link === 'string' && typeof label === 'string' && typeof path === 'string'
-          ? [{ link, label, path }]
-          : []
-      })
-    : []
-  const resolved: Record<string, string> = {}
-  if (typeof r.resolved === 'object' && r.resolved !== null && !Array.isArray(r.resolved)) {
-    for (const [k, p] of Object.entries(r.resolved)) {
-      // defineProperty: `__proto__` é só uma chave.
-      if (typeof p === 'string') Object.defineProperty(resolved, k, { value: p, enumerable: true, writable: true, configurable: true })
-    }
-  }
-  return { candidates, resolved }
+  const { candidates, resolved } = v as Record<string, unknown>
+  return { candidates: parseCandidates(candidates), resolved: parseResolved(resolved), ...parseRelationExtras(v) }
 }
 
 // Valores já usados numa propriedade de lista, para sugerir, e o índice de relação quando a

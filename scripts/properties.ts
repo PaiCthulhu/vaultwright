@@ -2,10 +2,10 @@
 // da interface (`lib/property-ops.ts`). Uso (da raiz do projeto, onde está o vaults.config.json):
 //
 //   npx tsx scripts/properties.ts bases --vault <slug>
-//   npx tsx scripts/properties.ts create    --vault <slug> --base <.base> --key <nome> --format <formato> [--yes]
+//   npx tsx scripts/properties.ts create    --vault <slug> --base <.base> --key <nome> --format <formato> [--target <alvo> [--limit 1]] [--yes]
 //   npx tsx scripts/properties.ts rename    --vault <slug> --base <.base> --key <nome> --to <novo> [--yes]
 //   npx tsx scripts/properties.ts duplicate --vault <slug> --base <.base> --key <nome> [--yes]
-//   npx tsx scripts/properties.ts retype    --vault <slug> --base <.base> --key <nome> --format <formato> [--yes]
+//   npx tsx scripts/properties.ts retype    --vault <slug> --base <.base> --key <nome> --format <formato> [--target <alvo> [--limit 1]] [--yes]
 //   npx tsx scripts/properties.ts delete    --vault <slug> --base <.base> --key <nome> [--yes]
 //   npx tsx scripts/properties.ts rename-option --vault <slug> --base <.base> --key <nome> --option <opção> --to <nova> [--yes]
 //   npx tsx scripts/properties.ts delete-option --vault <slug> --base <.base> --key <nome> --option <opção> [--yes]
@@ -14,6 +14,9 @@
 //   npx tsx scripts/properties.ts abandon   --vault <slug> [--yes]
 //   npx tsx scripts/properties.ts operations --vault <slug> [--base <.base>]
 //   npx tsx scripts/properties.ts undo <id> --vault <slug> [--yes]
+//
+// `--target` (uma pasta do vault, ou um `.base`) é obrigatório com `--format relation`, e só vale com ele;
+// `--limit 1` deixa uma página por relação.
 //
 // Sem `--yes` (ou com `--dry-run`) só lê: imprime a prévia e sai 0, ou 1 com a prévia com recusa,
 // o `abandon` com a operação viva em outro processo ou o `continue` sem pendência legível. Com
@@ -48,12 +51,14 @@ import {
   relinkBase,
   startOperation,
   type BlockingOperation,
+  type CreatableFormat,
   type OpPreview,
   type OpStatus,
   type PropertyOp,
 } from '@/lib/property-ops'
 import { UndoSettingsChanged, previewUndo, startUndo, type UndoPreview } from '@/lib/property-undo'
 import { runRebuild, type RebuildResult } from '@/lib/rebuild'
+import { parseRelationSetting, type RelationSetting } from '@/lib/relation-target'
 import type { VaultConfig } from '@/types'
 
 type Out = (line: string) => void
@@ -64,7 +69,7 @@ const COMMANDS = new Set([...OPS, 'bases', 'relink', 'continue', 'abandon', 'ope
 const USAGE =
   'Uso: npx tsx scripts/properties.ts ' +
   '<bases|create|rename|duplicate|retype|delete|rename-option|delete-option|relink|continue|abandon|operations|undo <id>> ' +
-  '--vault <slug> [--base <.base>] [--key <nome>] [--option <opção>] [--to <novo>] [--format <formato>] [--entry <entrada>] ' +
+  '--vault <slug> [--base <.base>] [--key <nome>] [--option <opção>] [--to <novo>] [--format <formato>] [--target <alvo>] [--limit 1] [--entry <entrada>] ' +
   '[--user <nome>] [--dry-run] [--yes]'
 
 class UsageError extends Error {}
@@ -84,6 +89,11 @@ function printPreview(out: Out, p: OpPreview, op?: PropertyOp): void {
   out(`  notas consideradas: ${p.total}`)
   out(`  seriam gravadas: ${p.changed}`)
   out(`  perderiam valor: ${p.lost}`)
+  if (p.relation) {
+    out(`  itens que já são links: ${p.relation.links}`)
+    out(`  itens que viram link: ${p.relation.linked}`)
+    out(`  itens que ficam soltos: ${p.relation.loose}`)
+  }
   if (p.failing > 0) out(`  falhariam: ${p.failing}`)
   if (p.outside > 0) out(`  notas fora da base com a mesma chave (não mudam): ${p.outside}`)
   for (const s of p.skipped) out(`  de fora, ${SKIPPED[s.reason]}: ${s.count}`)
@@ -201,16 +211,28 @@ function buildOp(command: string, values: Record<string, string | boolean | unde
     if (!isCreatableFormat(f)) throw new UsageError(`Formato inválido: ${f}`)
     return f
   }
+  const typed = (): { format: CreatableFormat; relation?: RelationSetting } => {
+    const f = format()
+    if (f !== 'relation') {
+      if (values.target !== undefined || values.limit !== undefined) throw new UsageError('--target e --limit só valem com --format relation')
+      return { format: f }
+    }
+    const target = requireString(values.target as string | undefined, '--target')
+    if (values.limit !== undefined && values.limit !== '1') throw new UsageError(`Limite inválido: ${values.limit}`)
+    const relation = parseRelationSetting({ target, ...(values.limit === '1' ? { limit: 1 } : {}) })
+    if (!relation) throw new UsageError(`Alvo inválido: ${target}`)
+    return { format: f, relation }
+  }
   const option = () => requireString(values.option as string | undefined, '--option')
   switch (command) {
     case 'create':
-      return { kind: 'create', key, format: format() }
+      return { kind: 'create', key, ...typed() }
     case 'rename':
       return { kind: 'rename', key, to: requireString(values.to as string | undefined, '--to') }
     case 'duplicate':
       return { kind: 'duplicate', key }
     case 'retype':
-      return { kind: 'retype', key, format: format() }
+      return { kind: 'retype', key, ...typed() }
     case 'rename-option':
       return { kind: 'rename-option', key, option: option(), to: requireString(values.to as string | undefined, '--to') }
     case 'delete-option':
@@ -405,6 +427,8 @@ export async function main(argv: string[], out: Out = line => console.log(line))
         option: { type: 'string' },
         to: { type: 'string' },
         format: { type: 'string' },
+        target: { type: 'string' },
+        limit: { type: 'string' },
         entry: { type: 'string' },
         user: { type: 'string' },
         yes: { type: 'boolean' },

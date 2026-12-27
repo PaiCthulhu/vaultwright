@@ -31,7 +31,12 @@
 //   - com `manageProperties` ligado, uma chave que a base da nota gere e que a nota não tem (a
 //     linha `missing`) se preenche gravando a chave no lugar da `order` (`insertFrontmatterKey`,
 //     que cria o frontmatter numa nota sem ele); se outro já criou a chave, em qualquer grafia,
-//     é 409 com a linha atual.
+//     é 409 com a linha atual;
+//   - uma relação com limite de uma página não passa a ter mais de um item, nem troca itens enquanto
+//     tiver mais de um: só diminui;
+//   - com `createNotes` ligado, as notas que uma relação cita podem nascer no mesmo pedido
+//     (`lib/note-create.ts`): são conferidas antes de qualquer gravação, gravadas uma vez logo antes do
+//     valor e desfeitas, ainda na fila, se o valor não chega ao disco.
 import fsp from 'fs/promises'
 import path from 'path'
 import type { VaultConfig } from '@/types'
@@ -65,13 +70,15 @@ import {
 } from '@/lib/frontmatter-edit'
 import { insertFrontmatterKey, insertionAfter, reorderFrontmatterKeys } from '@/lib/frontmatter-structure'
 import { captured } from '@/lib/history-capture'
+import { createRefusals, planNotes, withLeftover, writePlanned, type NoteRequest, type PlannedNote } from '@/lib/note-create'
 import { safePagePath, scannedVaultFile } from '@/lib/pending-page'
 import { builtPage, getBases } from '@/lib/vault'
 import { MALFORMED_REREAD_MS, updateVaultwright } from '@/lib/vaultwright-store'
-import { findKey, nfc } from '@/lib/nfc'
+import { findKey, foldKey, nfc } from '@/lib/nfc'
 import { baseView, type BaseView } from '@/builder/vaultwright'
 import { CONFIG_UNREADABLE, IMAGE_VALUE_ERROR, PropertyError, TYPE_CHANGE_ERROR } from '@/lib/property-messages'
 import { codeOf, markWrote, overLocks, readBytes, replaceFileIfUnchanged, vaultLinkResolver, withVaultLock } from '@/lib/vault-write'
+import { wikilinkTarget } from '@/lib/wikilink-label'
 
 // A primeira tentativa mais até 3 refeitas, quando a nota muda entre a leitura e a troca.
 export const MAX_EDIT_ATTEMPTS = 4
@@ -254,31 +261,79 @@ export interface EditedProperty {
   property: PageProperty
   // Caminho canônico da nota (a caixa do disco), sem `.md`.
   notePath: string
-  // `false` quando o valor já era esse antes da edição: nada foi gravado.
+  // `false` quando o valor já era esse antes da edição, e nenhuma nota foi criada: nada foi gravado.
   wrote: boolean
+  // As notas criadas (`create`), sem `.md`, na ordem do pedido.
+  created: string[]
+}
+
+// O pedido passa do limite de uma página da relação? O que já tem mais de um item pode diminuir.
+function exceedsLimit(view: BaseView, key: string, current: PageProperty, value: PropertyValue): boolean {
+  if (view.relationLimit(key) !== 1 || view.format(key, current.type) !== 'relation') return false
+  const before = Array.isArray(current.value) ? current.value.length : 0
+  return Array.isArray(value) && value.length > 1 && value.length >= before
+}
+
+// Os planos das notas que o valor pede para criar. Só numa relação, e só de itens do valor. Um link que
+// já estava nele e leva a uma nota não se cria: o item passaria a citar outra, sem aviso.
+async function planCreate(
+  vault: VaultConfig, ig: VaultIgnore, view: BaseView, config: PropertyConfig, key: string, current: PageProperty,
+  value: PropertyValue, create: NoteRequest[],
+): Promise<PlannedNote[]> {
+  const target = view.relationTarget(key)
+  if (target === undefined || view.format(key, current.type) !== 'relation') throw createRefusals.notRelation()
+  if (!Array.isArray(value)) throw createRefusals.notInValue()
+  const astray = create.find(c => !value.includes(c.item))
+  if (astray) throw createRefusals.notInValue(astray.item)
+  const plans = await planNotes(vault, target, config, create)
+  const before = new Set((Array.isArray(current.value) ? current.value : []).map(item => foldKey(String(item).trim())))
+  const kept = create.map(c => c.item).filter(item => before.has(foldKey(item)))
+  if (kept.length > 0) {
+    const resolver = vaultLinkResolver(vault.path, ig)
+    const live = kept.find(item => resolver.resolve(wikilinkTarget(item) ?? '') !== undefined)
+    if (live !== undefined) throw createRefusals.linked(live)
+  }
+  return plans
 }
 
 /**
  * Troca o valor de `key`, uma propriedade que já existe na nota `path`. `expected` é o valor
  * que o cliente viu (a linha do build); se o disco tem outro, é 409 com a linha atual.
  * `confirm` libera a troca de um valor que não é do tipo da propriedade (mismatch). `username` é
- * quem editou, para o histórico.
+ * quem editou, para o histórico. `create` são os itens do valor cujas notas devem nascer junto; o link
+ * final de cada uma toma o lugar do item.
  */
 export function editProperty(
   vault: VaultConfig,
-  input: { path: string; key: string; value: unknown; expected: unknown; confirm: boolean; username?: string },
+  input: { path: string; key: string; value: unknown; expected: unknown; confirm: boolean; username?: string; create?: NoteRequest[] },
 ): Promise<EditedProperty> {
   // A nota de uma troca que lançou com o disco já mudado: nada mais se grava, só se relê a linha, e
   // qualquer erro daí em diante leva a nota, para a rota pedir o build.
   let failed: string | null = null
-  return withVaultLock(vault.slug, async () => {
+  const create = input.create ?? []
+  let plans: PlannedNote[] = []
+  // As notas do plano já no disco, e o valor também: a partir daí elas ficam.
+  let written: Awaited<ReturnType<typeof writePlanned>> | null = null
+  let landed = false
+
+  const edit = async (): Promise<EditedProperty> => {
     const { key } = input
+    if (create.length > 0 && vault.createNotes !== true) throw createRefusals.disabled()
     if (!safePagePath(input.path)) throw new PropertyError(400, 'Caminho inválido')
     if (isInCommentsFolder(input.path)) throw notFound()
 
     const ig = loadVaultIgnore(vault.path)
     // Uma vez por requisição, antes de tocar a nota: o 503 de configuração ilegível sai aqui.
-    const general = renderContext(vault, ig, await readPropertyConfig(vault.path))
+    const config = await readPropertyConfig(vault.path)
+    let general = renderContext(vault, ig, config)
+    // Grava as notas do plano, uma vez só, por mais tentativas que a edição faça. Os links passam a se
+    // resolver com elas.
+    const writeNotes = async (): Promise<void> => {
+      if (written || plans.length === 0) return
+      written = await writePlanned(vault, plans, input.username)
+      general = renderContext(vault, ig, config)
+    }
+    const created = () => plans.map(p => p.path)
     // As bases do último build, com que o build casa as entradas de `bases`.
     const allBases = getBases(vault.slug).map(b => b.path)
     // O valor que a tentativa anterior tentou gravar, e a linha de antes dela.
@@ -346,7 +401,7 @@ export function editProperty(
       // mudou logo depois), ou o mesmo valor posto por outro: conta como gravado.
       if (tried && !current.mismatch && sameJson(tried.value, current.value)) {
         if (vault.manageProperties === true) await appendNewOptions(vault, view, key, tried.before, tried.value)
-        return { property: current, notePath, wrote: true }
+        return { property: current, notePath, wrote: true, created: created() }
       }
       if (failed !== null || attempt === MAX_EDIT_ATTEMPTS) {
         throw new PropertyError(409, 'A nota mudou enquanto era gravada', { property: current })
@@ -376,13 +431,31 @@ export function editProperty(
         }
         throw new PropertyError(400, valid.error)
       }
-      const { value } = valid
+      let { value } = valid
       // Um valor que cita imagem do vault não se grava, em qualquer tipo e formato: inteiro ele
       // travaria a linha, e um embed no meio do texto vira imagem na saída do DataviewJS
       // (`valueCitesImage`).
       if (valueCitesImage(value)) throw new PropertyError(400, IMAGE_VALUE_ERROR)
 
-      if (!current.mismatch && sameJson(value, current.value)) return { property: current, notePath, wrote: false }
+      const unchanged = () => !current.mismatch && sameJson(value, current.value)
+      if (!unchanged() && exceedsLimit(view, key, current, value)) {
+        throw new PropertyError(400, 'Esta relação aceita uma página só', { code: 'relation-limit' })
+      }
+      if (create.length > 0) {
+        if (plans.length === 0) plans = await planCreate(vault, ig, view, config, key, current, value, create)
+        const links = new Map(plans.map(p => [p.item, p.link]))
+        const linked = validateEditValue(current.type, (value as string[]).map(item => links.get(item) ?? item))
+        if (!linked.ok) throw new PropertyError(400, linked.error)
+        value = linked.value
+        if (valueCitesImage(value)) throw new PropertyError(400, IMAGE_VALUE_ERROR)
+      }
+
+      if (unchanged()) {
+        // O link já estava no valor, morto: só a nota faltava.
+        await writeNotes()
+        const property = written ? toPageProperty(key, data[key], { ...general, view }) : current
+        return { property, notePath, wrote: written !== null, created: created() }
+      }
 
       const edited = missing
         ? insertFrontmatterKey(text, key, { type: current.type, value }, insertionAfter(view.order, fileKeys(text), key))
@@ -407,6 +480,7 @@ export function editProperty(
         if (sorted.ok) output = sorted.text
       }
 
+      await writeNotes()
       const abs = file.abs
       const content = Buffer.from(output, 'utf8')
       const meta = { source: 'app', username: input.username } as const
@@ -425,6 +499,7 @@ export function editProperty(
         tried = { value, before: current }
         continue
       }
+      landed = true
 
       // O disco já mudou: qualquer erro daqui em diante leva a nota, para a rota pedir o build.
       try {
@@ -435,12 +510,20 @@ export function editProperty(
         if (!reread.ok || !Object.hasOwn(reread.data, key)) {
           throw new Error('a nota mudou logo depois da gravação')
         }
-        const property = toPageProperty(key, reread.data[key], ctx)
+        const property = toPageProperty(key, reread.data[key], { ...general, view })
         if (vault.manageProperties === true) await appendNewOptions(vault, view, key, current, value)
-        return { property, notePath, wrote: true }
+        return { property, notePath, wrote: true, created: created() }
       } catch (e) {
-        throw markWrote(typeof e === 'object' && e !== null ? e : new Error(String(e)), notePath)
+        throw markWrote(typeof e === 'object' && e !== null ? e : new Error(String(e)), notePath, created())
       }
+    }
+  }
+
+  return withVaultLock(vault.slug, async () => {
+    try {
+      return await edit()
+    } catch (e) {
+      throw written && !landed ? withLeftover(e, await written.undo()) : e
     }
   }).catch((e: unknown) => {
     throw failed === null ? e : markWrote(e, failed)

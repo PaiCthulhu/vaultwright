@@ -6,6 +6,7 @@ import { changeBaseConfig, readBaseConfig, type ConfigChange } from '@/lib/prope
 import { yamlString } from '@/lib/frontmatter-edit'
 import { runRebuild } from '@/lib/rebuild'
 import { isValidOptionName } from '@/builder/vaultwright'
+import { parseRelationSetting } from '@/lib/relation-target'
 import { isChipColor } from '@/lib/property-color'
 import { validCustom } from '@/lib/custom-color'
 import { nfc } from '@/lib/nfc'
@@ -25,8 +26,8 @@ const keyText = (v: unknown): v is string => typeof v === 'string' && v !== '' &
 // 10.000 caracteres.
 const optionText = (v: unknown): v is string => typeof v === 'string' && isValidOptionName(nfc(v.trim()))
 
-// A mudança do corpo, conferida campo a campo: a visibilidade de uma chave, a ordem da base, e
-// criar, reordenar e colorir opções.
+// A mudança do corpo, conferida campo a campo: a visibilidade de uma chave, a ordem da base, o alvo e
+// o limite de uma relação, e criar, reordenar e colorir opções.
 function parseChange(raw: unknown): ConfigChange | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const c = raw as Record<string, unknown>
@@ -58,6 +59,11 @@ function parseChange(raw: unknown): ConfigChange | null {
     if (c.order.length === 0 || c.order.length > MAX_ORDER_KEYS || !c.order.every(keyText)) return null
     return { kind: 'order', order: c.order }
   }
+  if (c.kind === 'relation') {
+    const { kind, key, ...rest } = c
+    const setting = parseRelationSetting(rest)
+    return keyText(key) && setting ? { kind, key, ...setting } : null
+  }
   if (c.kind !== 'visibility' || !onlyFields(c, ['kind', 'key', 'visibility'])) return null
   if (!keyText(c.key)) return null
   if (typeof c.visibility !== 'string' || !VISIBILITIES.has(c.visibility)) return null
@@ -71,6 +77,8 @@ function describeChange(c: ConfigChange): string {
       return `visibility ${yamlString(c.key)} ${yamlString(c.visibility)}`
     case 'order':
       return `order ${c.order.map(yamlString).join(' ')}`
+    case 'relation':
+      return `relation ${yamlString(c.key)} ${yamlString(c.target)}${c.limit === 1 ? ' limit 1' : ''}`
     case 'create-option':
       return `create-option ${yamlString(c.key)} ${yamlString(c.name)}`
     case 'order-options':

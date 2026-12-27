@@ -737,6 +737,36 @@ describe('toPageProperty — relation', () => {
     expect(r.relation).toBe(true)
   })
 
+  it('limit: 1 depois de relation, só numa relação com limite', () => {
+    const base = 'Notes/My Base.base'
+    const vw = parseVaultwrightProperties(JSON.stringify({
+      version: 2,
+      properties: { related: { relation: 'Games' } },
+      bases: { [base]: { properties: {
+        places: { relation: 'World/Places.base', limit: 1, visibility: 'hide' },
+        related: { limit: 1 },
+        free: { relation: 'Games' },
+        plain: { limit: 1 },
+        multi: { format: 'multi-select', relation: 'Games', limit: 1 },
+      } } },
+    }))!
+    const config: PropertyConfig = {
+      ...EMPTY_PROPERTY_CONFIG, ...vw, types: new Map([['places', 'multitext' as PropertyType]]),
+    }
+    const { ctx } = makeCtx(config)
+    const view = baseView(config, base, [base])
+    const row = (key: string, raw: unknown) => toPageProperty(key, raw, { ...ctx, view })
+    expect(Object.keys(row('places', ['[[X]]']))).toStrictEqual(['key', 'type', 'value', 'html', 'relation', 'limit', 'visibility'])
+    expect(row('places', ['[[X]]']).limit).toBe(1)
+    expect(row('related', ['[[X]]']).limit).toBe(1)
+    // Sem limite, sem relação, com outro formato, com mismatch, objeto e nota sem base: sem a chave.
+    expect(row('free', ['a'])).toMatchObject({ relation: true })
+    for (const r of [
+      row('free', ['a']), row('plain', ['a']), row('multi', ['a']), row('related', 'texto'), row('places', '[[X]]'),
+      row('places', [{ a: 1 }]), toPageProperty('related', ['a'], ctx),
+    ]) expect(Object.hasOwn(r, 'limit')).toBe(false)
+  })
+
   it('lista sem relation no config: sem a chave', () => {
     expect(Object.keys(one('related', ['a']))).not.toContain('relation')
   })

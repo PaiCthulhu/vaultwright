@@ -624,3 +624,29 @@ describe('trocar o formato é idempotente na nota (Continuar depois de uma queda
     expect(keepsSeconds(new Date('2024-01-05T10:30:45Z'), '2024-01-05T10:30:45')).toBe(false)
   })
 })
+
+describe('convertValue: relação', () => {
+  const links = new Map([['a', '[[A]]'], ['silva, ana', '[[Silva, Ana]]']])
+  const to = (type: PropertyType, value: PropertyValue, format?: 'select' | 'text') =>
+    convertValue({ type, value, format }, 'relation', links)
+
+  it('o link fica, o texto do mapa vira o link dele (NFC, sem caixa) e o resto fica solto; nada se perde', () => {
+    expect(to('multitext', ['[[B|b]]', ' A ', 'x'])).toEqual({ value: ['[[B|b]]', '[[A]]', 'x'], lost: false })
+    expect(to('multitext', ['[[A]]', 'a', 'A'])).toEqual({ value: ['[[A]]'], lost: false })
+  })
+  it('texto se separa por vírgula; de seleção é um item só', () => {
+    expect(to('text', 'a, x, [[Silva, Ana]]')).toEqual({ value: ['[[A]]', 'x', '[[Silva, Ana]]'], lost: false })
+    expect(to('text', 'Silva, Ana', 'select')).toEqual({ value: ['[[Silva, Ana]]'], lost: false })
+  })
+  it('vazio é a lista vazia; sem mapa, só separa', () => {
+    expect(to('text', null)).toEqual({ value: [], lost: false })
+    expect(convertValue({ type: 'text', value: 'a, b' }, 'relation')).toEqual({ value: ['a', 'b'], lost: false })
+  })
+  it('o texto inteiro que é o nome de uma nota não se parte; o de duas (null) fica um item solto', () => {
+    const names = new Map([['silva, ana', '[[Silva, Ana]]'], ['silva', '[[Silva]]'], ['lima, bia', null]])
+    const from = (value: string) => convertValue({ type: 'text', value }, 'relation', names).value
+    expect(from(' SILVA, Ana ')).toEqual(['[[Silva, Ana]]'])
+    expect(from('Lima, Bia')).toEqual(['Lima, Bia'])
+    expect(from('Silva, Ana, Bob')).toEqual(['[[Silva]]', 'Ana', 'Bob'])
+  })
+})

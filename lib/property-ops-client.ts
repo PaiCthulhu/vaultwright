@@ -6,6 +6,7 @@ import type { OpPreview, PropertyOp } from '@/lib/property-ops'
 import type { OpStatusReply } from '@/lib/property-ops-api'
 import type { UndoPreview } from '@/lib/property-undo'
 import type { BaseConfigJson, BaseConfigState, ConfigChange, OptionItem } from '@/lib/property-config'
+import type { RelationSetting } from '@/lib/relation-target'
 import { isChipColor } from '@/lib/property-color'
 import { withBusyRetry, type BusyOptions } from '@/lib/retry-busy'
 
@@ -88,6 +89,7 @@ function opOf(v: unknown): PropertyOp | null {
   if (option && !isText(v.option)) return null
   if ((v.kind === 'rename' || v.kind === 'rename-option') && !isText(v.to)) return null
   if ((v.kind === 'create' || v.kind === 'retype') && !isText(v.format)) return null
+  if (v.relation !== undefined && !(isObject(v.relation) && isText(v.relation.target))) return null
   return v as unknown as PropertyOp
 }
 
@@ -110,7 +112,7 @@ export function isUndoPreview(v: unknown): v is UndoPreviewReply {
 }
 
 // Os validadores aceitam a resposta de um servidor de antes destes campos (`written`, `failing`,
-// `left`, `options`); quem preenche o que falta é a normalização, depois de validar.
+// `left`, `options`, `relationTargets`, `relations`); quem preenche o que falta é a normalização, depois de validar.
 export function isOpStatus(v: unknown): v is OpStatusReply {
   return isObject(v) && typeof v.state === 'string' && STATES.has(v.state) && isCount(v.done) &&
     optionalCount(v.written) && isCount(v.total) && (v.base === undefined || typeof v.base === 'string') && (v.id === undefined || typeof v.id === 'string') &&
@@ -128,11 +130,14 @@ export function isOpPreview(v: unknown): v is OpPreview {
     optionalCount(v.failing) && optionalCount(v.left) && optionalCount(v.kept) && optionalFlag(v.dropsSettings) &&
     Array.isArray(v.skipped) && v.skipped.every(s => isObject(s) && typeof s.reason === 'string' && isCount(s.count)) &&
     Array.isArray(v.warnings) && v.warnings.every(w => typeof w === 'string') &&
+    (v.relation === undefined || (isObject(v.relation) && [v.relation.links, v.relation.linked, v.relation.loose].every(isCount))) &&
     (v.refusal === undefined || (isObject(v.refusal) && typeof v.refusal.code === 'string'))
 }
 
+const isTexts = (v: unknown): v is string[] => Array.isArray(v) && v.every(isText)
+
 const isBaseJson = (v: unknown): v is BaseConfigJson =>
-  isObject(v) && Array.isArray(v.order) && v.order.every(k => typeof k === 'string') && isObject(v.properties)
+  isObject(v) && isTexts(v.order) && isObject(v.properties)
 
 const isOptionItem = (v: unknown): v is OptionItem =>
   isObject(v) && typeof v.name === 'string' && typeof v.declared === 'boolean' &&
@@ -143,15 +148,22 @@ const isOptionItem = (v: unknown): v is OptionItem =>
 const isOptionLists = (v: unknown): v is Record<string, OptionItem[]> =>
   isObject(v) && Object.values(v).every(list => Array.isArray(list) && list.every(isOptionItem))
 
+const isRelationSetting = (v: unknown): v is RelationSetting =>
+  isObject(v) && isText(v.target) && (v.limit === undefined || v.limit === 1)
+
 export function isBaseConfigState(v: unknown): v is BaseConfigState {
   return isObject(v) && typeof v.version === 'string' && isBaseJson(v.base) && isObject(v.uses) &&
     isObject(v.locks) && isObject(v.otherBase) && typeof v.orphan === 'boolean' &&
     (v.options === undefined || isOptionLists(v.options)) &&
+    (v.relationTargets === undefined ||
+      (isObject(v.relationTargets) && isTexts(v.relationTargets.bases) && isTexts(v.relationTargets.folders))) &&
+    (v.relations === undefined || (isObject(v.relations) && Object.values(v.relations).every(isRelationSetting))) &&
     (v.optionLocks === undefined || (isObject(v.optionLocks) && Object.values(v.optionLocks).every(c => typeof c === 'string')))
 }
 
 // O que um servidor de antes não manda: `written` é o `done` (o progresso era o das gravadas),
-// `failing` é 0, e sem `options` nenhuma chave tem lista.
+// `failing` é 0, sem `options` nenhuma chave tem lista, e sem `relationTargets` não há alvo a oferecer,
+// e sem `relations` não se sabe o alvo atual.
 // Um `op` sem a forma de um pedido sai do estado, que vale sem ele. Também para o estado que a página
 // traz do servidor, que não passa pelas chamadas daqui.
 export function statusOf(s: OpStatusReply): OpStatusReply {
@@ -165,7 +177,8 @@ const undoPreviewOf = (p: UndoPreviewReply): UndoPreviewReply => {
   return { ...rest, op: opOf(p.op), ...(refusal && { refusal: { code: refusal.code, ...(blockedBy && { blockedBy }) } }) }
 }
 const previewOf = (p: OpPreview): OpPreview => (isCount(p.failing) ? p : { ...p, failing: 0 })
-const configOf = (c: BaseConfigState): BaseConfigState => (c.options === undefined ? { ...c, options: {} } : c)
+const configOf = (c: BaseConfigState): BaseConfigState =>
+  ({ ...c, options: c.options ?? {}, relationTargets: c.relationTargets ?? { bases: [], folders: [] }, relations: c.relations ?? {} })
 
 // `undo`: a resposta fala de um desfazer (traz `undoOf`).
 function errorKey(status: number, code: string | undefined, undo: boolean): string {

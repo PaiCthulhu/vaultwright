@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
+import { selectFirstPages } from '@/builder/first-pages'
+import { MAX_CREATE } from '@/lib/note-create'
 import { EventEmitter } from 'events'
 import {
   runRebuild, getBuildState, onRebuildRequested, setRebuildRest, restFor, REBUILD_TIMEOUT_MS, REST_MIN_MS, type RebuildResult,
@@ -151,6 +153,22 @@ describe('runRebuild', () => {
     expect(s.calls[0].args.slice(-6)).toEqual(['--first', 'Pasta/A b', '--first', 'X', '--vault', 'f1'])
     s.finish(0)
     await a
+  })
+
+  it('a nota editada e o máximo de notas criadas com ela cabem na frente, até o builder', async () => {
+    const first = Array.from({ length: MAX_CREATE + 1 }, (_, i) => `N${i}`)
+    const s = makeSpawn()
+    const a = runRebuild('f3', { spawnFn: s.spawnFn, first })
+    expect(s.calls[0].args.filter((_, i, args) => args[i - 1] === '--first')).toEqual(first)
+    // Juntados num build extra também.
+    await runRebuild('f3', { spawnFn: s.spawnFn, first: [...first, 'Outra'] })
+    expect(getBuildState('f3').first).toEqual(first)
+    expect(selectFirstPages(first, first.map(path => ({ path, t: 0 })), null)).toEqual(first)
+    s.finish(0)
+    await a
+    await tick()
+    s.finish(1)
+    await tick()
   })
 
   it('first dos pedidos juntados vai para o build extra, sem repetir', async () => {

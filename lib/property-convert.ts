@@ -1,13 +1,20 @@
 import type { PropertyType, PropertyValue } from '@/builder/types'
 import type { PropertyFormat } from '@/builder/vaultwright'
 import { foldKey } from './nfc'
+import { isNoteItem } from './wikilink-label'
 
 // Conversão do valor de uma propriedade quando o formato dela muda (texto → número, lista →
 // seleção, …). Puro, sem Node: roda no servidor e no navegador. `lost` avisa que a conversão
 // joga informação fora (um item da lista, a hora, um texto que não é número); um valor vazio
 // nunca perde nada.
 
-export type CreatableFormat = Exclude<PropertyFormat, 'relation'>
+export type CreatableFormat = PropertyFormat
+
+/**
+ * Os nomes das notas que uma relação aceita, pelo `foldKey` do nome aparado: o link da nota, ou null
+ * no nome que não leva a uma só, cujo texto fica solto.
+ */
+export type NoteNames = ReadonlyMap<string, string | null>
 
 export interface ConvertResult {
   value: PropertyValue
@@ -49,11 +56,13 @@ const FALSE_TEXTS = new Set(['false', 'não', 'nao', 'no', '0'])
 
 /**
  * `from.format` é o formato de partida: só um texto (`text`, ou sem formato) se separa por vírgula
- * ao virar seleção múltipla; de `select`, `url`, `email` e `phone` o valor vira um item só.
+ * ao virar seleção múltipla ou relação; de `select`, `url`, `email` e `phone` o valor vira um item só.
+ * `links`, só para relação: ver `NoteNames`.
  */
 export function convertValue(
   from: { type: PropertyType; value: PropertyValue; format?: PropertyFormat },
   to: CreatableFormat,
+  links?: NoteNames,
 ): ConvertResult {
   const src = readSource(from.type, from.value)
   if (src.kind === 'empty') return { value: emptyOf(to), lost: false }
@@ -68,6 +77,8 @@ export function convertValue(
       return toSelect(src)
     case 'multi-select':
       return toMultiSelect(src, from.format !== undefined && from.format !== 'text')
+    case 'relation':
+      return { value: unique(relationItems(from, links).map(i => (isNoteItem(i) ? i : links?.get(foldKey(i)) ?? i))), lost: false }
     case 'number':
       return toNumber(src)
     case 'date':
@@ -81,7 +92,7 @@ export function convertValue(
 
 function emptyOf(to: CreatableFormat): PropertyValue {
   if (to === 'checkbox') return false
-  if (to === 'multi-select') return []
+  if (to === 'multi-select' || to === 'relation') return []
   return null
 }
 
@@ -165,6 +176,19 @@ function toMultiSelect(src: Source, single: boolean): ConvertResult {
     .map(i => i.trim())
     .filter(i => i !== '')
   return { value: unique(items), lost: false }
+}
+
+/**
+ * Os itens de um valor ao virar relação, antes de os textos virarem links: os da seleção múltipla,
+ * menos o texto que, inteiro, é o nome de uma nota (`Silva, Ana`), que não se parte nas vírgulas. Só
+ * o texto inteiro: `Silva, Ana, Bob` se separa em todas elas.
+ */
+export function relationItems(from: { type: PropertyType; value: PropertyValue; format?: PropertyFormat }, links?: NoteNames): string[] {
+  const src = readSource(from.type, from.value)
+  if (src.kind === 'empty' || src.kind === 'bad') return []
+  const single = from.format !== undefined && from.format !== 'text'
+  const whole = src.kind !== 'list' && links?.has(foldKey(oneLine(shownText(src)))) === true
+  return toMultiSelect(src, single || whole).value as string[]
 }
 
 /** Separa por vírgula, menos a vírgula dentro de um wikilink fechado (`[[Silva, Ana]]`). */

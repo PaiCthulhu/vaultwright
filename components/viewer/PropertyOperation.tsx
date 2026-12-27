@@ -10,8 +10,9 @@ import { useI18n } from '@/components/i18n/I18nProvider'
 import { useBusyOptions } from '@/components/shared/useBusyOptions'
 import { useUnmountSignal } from '@/components/shared/useUnmountSignal'
 import {
-  MAX_LISTED, MAX_PATH, UndoConfirm, UndoResult, abandonText, clip, remainingLines, undoSpec, undoStatusText, undoWhat, undoableId,
+  MAX_LISTED, MAX_PATH, UndoConfirm, UndoResult, abandonText, clip, dropsText, remainingLines, undoSpec, undoStatusText, undoWhat, undoableId,
 } from '@/components/viewer/UndoOperation'
+import { expectPageChange } from '@/components/viewer/page-change'
 import { onUndoRequest } from '@/components/viewer/undo-request'
 import type { CreatableFormat, FailureCode, OpPreview, OpStatus, PropertyOp } from '@/lib/property-ops'
 import type { OpStatusReply } from '@/lib/property-ops-api'
@@ -25,15 +26,15 @@ import { foldKey } from '@/lib/nfc'
 
 type TFunc = (key: string, vars?: Record<string, string | number>) => string
 
-/** Os formatos que o menu e o "+ Adicionar" oferecem, na ordem da tela. Relação não se escolhe. */
+/** Os formatos que o menu e o "+ Adicionar" oferecem, na ordem da tela. Relação pede o alvo antes. */
 export const CREATABLE_FORMATS: readonly CreatableFormat[] = [
-  'text', 'number', 'select', 'multi-select', 'date', 'datetime', 'checkbox', 'url', 'email', 'phone',
+  'text', 'number', 'select', 'multi-select', 'date', 'datetime', 'checkbox', 'url', 'email', 'phone', 'relation',
 ]
 
 const REFUSALS = new Set([
   'name', 'reserved', 'exists', 'filter', 'protected', 'readonly', 'title-property', 'nested', 'other-base',
   'other-type', 'unsupported-base', 'orphan', 'pending', 'running', 'disabled', 'option',
-  'not-undoable', 'not-latest',
+  'not-undoable', 'not-latest', 'target',
 ])
 // Os códigos de `FailureCode` que a faixa traduz (`propertyOps.failure.<código>`); um dicionário
 // completo é provado por teste contra `FAILURE_MESSAGES`.
@@ -60,7 +61,8 @@ const OPTION_REFUSALS: Record<string, string> = {
 export function refusalText(t: TFunc, code: string, detail?: string, option = false): string {
   const text = option && Object.hasOwn(OPTION_REFUSALS, code) ? t(OPTION_REFUSALS[code])
     : REFUSALS.has(code) ? t('propertyOps.refusal.' + code) : t('propertyOps.error.refused')
-  return detail ? `${text}: ${detail}` : text
+  // O detalhe de `target` vem do servidor em pt-BR e só repete o que o texto já diz.
+  return detail && code !== 'target' ? `${text}: ${detail}` : text
 }
 
 /**
@@ -105,6 +107,13 @@ export function operationBlock(status: OpStatus | null): string | null {
   if (status?.state === 'incomplete') return 'propertyOps.refusal.pending'
   return null
 }
+
+const countText = (t: TFunc, key: string, n: number): string => t('propertyOps.confirm.' + key + (n === 1 ? 'One' : 'Many'), { n })
+
+/** O que a troca para relação faz com os itens de agora: já são links, viram link, ficam texto solto. */
+const relationText = (t: TFunc, r: NonNullable<OpPreview['relation']>): string => t('propertyOps.confirm.relation', {
+  links: countText(t, 'links', r.links), linked: countText(t, 'linked', r.linked), loose: countText(t, 'loose', r.loose),
+})
 
 // ─── Estado da operação e da configuração da base ────────────────────────────
 
@@ -158,6 +167,12 @@ export function useBaseOps(slug: string, manage: { base: string; operation?: OpS
   const running = status?.state === 'running'
   if (running && !follow) setFollow(true)
 
+  // A operação que esta aba acompanha terminou ou parou: o build que mostra o resultado vem aí.
+  const ended = follow && status && !running ? JSON.stringify([status.id ?? null, status.state]) : null
+  useEffect(() => {
+    if (ended !== null) expectPageChange()
+  }, [ended])
+
   const enabled = manage !== undefined
   const [watchError, setWatchError] = useState<string | null>(null)
   useEffect(() => {
@@ -197,6 +212,8 @@ export function useBaseOps(slug: string, manage: { base: string; operation?: OpS
     if (!current) return IDLE_FAILURE
     const opts = retry()
     const r = await patchBaseConfig(slug, base, current.version, change, opts)
+    // Gravou, ou ficou sem resposta e pode ter gravado: o build que a mudança pediu vem aí.
+    if (r.ok || r.status === 0) expectPageChange()
     // O bloco saiu da tela durante a espera: nada vai para o estado, e quem pediu não tem o que
     // desfazer numa tela que já sumiu.
     if (opts.signal.aborted) return null
@@ -253,6 +270,8 @@ export interface FlowSpec<P extends AnyPreview = OpPreview> {
   preview?: (busy: BusyOptions) => Promise<OpsResult<P>>
   /** As linhas de contas da confirmação, no lugar das de uma operação. */
   lines?: (preview: OpPreview) => string[]
+  /** Ao continuar um desfazer: a operação que ele desfaz (o aviso dos ajustes que saem depende dela). */
+  undoneOp?: PropertyOp
   note?: string
   /** Sem prévia, a nota vem de uma leitura (Abandonar: quantas notas ficam); enquanto lê, "Conferindo". */
   loadNote?: (busy: BusyOptions) => Promise<string>
@@ -271,11 +290,12 @@ export interface FlowSpec<P extends AnyPreview = OpPreview> {
 /**
  * A prévia e o início de uma operação de estrutura da base, para `useOpFlow`: o menu da propriedade
  * (renomear, tipo, duplicar, excluir) e a edição de uma opção (renomear e excluir a opção, cujas
- * recusas falam da opção).
+ * recusas falam da opção). `note`: uma linha a mais na confirmação (o alvo de uma relação).
  */
-export function opFlowSpec(ops: BaseOps, op: PropertyOp, title: string): FlowSpec {
+export function opFlowSpec(ops: BaseOps, op: PropertyOp, title: string, note?: string): FlowSpec {
   return {
     title,
+    note,
     option: isOptionOp(op),
     preview: busy => previewOp(ops.slug, ops.base, op, busy),
     start: (lost, busy) => startOp(ops.slug, ops.base, op, lost, busy),
@@ -438,11 +458,12 @@ export function OpConfirm({ flow, onConfirm, onCancel }: { flow: Flow; onConfirm
       {p && flow.spec.lines ? (
         <ul className="vault-prop-op-counts">
           {flow.spec.lines(p).map(line => <li key={line}>{line}</li>)}
-          {p.dropsSettings ? <li className="vault-prop-op-lost">{t('propertyOps.undo.drops')}</li> : null}
+          {p.dropsSettings ? <li className="vault-prop-op-lost">{dropsText(t, 'drops', flow.spec.undoneOp)}</li> : null}
         </ul>
       ) : p ? (
         <ul className="vault-prop-op-counts">
           <li>{t('propertyOps.confirm.changed', { changed: p.changed, total: p.total })}</li>
+          {p.relation ? <li>{relationText(t, p.relation)}</li> : null}
           {p.lost > 0 ? <li className="vault-prop-op-lost">{t('propertyOps.confirm.lost', { n: p.lost })}</li> : null}
           {p.failing > 0 ? <li>{t('propertyOps.confirm.failing', { n: p.failing })}</li> : null}
           {p.skipped.filter(s => s.count > 0 && SKIPPED.has(s.reason)).map(s => (
@@ -678,6 +699,7 @@ export function PropertyOperation({ ops }: { ops: BaseOps }) {
     title: t(undoing ? 'propertyOps.undo.continue' : 'propertyOps.confirm.continue'),
     ...(undoing && {
       lines: p => remainingLines(t, p),
+      undoneOp: s.op,
       failure: f => (f.code === 'not-undoable' ? t('propertyOps.undo.noRecord') : undefined),
     }),
     // A recusa de um renomear opção (o nome novo virou opção enquanto parada) fala da opção.

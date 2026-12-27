@@ -14,10 +14,11 @@ vi.mock('@/lib/auth', () => ({
 
 let mockComments: boolean | undefined = true
 let mockManage: boolean | undefined
+let mockCreate: boolean | undefined
 vi.mock('@/lib/vault-config', () => ({
   getVaultBySlug: (slug: string) =>
     slug === 'v'
-      ? { slug: 'v', path: path.join(tmp, 'vault'), homePage: 'Notas/Minha Nota', comments: mockComments, manageProperties: mockManage }
+      ? { slug: 'v', path: path.join(tmp, 'vault'), homePage: 'Notas/Minha Nota', comments: mockComments, manageProperties: mockManage, createNotes: mockCreate }
       : undefined,
 }))
 
@@ -182,6 +183,34 @@ describe('página do vault: quem edita propriedades', () => {
     mockUser = { id: 2, is_admin: 0 }
     mockLevel = 'reader'
     expect((await render()).canEditProperties).toBe(false)
+  })
+})
+
+describe('página do vault: quem cria notas pela relação', () => {
+  afterEach(() => {
+    mockCreate = undefined
+  })
+
+  it('editor e admin num vault com createNotes recebem canCreateNotes, fora do page e sem mexer na versão', async () => {
+    mockCreate = true
+    for (const [admin, level] of [[1, null], [0, 'editor']] as const) {
+      mockUser = { id: 2, is_admin: admin }
+      mockLevel = level
+      const props = await render()
+      expect(props.canCreateNotes).toBe(true)
+      expect(Object.keys(props.page as object)).not.toContain('canCreateNotes')
+      expect(props.pageVersion).toBe(currentPageVersion('v', 'Notas/Minha Nota'))
+    }
+  })
+
+  it('leitor, e editor num vault sem createNotes, não recebem', async () => {
+    mockCreate = true
+    mockUser = { id: 2, is_admin: 0 }
+    mockLevel = 'reader'
+    expect((await render()).canCreateNotes).toBe(false)
+    mockCreate = undefined
+    mockLevel = 'editor'
+    expect((await render()).canCreateNotes).toBe(false)
   })
 })
 

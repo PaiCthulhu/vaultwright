@@ -10,6 +10,7 @@ const STATUS = { state: 'running', base: 'Notes/My Base.base', op: { kind: 'dele
 const PREVIEW = { total: 4, changed: 4, lost: 2, outside: 0, failing: 0, skipped: [], warnings: [] }
 const CONFIG = {
   version: 'abc', base: { order: [], properties: {} }, uses: {}, locks: {}, otherBase: {}, orphan: false, options: {},
+  relationTargets: { bases: [], folders: [] }, relations: {},
 }
 
 function mockFetch(...answers: [number, unknown][]) {
@@ -547,5 +548,35 @@ describe('desfazer', () => {
     const bad = [{ undoOf: 1 }, { undoable: 'sim' }, { back: '1' }, { kept: null }, { keptNotes: [1] }, { files: [{ file: 'base' }] }, { deleted: [] }, { abandoned: 'sim' }, { preparing: 1 }]
     mockFetch(...bad.map(b => [200, { ...STATUS, ...b }] as [number, unknown]))
     for (const b of bad) expect(await fetchOperation('v'), JSON.stringify(b)).toMatchObject({ ok: false })
+  })
+})
+
+describe('relação', () => {
+  it('relationTargets: listas de texto passam, a falta vira vazio, outra forma é erro genérico', async () => {
+    const targets = { bases: ['World/Places.base'], folders: ['World'] }
+    mockFetch([200, { ...CONFIG, relationTargets: targets }], [200, { ...CONFIG, relationTargets: undefined }],
+      [200, { ...CONFIG, relationTargets: { bases: [1], folders: [] } }], [200, { ...CONFIG, relationTargets: { bases: [] } }])
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: true, data: { relationTargets: targets } })
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: true, data: { relationTargets: { bases: [], folders: [] } } })
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false })
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false })
+  })
+
+  it('relations: alvo e limite passam, a falta vira vazio, outra forma é erro genérico', async () => {
+    const relations = { place: { target: 'World', limit: 1 }, broad: { target: 'Zoo' } }
+    mockFetch([200, { ...CONFIG, relations }], [200, { ...CONFIG, relations: undefined }],
+      [200, { ...CONFIG, relations: { place: { target: 1 } } }], [200, { ...CONFIG, relations: { place: { target: 'World', limit: 2 } } }])
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: true, data: { relations } })
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: true, data: { relations: {} } })
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false })
+    expect(await fetchBaseConfig('v', 'b.base')).toMatchObject({ ok: false })
+  })
+
+  it('prévia com os três números; outra forma é erro genérico', async () => {
+    const op = { kind: 'retype', key: 'x', format: 'relation', relation: { target: 'World' } } as const
+    const relation = { links: 1, linked: 2, loose: 3 }
+    mockFetch([200, { ...PREVIEW, relation }], [200, { ...PREVIEW, relation: { links: 1 } }])
+    expect(await previewOp('v', 'b.base', op)).toEqual({ ok: true, data: { ...PREVIEW, relation } })
+    expect(await previewOp('v', 'b.base', op)).toMatchObject({ ok: false })
   })
 })

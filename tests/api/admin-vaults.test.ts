@@ -109,6 +109,35 @@ describe('flag comments do vault', () => {
   })
 })
 
+describe('flag createNotes do vault', () => {
+  it('PATCH grava true e, com false, tira a chave do JSON', async () => {
+    expect((await patch({ createNotes: true })).status).toBe(200)
+    expect(readVaults()[0].createNotes).toBe(true)
+    await patch({ name: 'Outro' })
+    expect(readVaults()[0].createNotes).toBe(true)
+    expect((await patch({ createNotes: false })).status).toBe(200)
+    expect('createNotes' in readVaults()[0]).toBe(false)
+  })
+
+  it('PATCH e POST recusam o que não é booleano, sem gravar nada', async () => {
+    const before = fs.readFileSync(configFile, 'utf-8')
+    for (const value of ['true', 1, null]) {
+      for (const res of [await patch({ createNotes: value, name: 'Outro' }), await POST(req({ name: 'Ruim', path: vaultDir, createNotes: value }))]) {
+        expect(res.status).toBe(400)
+        expect((await res.json()).error).toBe('createNotes deve ser booleano')
+      }
+    }
+    expect(fs.readFileSync(configFile, 'utf-8')).toBe(before)
+  })
+
+  it('POST só grava a chave quando ligada', async () => {
+    await POST(req({ name: 'Com', path: vaultDir, createNotes: true }))
+    await POST(req({ name: 'Sem', path: vaultDir, createNotes: false }))
+    expect(readVaults().find(v => v.name === 'Com')?.createNotes).toBe(true)
+    expect('createNotes' in readVaults().find(v => v.name === 'Sem')!).toBe(false)
+  })
+})
+
 describe('flag manageProperties do vault', () => {
   it('PATCH grava manageProperties true e, com false, tira a chave do JSON', async () => {
     let res = await patch({ manageProperties: true })

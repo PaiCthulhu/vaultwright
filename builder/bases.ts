@@ -1,6 +1,6 @@
 import { parseDocument } from 'yaml'
 import { foldKey } from '../lib/nfc'
-import { evalBaseFilter, filterKeys, looseKeys, parseBaseFilter, type BaseNote } from './base-filter'
+import { evalBaseFilter, filterKeys, looseKeys, parseBaseFilter, type BaseNote, type ParsedFilter } from './base-filter'
 import { compareText } from './plugins/properties'
 import type { BaseSummary } from './types'
 
@@ -131,14 +131,19 @@ function resolveOne(file: BaseFile, notes: BaseNote[]): BaseGroup {
   return { ...base, supported: true, notes: accepted.sort(compareText), filterKeys: keys }
 }
 
+/** O filtro global de um `.base`, ou o motivo de o app não o entender. */
+export function parsedFilterOf(text: string | null): ParsedFilter {
+  const read = readBase(text)
+  return read.ok ? parseBaseFilter(own(read.data, 'filters')) : read
+}
+
 /**
  * O filtro global de uma base sobre uma nota só: `null` = não dá para saber (uma nota não lida e um
  * filtro que lê propriedade). Base que o app não entende não aceita nota nenhuma.
  */
 export function baseTester(text: string | null): (note: BaseNote) => boolean | null {
-  const read = readBase(text)
-  const parsed = read.ok ? parseBaseFilter(own(read.data, 'filters')) : undefined
-  return parsed?.ok ? note => evalBaseFilter(parsed.filter, note) : () => false
+  const parsed = parsedFilterOf(text)
+  return parsed.ok ? note => evalBaseFilter(parsed.filter, note) : () => false
 }
 
 /**

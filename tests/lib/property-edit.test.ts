@@ -234,6 +234,12 @@ describe('provisionalRow', () => {
     expect('format' in provisionalRow(row('text', ''), 'x')).toBe(false)
   })
 
+  it('mantém o limit da relação, na ordem do build', () => {
+    const r = provisionalRow(row('multitext', [], { relation: true, limit: 1 }), ['[[A]]'])
+    expect(r.limit).toBe(1)
+    expect(Object.keys(r)).toEqual(['key', 'type', 'value', 'html', 'relation', 'limit'])
+  })
+
   it('chip com cor personalizada válida: só data-color="custom", sem style no HTML', () => {
     const custom = { a: { hex: '#112233', opacity: 40 }, b: { hex: 'x', opacity: 1 } }
     const r = provisionalRow(row('multitext', [], { custom, colors: { b: 'red' } }), ['a', 'b'])

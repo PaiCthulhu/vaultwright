@@ -58,7 +58,8 @@ export interface FileSides {
 export type FileUndo =
   /**
    * `partial`: algo que a operação mudou ficou como está, porque alguém o editou depois.
-   * `dropsSettings`: a chave criada sai com algo que alguém configurou nela depois.
+   * `dropsSettings`: sai algo que alguém configurou depois na chave criada, ou o alvo e o limite de uma
+   * relação trocados depois que o formato dela volta.
    */
   | { kind: 'write'; bytes: Buffer; partial?: true; dropsSettings?: true }
   | { kind: 'remove' }
@@ -86,7 +87,7 @@ function wholeFile(s: FileSides, whole = true): FileUndo | undefined {
 interface Outcome {
   changed: boolean
   edited: boolean
-  /** Saiu com a chave criada algo que alguém configurou nela depois. */
+  /** Saiu algo que alguém configurou depois, com a chave criada ou com o formato que voltou. */
   settings?: boolean
 }
 
@@ -150,6 +151,8 @@ function finish<S extends { bytes: Buffer | null; text: string; bom: boolean }>(
   const bytes = Buffer.from(serializeLike(snap, root), 'utf8')
   return readable(bytes) ? { kind: 'write', bytes, ...(out.edited && { partial: true }), ...(out.settings && { dropsSettings: true }) } : kept('unsafe')
 }
+
+const RELATION_FIELDS = ['relation', 'limit']
 
 /** A chave que a operação criou, se criou alguma. */
 const createdKey = (plan: UndoPlan): string | undefined =>
@@ -494,8 +497,8 @@ class BaseUndo {
     this.out.changed = true
   }
 
-  // O `format` (trocar o tipo) e as `options` da chave do plano; a entrada que a operação criou sai
-  // quando fica vazia.
+  // O `format`, a `relation` e o `limit` (trocar o tipo) e as `options` da chave do plano; a entrada
+  // que a operação criou sai quando fica vazia.
   private undoSettings(): void {
     const { key, kind } = this.plan
     const was = entryOf(this.before.props, key)
@@ -507,10 +510,34 @@ class BaseUndo {
       return
     }
     if (kind === 'retype' && isObject(left[1]) && isObject(now[1])) {
-      undoField('format', isObject(was?.[1]) ? was[1] : undefined, left[1], now[1], this.out)
+      this.undoFormat(isObject(was?.[1]) ? was[1] : undefined, left[1], now[1])
     }
     this.undoOptions(was?.[1], left[1], now[1])
     if (!was && isEmpty(now[1])) this.drop(now[0])
+  }
+
+  // `relation` e `limit` seguem o `format`: voltam com ele, mesmo trocados depois (o alvo sozinho ainda
+  // se leria como relação, e nada estaria desfeito), e ficam quando ele foi trocado depois.
+  private undoFormat(before: JObject | undefined, left: JObject, now: JObject): void {
+    const field = (o: JObject | undefined, name: string) => o && getField(o, name)
+    const moved = (a: JObject | undefined, b: JObject) => RELATION_FIELDS.filter(f => !sameValue(field(a, f), field(b, f)))
+    const was = field(before, 'format')
+    const current = field(now, 'format')
+    if (sameValue(was, field(left, 'format')) && sameValue(current, was)) {
+      // A operação só trocou o alvo: cada campo por si.
+      for (const f of RELATION_FIELDS) undoField(f, before, left, now, this.out)
+      return
+    }
+    if (!sameValue(current, field(left, 'format')) && !sameValue(current, was)) {
+      if (!sameValue(was, field(left, 'format')) || moved(before, left).length > 0) this.edited()
+      return
+    }
+    undoField('format', before, left, now, this.out)
+    for (const f of moved(before, now)) {
+      // Com `now` dos dois lados, o campo volta seja qual for o valor dele.
+      if (!sameValue(field(now, f), field(left, f))) this.out.settings = true
+      undoField(f, before, now, now, this.out)
+    }
   }
 
   // ─── As opções ──────────────────────────────────────────────────────────────

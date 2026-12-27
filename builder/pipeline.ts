@@ -4,6 +4,7 @@ import type { VaultConfig } from '@/types'
 import type { PageMeta, PageComment, CommentThread, PropertyType } from './types'
 import { scanVault, scanCanvases, scanBases, scanImages, noteTime } from './scanner'
 import { loadVaultIgnore } from './vault-ignore'
+import { vaultFolders } from './vault-folders'
 import { extractFrontmatter, extractTags } from './frontmatter'
 import { LinkResolver } from './link-resolver'
 import { ImageHandler } from './image-handler'
@@ -13,6 +14,7 @@ import { buildPageProperties, collectPropertyValues, PROPERTIES_MARKER, type Pro
 import { isNestedObject, loadPropertyConfig, resolvePropertyType } from './property-types'
 import { findKey } from '@/lib/nfc'
 import { collectPropertyRelations } from './property-relations'
+import { collectRelationTargets, createTargetIndex } from './relation-targets'
 import { createBodyRenderer, type BodyRendererContext } from './body-renderer'
 import { placeTitle, resolveTitle } from './page-html'
 import { newSlotNonce } from './dataview-slots'
@@ -324,8 +326,6 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
   // Páginas de notas-filhas, pelo objeto: um canvas com o mesmo caminho de uma filha
   // (`X.md` e `X.canvas`) continua listado.
   const hiddenPages = new Set<PageMeta>()
-  // Notas `.md` listadas (sem abas, comentários nem o que o .viewerignore esconde): os candidatos das relações.
-  const listedNotes: { path: string; title: string }[] = []
   // Páginas das notas listadas, pelo caminho: as linhas de Propriedades do grupo de cada base.
   const listedNotePages = new Map<string, PageMeta>()
   for (let i = 0; i < files.length; i++) {
@@ -333,10 +333,7 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
     process.stdout.write(`\r[${vault.slug}] Processando ${i + 1}/${files.length}: ${files[i].title.slice(0, 40).padEnd(40)}`)
     const page = rendered.get(i) ?? await renderPage(i)
     if (families.hidden.has(page.path)) hiddenPages.add(page)
-    else {
-      listedNotes.push({ path: page.path, title: files[i].title })
-      listedNotePages.set(page.path, page)
-    }
+    else listedNotePages.set(page.path, page)
     pages.push(page)
   }
 
@@ -403,7 +400,20 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
   // Índice dos valores das propriedades de lista, das páginas gravadas: abas entram;
   // comentários e o resto de `_comments/` não, porque não viram página.
   const propertyValues = collectPropertyValues(pages, propertyCtx.config)
-  const propertyRelations = collectPropertyRelations(pages, listedNotes, propertyCtx.config, linkResolver)
+  // Relações: os candidatos saem das notas listadas, uma vez por alvo.
+  const targetIndex = createTargetIndex({
+    notes: baseNotes,
+    files: baseFiles,
+    groups: bases.groups,
+    config: propertyCtx.config,
+    resolver: linkResolver,
+    ...vaultFolders(vault.path, ig),
+    warn: console.warn,
+  })
+  const relationTargets = collectRelationTargets(pages, bases.groups, propertyCtx.config, viewOfBase, targetIndex, linkResolver)
+  const propertyRelations = collectPropertyRelations(
+    pages, propertyCtx.config, linkResolver, target => targetIndex.get(target).candidates,
+  )
   const baseSummaries = summarizeBases(bases, p => listedNotePages.get(p)?.properties)
   // Valores usados por base suportada (`base-values.json`): as opções da base primeiro (as
   // chaves com `options` declarada entram mesmo sem uso), depois os valores das notas do grupo.
@@ -422,7 +432,7 @@ export async function buildVault(vault: VaultConfig, opts: { first?: string[]; d
     opts.dataRoot,
     {
       assets: imageHandler.assets(), alreadyWritten, summaries: listedSummaries, propertyValues, propertyRelations,
-      bases: baseSummaries, baseValues,
+      relationTargets, bases: baseSummaries, baseValues,
     },
   )
 

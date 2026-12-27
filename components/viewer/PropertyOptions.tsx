@@ -54,8 +54,8 @@ export function PropertyOptions({ row, ops, editLayer, onBack, onStarted, onColo
   onStarted: () => void
   /** Mostra a cor nova na página já (com a personalizada, quando há); devolve como desfazê-la. */
   onColor: (name: string, color: ChipColor, custom?: CustomColor) => () => void
-  /** Falha que chega depois de o painel sumir (o menu fechou). */
-  onFailure: (errorKey: string) => void
+  /** O texto de uma falha que chega depois de o painel sumir (o menu fechou). */
+  onFailure: (text: string) => void
   /** Por que criar, reordenar e trocar a cor não podem agora, ou null. */
   configReason: string | null
   /** Por que renomear e excluir uma opção não podem agora, ou null. */

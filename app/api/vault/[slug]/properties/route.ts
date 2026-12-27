@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { editorSession, json } from '@/lib/vault-session'
 import { pathField, readJsonObject } from '@/lib/comment-api'
-import { afterPropertyWrite, propertyErrorResponse } from '@/lib/property-api'
+import { afterPropertyWrite, parseCreate, propertyErrorResponse } from '@/lib/property-api'
 import { editProperty } from '@/lib/property-store'
 import { writeGate } from '@/lib/write-limit'
 
@@ -10,7 +10,8 @@ type Ctx = { params: Promise<{ slug: string }> }
 const MAX_KEY_CHARS = 1000
 
 // Troca o valor de uma propriedade que já existe numa nota. Só editor do vault ou admin.
-// `expected` é o valor que o cliente viu; `confirm` libera a troca de um valor fora do tipo.
+// `expected` é o valor que o cliente viu; `confirm` libera a troca de um valor fora do tipo; `create`
+// são os itens de uma relação cujas notas nascem junto com o valor (vault com `createNotes`).
 export async function PATCH(request: NextRequest, { params }: Ctx) {
   const { slug } = await params
   const session = await editorSession(slug)
@@ -36,10 +37,10 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
   try {
     const edited = await editProperty(session.vault, {
       path, key, value: data.value, expected: data.expected, confirm: data.confirm === true,
-      username: session.username,
+      username: session.username, create: parseCreate(data),
     })
-    if (edited.wrote) afterPropertyWrite(ctx, edited.notePath)
-    return json({ property: edited.property })
+    if (edited.wrote) afterPropertyWrite(ctx, edited.notePath, edited.created)
+    return json({ property: edited.property, ...(edited.created.length > 0 ? { created: edited.created } : {}) })
   } catch (err) {
     return propertyErrorResponse(err, ctx)
   }

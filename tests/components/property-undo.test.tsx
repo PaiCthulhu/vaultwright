@@ -166,7 +166,7 @@ describe('a prévia', () => {
       'Notes/My Base.base: volta só o que a operação mudou',
       '.obsidian/types.json: fica como está; há notas que ainda usam a propriedade',
       '.vaultwright/properties.json: volta só o que a operação mudou; uma parte fica, porque foi editada depois',
-      'Saem também os ajustes feitos depois nesta propriedade: opções, cores e visibilidade',
+      'Saem também os ajustes feitos depois nesta propriedade: opções, cores, visibilidade, alvo e limite da relação',
     ])
     expect(button(el, 'Desfazer a operação')?.disabled).toBe(false)
     expect(document.activeElement).toBe(button(el, 'Cancelar'))
@@ -378,7 +378,7 @@ describe('recusas e erros', () => {
 
 describe('ajustes feitos depois', () => {
   const DROPS = { ...PREVIEW, files: [{ file: 'config', result: 'back', dropsSettings: true }] }
-  const WARNING = 'Saem também os ajustes feitos depois nesta propriedade: opções, cores e visibilidade'
+  const WARNING = 'Saem também os ajustes feitos depois nesta propriedade: opções, cores, visibilidade, alvo e limite da relação'
   const CHANGED = 'Há ajustes feitos depois nesta propriedade que também sairiam; confira a prévia nova'
 
   it('com o aviso à mostra, o pedido leva a confirmação', async () => {
@@ -401,6 +401,25 @@ describe('ajustes feitos depois', () => {
     await click(el, 'Desfazer a operação')
     expect(calls.at(-1)?.body).toEqual({ id: 'op-1', confirmedDrops: true })
     expect(strip(el)?.textContent).toContain('Desfazendo')
+  })
+
+  // Trocar o tipo não mexe em opções, cores nem visibilidade: só o alvo e o limite da relação saem.
+  it('ao desfazer uma troca de tipo, o aviso fala só do alvo e do limite: na prévia, no Continuar e no resultado', async () => {
+    const only = 'Saem também o alvo e o limite da relação escolhidos depois nesta propriedade'
+    const op = { kind: 'retype', key: 'rating', format: 'text' } as const
+    const previewLines = lines(await previewed({ ...DROPS, op }))
+    expect(previewLines).toContain(only)
+    expect(previewLines).not.toContain(WARNING)
+    cleanup()
+    const left = { total: 3, changed: 2, lost: 0, failing: 0, kept: 0, left: 2, outside: 0, skipped: [], warnings: [], dropsSettings: true }
+    const { container } = render(view(edit({ ...UNDOING, op, state: 'incomplete' })))
+    reply(200, left)
+    await click(container, 'Continuar')
+    expect(lines(container)).toEqual(['2 notas voltam', only])
+    cleanup()
+    const el = await finished({ ...UNDONE, op, files: [{ file: 'config', result: 'fields', dropsSettings: true }] })
+    expect(lines(el)).toContain('Saíram também o alvo e o limite da relação escolhidos depois nesta propriedade')
+    expect(lines(el).join()).not.toContain('visibilidade')
   })
 
   it('Continuar: o mesmo, com a prévia do que falta', async () => {
@@ -617,7 +636,7 @@ describe('rodando, terminado e parado', () => {
       '1 nota foi apagada depois da operação e não voltou',
       'Notes/My Base.base: voltou inteiro',
       '.vaultwright/properties.json: não mudou; foi editado depois',
-      'Saíram também os ajustes feitos depois nesta propriedade: opções, cores e visibilidade',
+      'Saíram também os ajustes feitos depois nesta propriedade: opções, cores, visibilidade, alvo e limite da relação',
     ])
     expect(button(el, 'Desfazer')).toBeUndefined()
     await click(el, 'Ver quais')

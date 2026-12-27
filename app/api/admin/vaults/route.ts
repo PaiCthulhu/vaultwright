@@ -48,6 +48,9 @@ export async function POST(request: NextRequest) {
   if ('manageProperties' in body && typeof body.manageProperties !== 'boolean') {
     return NextResponse.json({ error: 'manageProperties deve ser booleano' }, { status: 400 })
   }
+  if ('createNotes' in body && typeof body.createNotes !== 'boolean') {
+    return NextResponse.json({ error: 'createNotes deve ser booleano' }, { status: 400 })
+  }
 
   const filePath = path.join(process.cwd(), 'vaults.config.json')
   let config: VaultsConfigFile
@@ -75,8 +78,9 @@ export async function POST(request: NextRequest) {
         ? body.coverProperty.trim()
         : null,
     comments: body.comments === true,
-    // Só entra no JSON ligada: desligada é a ausência da chave.
+    // Só entram no JSON ligadas: desligada é a ausência da chave.
     ...(body.manageProperties === true ? { manageProperties: true } : {}),
+    ...(body.createNotes === true ? { createNotes: true } : {}),
   }
 
   config.vaults.push(vault)

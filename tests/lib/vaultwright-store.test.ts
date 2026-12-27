@@ -899,3 +899,36 @@ describe('opções de uma chave', () => {
     expect(readText()).toBe(before)
   })
 })
+
+describe('setRelation', () => {
+  const edit = (mutate: Parameters<typeof updateVaultwright>[2]) => updateVaultwright(vault, BASE, mutate)
+  const place = () => readJson().bases[BASE].properties.place
+
+  it('cria a entrada com format, relation e limit; sem limit, ele sai; repetir não grava', async () => {
+    await edit(b => b.setRelation('place', { target: 'World/Places.base', limit: 1 }))
+    expect(place()).toEqual({ format: 'relation', relation: 'World/Places.base', limit: 1 })
+    const same = readText()
+    await edit(b => b.setRelation('Place', { target: 'World/Places.base', limit: 1 }))
+    expect(readText()).toBe(same)
+    await edit(b => b.setRelation('place', { target: 'World' }))
+    expect(place()).toEqual({ format: 'relation', relation: 'World' })
+  })
+
+  it('declarar outro formato tira relation e limit, mesmo com o format já certo; relation os mantém', async () => {
+    await edit(b => b.setRelation('place', { target: 'World', limit: 1 }))
+    await edit(b => b.setFormat('place', 'relation'))
+    expect(place()).toEqual({ format: 'relation', relation: 'World', limit: 1 })
+    await edit(b => b.setFormat('place', 'multi-select'))
+    expect(place()).toEqual({ format: 'multi-select' })
+    writeFile(JSON.stringify({ version: 2, properties: {}, bases: { [BASE]: { order: [], properties: { place: { format: 'text', relation: 'World', limit: 1, tool: 1 } } } } }))
+    await edit(b => b.setFormat('place', 'text'))
+    expect(place()).toEqual({ format: 'text', tool: 1 })
+  })
+
+  it('entrada da chave que não é objeto: 503, sem gravar', async () => {
+    writeFile(JSON.stringify({ version: 2, properties: {}, bases: { [BASE]: { order: [], properties: { place: 3 } } } }))
+    const before = readText()
+    expect((await refused(edit(b => b.setRelation('place', { target: 'World' })))).status).toBe(503)
+    expect(readText()).toBe(before)
+  })
+})

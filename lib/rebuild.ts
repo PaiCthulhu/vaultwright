@@ -95,7 +95,9 @@ interface VaultState extends BuildState {
   timer?: ReturnType<typeof setTimeout>
 }
 
-const MAX_FIRST = 20
+// A nota editada mais o máximo de notas criadas com ela (`MAX_CREATE`, lib/note-create.ts), e o teto do
+// builder (`FIRST_LIMIT`, builder/first-pages.ts). Um teste mantém os três juntos.
+const MAX_FIRST = 21
 
 // O estado fica em globalThis porque páginas e route handlers rodam em runtimes
 // diferentes do Turbopack, cada um com seu próprio cache de módulos: uma variável

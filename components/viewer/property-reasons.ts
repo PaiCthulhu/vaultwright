@@ -20,6 +20,8 @@ export interface PropertyReasons {
   duplicateReason: string | null
   /** Criar, ordenar e a cor das opções (só a configuração da base). */
   optionConfigReason: string | null
+  /** O alvo e o limite de uma relação (só a configuração da base). */
+  relationReason: string | null
 }
 
 export function propertyReasons(
@@ -55,7 +57,15 @@ export function propertyReasons(
     : ops.status?.state === 'incomplete' && sameBase(ops.status.base, ops.base) ? t('propertyOps.error.operation')
       : config?.orphan ? t('propertyOps.refusal.orphan')
         : null
+  // O alvo e o limite também só mexem na configuração, então a chave do filtro pode; protegida ou
+  // somente leitura, não. A trava traz um motivo só, e numa chave do filtro é esse: a proteção vem da
+  // entrada da base, e a somente leitura, da linha.
+  const fixed = lock === 'protected' || lock === 'readonly' ? lock
+    : config && keyEntry(config.base.properties, row.key)?.protected ? 'protected'
+      : row.locked === 'readonly' ? 'readonly' : null
+  const relationReason = optionConfigReason ?? (fixed ? t('propertyOps.refusal.' + fixed) : null)
   return {
     lockReason, opReason, renameReason, optionReason, retypeReason, visibilityReason, duplicateReason, optionConfigReason,
+    relationReason,
   }
 }

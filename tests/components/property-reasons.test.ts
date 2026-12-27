@@ -27,7 +27,7 @@ describe('propertyReasons', () => {
   it('sem trava nem operação, nenhum motivo', () => {
     expect(propertyReasons(ROW, opsWith(CONFIG), t)).toEqual({
       lockReason: null, opReason: null, renameReason: null, optionReason: null, retypeReason: null,
-      visibilityReason: null, duplicateReason: null, optionConfigReason: null,
+      visibilityReason: null, duplicateReason: null, optionConfigReason: null, relationReason: null,
     })
   })
 
@@ -58,6 +58,20 @@ describe('propertyReasons', () => {
     expect(elsewhere.optionConfigReason).toBeNull()
     const here = propertyReasons(ROW, opsWith(CONFIG, { ...running, state: 'incomplete', base: BASE }), t)
     expect(here.optionConfigReason).toBe('Esta base tem uma operação em andamento ou parada; conclua-a antes')
+  })
+
+  it('alvo e limite da relação: a trava protegida e a somente leitura valem; a do filtro, não', () => {
+    const of = (over: object) => propertyReasons(ROW, opsWith({ ...CONFIG, ...over } as BaseConfigState), t).relationReason
+    expect(of({ locks: { status: 'protected' } })).toBe('Protegida nesta base')
+    expect(of({ locks: { status: 'readonly' } })).toBe('Somente leitura')
+    expect(of({ locks: { status: 'filter' } })).toBeNull()
+    // Chave do filtro e protegida: a trava que chega é a do filtro, e a proteção está na entrada.
+    const base = { order: [], properties: { Status: { protected: true } } }
+    expect(of({ locks: { status: 'filter' }, base })).toBe('Protegida nesta base')
+    // Do filtro e somente leitura: quem diz a segunda é a linha.
+    const locked = propertyReasons({ ...ROW, locked: 'readonly' }, opsWith({ ...CONFIG, locks: { status: 'filter' } } as BaseConfigState), t)
+    expect(locked.relationReason).toBe('Somente leitura')
+    expect(of({ orphan: true })).toBe('A configuração tem uma entrada de base órfã; religue-a antes')
   })
 
   it('sem a configuração carregada, só a operação conta', () => {

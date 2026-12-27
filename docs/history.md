@@ -36,7 +36,7 @@ This document is for whoever runs the app or changes this code. How the undo of 
 | Source | Recorded when | User |
 |---|---|---|
 | `baseline` | the sweep that creates the database finds the note | none |
-| `app` | a property value is saved in the browser | who saved |
+| `app` | a property value is saved in the browser, or a note is created from the picker of a relation | who saved |
 | `external` | the sweep finds the note changed, or a write finds a state the history didn't have | none |
 | `operation` | a structure operation writes the note | who started or continued it |
 | `undo` | the undo of an operation writes the note | who started or continued it |
@@ -158,7 +158,7 @@ A structure operation stores the before and after of each note it writes, and th
 - **Newest first.** Only the newest operation of a base not undone yet can be undone, and a newer one of another base that wrote some of the same notes also comes first. The refusal is `not-latest`, and it names the operation to start from (`blockedBy`). One that can't be undone doesn't hold the earlier ones.
 - **What comes back in a note:** one nobody touched since goes back byte by byte. One edited later gets back only the properties of the operation, with their old text, and keeps the rest of the edit.
 - **What doesn't:** a note deleted later isn't created again, and a renamed one is followed. A property whose value was itself edited later stays as it is (`key-edited`), except that a renamed key or option gets its old name back. Notes that can't be read (`unreadable`), can't be rewritten safely (`unsafe`) or are hidden now (`hidden`) stay too. All of them are counted, with the reason, and aren't errors.
-- **Settings files** come back after the notes: whole when nobody changed them, otherwise only what the operation changed. The settings of a created or duplicated property stay while some note still uses it.
+- **Settings files** come back after the notes: whole when nobody changed them, otherwise only what the operation changed. Two undos can also take back what was configured later, and then the preview warns and the undo asks for a confirmation. Undoing a type change takes a relation's target and limit back together with the type, even when they were chosen after the operation, unless the type itself was changed later. The settings of a created or duplicated property stay while some note still uses it; otherwise they go, with whatever was configured on it later.
 - **When two notes can't be told apart, nothing is written.** If a note now holds exactly what the operation left in another one, the two may have swapped names, or one may have been edited until it looked the same, and the content alone can't tell. The undo writes only when every reading gives the same result, or when the only possible write brings no value the note doesn't already show. Otherwise the note stays (`unsafe`): a note left undone can be fixed by hand, and one that got another note's value would go unnoticed.
 - **Each note it writes gets a version** (`undo`), so a note can still be restored to how it was before the undo. The undo isn't itself an operation: there is no redo.
 - **It takes time in a big base.** The operation and its undo take about 23 ms per note, and the vault's other writes wait until they end.

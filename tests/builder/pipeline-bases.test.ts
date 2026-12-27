@@ -428,3 +428,104 @@ describe('visibilidade, ordem e chave ausente', () => {
     expect(dumpTree(first)).toEqual(dumpTree(plain))
   })
 })
+
+describe('relation-targets.json', () => {
+  const CONFIG = {
+    version: 2,
+    properties: { related: { relation: 'games' } },
+    bases: { 'Notes/Log.base': { properties: { games: { format: 'relation', relation: 'Notes/RPG.base', limit: 1 } } } },
+  }
+  const file = (out: string) => path.join(out, 'relation-targets.json')
+  const read = (out: string, name = 'relation-targets.json') => JSON.parse(fs.readFileSync(path.join(out, name), 'utf-8'))
+
+  function writeVault(config: object = CONFIG) {
+    writeBaseVault()
+    write('Notes/Log.base', 'filters: file.inFolder("Log")\n')
+    write('Log/Day.md', '---\ngames: ["[[Gamma]]", "[[Beta]]"]\n---\ndia\n')
+    write('Log/Empty.md', 'vazia\n')
+    write('Loose.md', '---\nrelated: ["[[Beta]]"]\n---\nsolta\n')
+    write('.vaultwright/properties.json', JSON.stringify(config))
+  }
+
+  it('grava candidatos por alvo, o geral e as bases, antes do index.json', async () => {
+    writeVault()
+    const out = await build()
+    const index = read(out)
+    expect(index.general).toEqual({ related: 'Games' })
+    expect(index.bases).toEqual({
+      'Notes/Log.base': { games: { target: 'Notes/RPG.base', resolved: { '[[Gamma]]': 'Other/Gamma' }, limit: 1 } },
+    })
+    expect(Object.keys(index.targets)).toEqual(['Games', 'Notes/RPG.base'])
+    // Alpha está em conflito, e é candidata mesmo assim.
+    expect(index.targets['Notes/RPG.base'].candidates.map((c: { path: string }) => c.path)).toEqual(['Games/Alpha', 'Other/Gamma'])
+    expect(index.targets['Notes/RPG.base'].places).toEqual([{ folder: 'Notes', fill: [{ key: 'genres', value: ['RPG'] }], ask: [] }])
+    expect(index.targets.Games.places).toEqual([{ folder: 'Games', fill: [], ask: [] }])
+    expect(readPage(out, 'Log/Day').properties[0]).toMatchObject({ relation: true, limit: 1 })
+    const t = (f: string) => fs.statSync(path.join(out, f)).mtimeMs
+    expect(t('relation-targets.json')).toBeLessThanOrEqual(t('index.json'))
+  })
+
+  it('alvo .base no geral: property-relations.json traz o grupo', async () => {
+    writeVault({ version: 2, properties: { related: { relation: 'Notes/My Base.base' } } })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const out = await build()
+    expect(read(out, 'property-relations.json')).toEqual({
+      related: {
+        candidates: [
+          { link: '[[Alpha]]', label: 'Alpha', path: 'Games/Alpha' },
+          { link: '[[Beta]]', label: 'Beta', path: 'Games/Beta' },
+        ],
+        resolved: { '[[Beta]]': 'Games/Beta' },
+      },
+    })
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('_comments e pasta escondida não são lugar; pasta que não existe é alvo inexistente', async () => {
+    write('Notes/A.md', 'a\n')
+    write('.viewerignore', 'Private/\nSecret/*.md\n')
+    for (const f of ['_comments/x.md', 'Private/x.md', 'Secret/x.md']) write(f, 'x\n')
+    fs.mkdirSync(path.join(TMP, 'vault', 'Empty'))
+    const relation = { a: '_comments', b: 'Private', c: 'Secret', d: 'Empty', e: 'Gone' }
+    write('.vaultwright/properties.json', JSON.stringify({
+      version: 1, properties: Object.fromEntries(Object.entries(relation).map(([k, v]) => [k, { relation: v }])),
+    }))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { targets } = read(await build())
+    for (const t of ['_comments', 'Private', 'Secret']) expect(targets[t]).toMatchObject({ places: [], problem: 'no-place' })
+    expect(targets.Empty).toEqual({ candidates: [], outside: [], places: [{ folder: 'Empty', fill: [], ask: [] }] })
+    expect(targets.Gone).toMatchObject({ places: [], problem: 'missing-target' })
+  })
+
+  it('lugar de base atrás de uma junção sai; o que falta no disco fica', async () => {
+    write('Real/A.md', 'a\n')
+    fs.symlinkSync(path.join(TMP, 'vault', 'Real'), path.join(TMP, 'vault', 'Link'), 'junction')
+    write('L.base', `filters: { or: ['file.inFolder("Link/Sub")', 'file.inFolder("real/New")'] }\n`)
+    write('.vaultwright/properties.json', JSON.stringify({ version: 1, properties: { a: { relation: 'L.base' } } }))
+    const { targets } = read(await build())
+    expect(targets['L.base'].places.map((p: { folder: string }) => p.folder)).toEqual(['Real/New'])
+  })
+
+  it('sem relação não existe, e um antigo some; um build de zero páginas não o apaga', async () => {
+    writeVault()
+    const out = await build()
+    expect(fs.existsSync(file(out))).toBe(true)
+    const vaultDir = path.join(TMP, 'vault')
+    fs.renameSync(vaultDir, `${vaultDir}-fora`)
+    fs.mkdirSync(vaultDir)
+    await build()
+    expect(fs.existsSync(file(out))).toBe(true)
+    fs.rmSync(vaultDir, { recursive: true })
+    fs.renameSync(`${vaultDir}-fora`, vaultDir)
+    fs.rmSync(path.join(vaultDir, '.vaultwright'), { recursive: true })
+    await build()
+    expect(fs.existsSync(file(out))).toBe(false)
+  })
+
+  it('com --first, a mesma saída', async () => {
+    writeVault()
+    const plain = await build({ out: path.join(TMP, 'out-plain') })
+    const first = await build({ out: path.join(TMP, 'out-first'), first: ['Log/Day'] })
+    expect(dumpTree(first)).toEqual(dumpTree(plain))
+  })
+})

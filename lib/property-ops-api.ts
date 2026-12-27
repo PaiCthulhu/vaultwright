@@ -13,6 +13,7 @@ import { HistoryUnavailable, readHistory } from '@/lib/history-store'
 import { PropertyError } from '@/lib/property-messages'
 import { UndoSettingsChanged, listOperations, type UndoPreview } from '@/lib/property-undo'
 import { dbGetDisplayNames } from '@/lib/db'
+import { parseRelationSetting } from '@/lib/relation-target'
 import { isValidOptionName } from '@/builder/vaultwright'
 import { nfc } from '@/lib/nfc'
 import type { VaultConfig } from '@/types'
@@ -64,7 +65,11 @@ export function parseOp(raw: unknown): PropertyOp | null {
   const op = raw as Record<string, unknown>
   const kind = op.kind
   if (typeof kind !== 'string' || !Object.hasOwn(OP_FIELDS, kind)) return null
-  if (!onlyFields(op, OP_FIELDS[kind])) return null
+  // `relation` vai com o formato relação, e só com ele.
+  const relates = (kind === 'create' || kind === 'retype') && op.format === 'relation'
+  if (!onlyFields(op, relates ? [...OP_FIELDS[kind], 'relation'] : OP_FIELDS[kind])) return null
+  const relation = relates ? parseRelationSetting(op.relation) : undefined
+  if (relation === null) return null
   if (!keyField(op.key)) return null
   // Nas operações de opção, `to` é o nome novo da opção, não de uma chave.
   const option = kind === 'rename-option' || kind === 'delete-option'
@@ -74,8 +79,8 @@ export function parseOp(raw: unknown): PropertyOp | null {
   switch (kind) {
     case 'rename-option': return { kind, key: op.key, option: op.option as string, to: op.to as string }
     case 'delete-option': return { kind, key: op.key, option: op.option as string }
-    case 'create': return { kind, key: op.key, format: op.format as CreatableFormat }
-    case 'retype': return { kind, key: op.key, format: op.format as CreatableFormat }
+    case 'create':
+    case 'retype': return { kind, key: op.key, format: op.format as CreatableFormat, ...(relation && { relation }) }
     case 'rename': return { kind, key: op.key, to: op.to as string }
     case 'duplicate': return { kind, key: op.key }
     default: return { kind: 'delete', key: op.key }

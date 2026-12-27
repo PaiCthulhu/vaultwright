@@ -851,3 +851,43 @@ describe('operação + edição alheia + desfazer = antes + edição', () => {
     expect(checked).toBeGreaterThan(10)
   })
 })
+
+describe('retype para relação: relation e limit voltam com o format', () => {
+  const OP: PropertyOp = { kind: 'retype', key: 'plataforma', format: 'relation', relation: { target: 'Books', limit: 1 } }
+  const files: Files = { notes: { ...NOTES, 'Books/X.md': note('status: todo\n') } }
+
+  it('ninguém mudou: os três saem', async () => {
+    const s = await run(OP, files)
+    expect(mine(parse(s.config.after)).properties.plataforma).toMatchObject({ format: 'relation', relation: 'Books', limit: 1 })
+    const r = written(cfg(s, later(s.config, j => void (j.x = 1))))
+    expect(r).toEqual({ ...CONFIG, x: 1 })
+  })
+
+  it('alvo ou limite trocados depois: com o format de volta, os dois saem com ele, e a prévia avisa', async () => {
+    const s = await run(OP, files)
+    // Tirar o limite não se perde: antes da operação também não havia um.
+    for (const [change, drops] of [[{ relation: 'Games' }, true], [{ limit: undefined }, undefined]] as const) {
+      const r = cfg(s, later(s.config, j => void Object.assign(mine(j).properties.plataforma, change)))
+      expect('dropsSettings' in r ? r.dropsSettings : undefined).toBe(drops)
+      expect(r).not.toHaveProperty('partial')
+      expect(written(r)).toEqual(CONFIG)
+    }
+  })
+
+  it('de relação para outro tipo: um alvo posto depois dá lugar ao de antes', async () => {
+    const config = structuredClone(CONFIG)
+    mine(config).properties.plataforma = { format: 'relation', relation: 'Books', limit: 1 }
+    const s = await run({ kind: 'retype', key: 'plataforma', format: 'multi-select' }, { ...files, config: JSON.stringify(config) })
+    const r = cfg(s, later(s.config, j => void (mine(j).properties.plataforma.relation = 'Games')))
+    expect(r).toHaveProperty('dropsSettings', true)
+    expect(mine(written(r)).properties.plataforma).toEqual({ format: 'relation', relation: 'Books', limit: 1 })
+  })
+
+  it('o format trocado depois fica, e relation e limit ficam com ele', async () => {
+    const s = await run(OP, files)
+    const change = (j: Json) => void (mine(j).properties.plataforma.format = 'multi-select')
+    const r = cfg(s, later(s.config, change))
+    expect(r).toHaveProperty('partial', true)
+    expect(mine(written(r)).properties.plataforma).toEqual({ format: 'multi-select', relation: 'Books', limit: 1 })
+  })
+})

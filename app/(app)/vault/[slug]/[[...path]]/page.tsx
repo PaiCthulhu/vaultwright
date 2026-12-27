@@ -101,6 +101,9 @@ export default async function VaultPage({ params }: Props) {
   const canManage = canEdit && vault.manageProperties === true
   const operation = canManage && page.base !== undefined ? statusReply(vault, getOperation(slug)) : null
 
+  // Quem edita cria notas pelo seletor de uma relação (`createNotes`): também fora do `page`.
+  const canCreateNotes = canEdit && vault.createNotes === true
+
   // A versão é o hash do `PageMeta` do disco (o mesmo do `currentPageVersion`). Só depois, e só
   // no que vai ao navegador, a flag desligada esvazia os comentários: esconder a faixa não basta.
   const version = pending ? null : pageVersion(page)
@@ -122,6 +125,7 @@ export default async function VaultPage({ params }: Props) {
       displayNames={displayNames}
       canEditProperties={canEdit}
       canManageProperties={canManage}
+      canCreateNotes={canCreateNotes}
       {...(canEdit && !isFolderPage && !isCanvasOnly(vault.path, page.path) && { noteHistory: true })}
       propertyOperation={operation && operation.state !== 'idle' ? operation : undefined}
     />

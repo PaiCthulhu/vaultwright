@@ -740,6 +740,21 @@ describe('opções', () => {
     expect((await change({ kind: 'create-option', key: 'nada', name: 'x' })).json.code).toBe('name')
   })
 
+  it('chave com relation na entrada e sem format não é de seleção; a entrada volta com relation e limit', async () => {
+    const cfg = config()
+    cfg.bases[BASE].properties.topics = { relation: 'World/Places.base', limit: 1 }
+    cfg.bases[BASE].properties.genre.relation = 'Games'
+    v.write(CONFIG_FILE, `${JSON.stringify(cfg, null, 2)}\n`)
+    const r = await get()
+    expect(r.json.base.properties.topics).toEqual({ relation: 'World/Places.base', limit: 1 })
+    expect(Object.hasOwn(r.json.options, 'topics')).toBe(false)
+    // O formato de seleção declarado ganha da relation.
+    expect(Object.hasOwn(r.json.options, 'genre')).toBe(true)
+    const refusedChange = await change({ kind: 'create-option', key: 'topics', name: 'x' })
+    expect(refusedChange.status).toBe(422)
+    expect(refusedChange.json.code).toBe('option')
+  })
+
   it('versão velha: 409 com a versão, a base e as opções atuais', async () => {
     const r = await change({ kind: 'create-option', key: 'genre', name: 'moba' }, 'velha')
     expect(r.status).toBe(409)
@@ -930,5 +945,124 @@ describe('limite de escrita', () => {
   it('o GET não passa pelo limite: com o balde vazio segue 200', async () => {
     await drain()
     expect((await get()).status).toBe(200)
+  })
+})
+
+describe('relação', () => {
+  const PLACES = 'World/Places.base'
+  const change = async (c: Record<string, unknown>, ver?: string) =>
+    patch({ base: BASE, version: ver ?? (await version()), change: { kind: 'relation', ...c } })
+  const entry = (key: string) => JSON.parse(configText()).bases[BASE].properties[key]
+
+  beforeEach(async () => {
+    v.write(PLACES, 'filters:\n  and:\n    - file.inFolder("World/Places")\n')
+    v.write('World/Places/A.md', note('x: 1\n'))
+    v.write('Árvores/T.md', note('x: 1\n'))
+    v.write('Zoo/Z.md', note('x: 1\n'))
+    const properties = {
+      place: { format: 'relation', relation: 'World/Places', limit: 1 },
+      kept: { format: 'relation', relation: 'World/Places', protected: true },
+      ID: { format: 'relation', relation: 'World/Places' },
+      plain: { format: 'multi-select' },
+    }
+    const general = { ...CONFIG.properties, broad: { relation: 'Zoo' } }
+    v.write(CONFIG_FILE, `${JSON.stringify({ version: 2, properties: general, bases: { [BASE]: { order: [], properties } } }, null, 2)}\n`)
+    v.write('Games/N1.md', note('status: todo\nplace:\n  - "[[A]]"\nbroad: []\ntags:\n  - a\n'))
+    await buildVault(v.vault, { dataRoot: path.join(root, 'data') })
+    vi.mocked(console.log).mockClear()
+  })
+
+  it('relationTargets: só bases suportadas e pastas com nota listada, em ordem pt-BR', async () => {
+    expect((await get()).json.relationTargets).toEqual({
+      bases: [BASE, OTHER, PLACES],
+      folders: ['Árvores', 'Games', 'Other', 'World', 'World/Places', 'Zoo'],
+    })
+  })
+
+  it('pasta só com canvas, ou só com aba de outra nota, não é alvo', async () => {
+    v.write('Boards/Board.canvas', '{"nodes":[],"edges":[]}')
+    v.write('Both/Note.md', note('x: 1\n'))
+    v.write('Both/Note.canvas', '{"nodes":[],"edges":[]}')
+    v.write('Tabs/Tab.md', note('note_type: tab\nparent: "[[Árvores/T]]"\n'))
+    v.write('Tabs/Tab.canvas', '{"nodes":[],"edges":[]}')
+    await buildVault(v.vault, { dataRoot: path.join(root, 'data') })
+    const { folders } = (await get()).json.relationTargets
+    expect(folders).toContain('Both')
+    expect(folders).not.toContain('Boards')
+    expect(folders).not.toContain('Tabs')
+    for (const target of ['Boards', 'Tabs']) expect((await change({ key: 'place', target })).json.code).toBe('target')
+  })
+
+  it('relations: o alvo efetivo e o limite de cada chave de relação, com o alvo geral de reserva', async () => {
+    expect((await get()).json.relations).toEqual({
+      place: { target: 'World/Places', limit: 1 },
+      kept: { target: 'World/Places' },
+      ID: { target: 'World/Places' },
+      broad: { target: 'Zoo' },
+    })
+    expect((await change({ key: 'broad', target: 'Zoo', limit: 1 })).json.relations.broad).toEqual({ target: 'Zoo', limit: 1 })
+  })
+
+  it('relations: a base movida sai com o caminho atual; o alvo que não existe, como está gravado', async () => {
+    const cfg = JSON.parse(configText())
+    cfg.bases[BASE].properties.place = { format: 'relation', relation: 'Old/Places.base' }
+    cfg.bases[BASE].properties.broad = { format: 'relation', relation: 'Old/Gone.base' }
+    v.write(CONFIG_FILE, JSON.stringify(cfg))
+    expect((await get()).json.relations).toMatchObject({ place: { target: PLACES }, broad: { target: 'Old/Gone.base' } })
+  })
+
+  it('relations: com o types.json ilegível, o GET segue e não diz nenhuma', async () => {
+    v.write('.obsidian/types.json', '{')
+    // Com a configuração de data velha, o índice do build ainda vale: só a leitura dos tipos falha.
+    const past = new Date(Date.now() - 3_600_000)
+    fs.utimesSync(path.join(v.vault.path, CONFIG_FILE), past, past)
+    fs.utimesSync(path.join(v.vault.path, '.vaultwright'), past, past)
+    const r = await get()
+    expect(r.status).toBe(200)
+    expect(r.json.relations).toEqual({})
+  })
+
+  it('troca o alvo e o limite sem tocar nas notas, grava log e pede um build', async () => {
+    const before = v.read('Games/N1.md')
+    const r = await change({ key: 'place', target: 'world/places.base' })
+    expect(r.status).toBe(200)
+    expect(r.json.base.properties.place).toEqual({ format: 'relation', relation: PLACES })
+    expect(entry('place')).toEqual({ format: 'relation', relation: PLACES })
+    expect((await change({ key: 'place', target: 'Zoo', limit: 1 })).status).toBe(200)
+    expect(entry('place')).toEqual({ format: 'relation', relation: 'Zoo', limit: 1 })
+    expect(v.read('Games/N1.md')).toBe(before)
+    expect(runRebuild).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain('relation "place" "Zoo" limit 1')
+  })
+
+  it('relação só pela configuração geral ganha a entrada da base; a geral fica', async () => {
+    expect((await change({ key: 'broad', target: PLACES, limit: 1 })).status).toBe(200)
+    expect(entry('broad')).toEqual({ format: 'relation', relation: PLACES, limit: 1 })
+    expect(JSON.parse(configText()).properties.broad).toEqual({ relation: 'Zoo' })
+  })
+
+  it('recusa a chave que não é relação, a protegida, a somente leitura e o alvo que não serve', async () => {
+    const before = configText()
+    const codes = async (key: string, target = PLACES) => {
+      const r = await change({ key, target })
+      return [r.status, r.json.code]
+    }
+    expect(await codes('plain')).toEqual([422, 'target'])
+    expect(await codes('tags')).toEqual([422, 'target'])
+    expect(await codes('kept')).toEqual([422, 'protected'])
+    expect(await codes('ID')).toEqual([422, 'readonly'])
+    expect(await codes('nope')).toEqual([422, 'name'])
+    for (const target of ['Nope', 'World/Nope.base', 'Notes/Bad.base']) expect(await codes('place', target)).toEqual([422, 'target'])
+    expect(configText()).toBe(before)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('versão velha é 409; forma inválida é 400', async () => {
+    const old = await version()
+    await change({ key: 'place', target: 'Zoo' })
+    expect((await change({ key: 'place', target: PLACES }, old)).status).toBe(409)
+    for (const c of [{ key: 'place' }, { key: 'place', target: '../x' }, { key: 'place', target: 'Zoo', limit: 2 }, { key: 'place', target: 'Zoo', limit: null }, { key: 'place', target: 'Zoo', x: 1 }]) {
+      expect((await change(c)).status).toBe(400)
+    }
   })
 })

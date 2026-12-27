@@ -1,7 +1,7 @@
 // Peças comuns de escrita no vault: troca atômica de arquivo com repetição sob trava do
 // Windows, a fila de escritas por vault e o `LinkResolver` do build. Saíram do
 // `comment-store` para servirem também a outras escritas no vault.
-import type { BigIntStats } from 'fs'
+import fs, { type BigIntStats } from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
 import { randomBytes } from 'crypto'
@@ -10,6 +10,7 @@ import { LinkResolver } from '@/builder/link-resolver'
 import { isInCommentsFolder } from '@/builder/note-family'
 import { scanCanvases, scanVault } from '@/builder/scanner'
 import type { VaultIgnore } from '@/builder/vault-ignore'
+import { foldKey } from '@/lib/nfc'
 
 // ─── Trava do Windows e escrita atômica ───────────────────────────────────────
 
@@ -134,18 +135,24 @@ export async function removeFileIfUnchanged(file: string, original: Buffer): Pro
 
 // Erro que aconteceu depois de o disco já ter mudado: leva a nota a pôr na frente do build
 // (a mãe, no caso dos comentários), para a rota pedir o build mesmo respondendo erro (senão
-// a página ficaria velha até a próxima escrita).
+// a página ficaria velha até a próxima escrita). `created` são as notas criadas na mesma escrita; um
+// erro já marcado que se marca de novo guarda as dele.
 const WROTE = Symbol('vault-wrote')
-type Wrote = { [WROTE]?: { first: string | null } }
+type Wrote = { [WROTE]?: { first: string | null; created: string[] } }
 
-export function markWrote(e: unknown, first: string | null): unknown {
-  if (typeof e === 'object' && e !== null) (e as Wrote)[WROTE] = { first }
+export function markWrote(e: unknown, first: string | null, created: string[] = wroteCreated(e)): unknown {
+  if (typeof e === 'object' && e !== null) (e as Wrote)[WROTE] = { first, created }
   return e
 }
 
 // `undefined` se o erro não veio depois de uma escrita; senão a nota (ou `null`).
 export function wroteFirst(e: unknown): string | null | undefined {
   return typeof e === 'object' && e !== null ? (e as Wrote)[WROTE]?.first : undefined
+}
+
+// As notas criadas que ficaram no disco (`[]` se nenhuma).
+export function wroteCreated(e: unknown): string[] {
+  return (typeof e === 'object' && e !== null ? (e as Wrote)[WROTE]?.created : undefined) ?? []
 }
 
 // ─── Fila por vault ───────────────────────────────────────────────────────────
@@ -189,6 +196,44 @@ export function withVaultLock<T>(slug: string, fn: () => Promise<T>): Promise<T>
     if (locks.get(slug) === tail) locks.delete(slug)
   })
   return run
+}
+
+// ─── Pasta de destino ─────────────────────────────────────────────────────────
+
+/** Um segmento do caminho existe e não é pasta comum do vault: arquivo, link, junção ou apelido. */
+export class NotPlainDir extends Error {
+  constructor() {
+    super('a pasta de destino não é uma pasta comum do vault')
+    this.name = 'NotPlainDir'
+  }
+}
+
+/**
+ * Cria `<vault>/<relDir>` segmento a segmento (`''` é a raiz) e devolve o caminho absoluto canônico.
+ * Um segmento que já existe tem de ser pasta comum: link ou junção levaria a escrita para fora do
+ * vault. Cada um é conferido antes de se criar algo dentro dele. Lança `NotPlainDir`.
+ */
+export function ensureVaultDir(vaultPath: string, relDir: string): string {
+  const realRoot = fs.realpathSync.native(vaultPath)
+  let cur = realRoot
+  let rel = ''
+  for (const seg of relDir === '' ? [] : relDir.split('/')) {
+    const next = path.join(cur, seg)
+    rel = rel === '' ? seg : `${rel}/${seg}`
+    // Só cria a que falta: o `mkdir` de uma pasta que existe pode dar erro de permissão, e não EEXIST.
+    if (fs.lstatSync(next, { throwIfNoEntry: false }) === undefined) {
+      try {
+        fs.mkdirSync(next)
+      } catch (e) {
+        if (codeOf(e) !== 'EEXIST') throw e
+      }
+    }
+    if (!fs.lstatSync(next).isDirectory()) throw new NotPlainDir()
+    // O caminho canônico na grafia do disco: um nome curto do Windows seria outro.
+    cur = fs.realpathSync.native(next)
+    if (foldKey(path.relative(realRoot, cur).split(path.sep).join('/')) !== foldKey(rel)) throw new NotPlainDir()
+  }
+  return cur
 }
 
 // ─── Escrita de arquivo novo ──────────────────────────────────────────────────

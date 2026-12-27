@@ -4,7 +4,8 @@ import { getBaseValues, getPropertyRelation, getPropertyValues, indexKey } from 
 
 // Só lê: os valores já usados numa propriedade de lista, para sugerir na edição. Com `base`
 // (o caminho do `.base` da nota), as opções da base seguidas dos valores usados nela
-// (`base-values.json`); sem índice para a base (build antigo), o índice geral. A chave casa
+// (`base-values.json`); sem índice para a base (build antigo), o índice geral. Numa relação,
+// também as notas do alvo dela, na base ou no geral, e os lugares onde criar outra. A chave casa
 // exata, depois em NFC, depois sem caixa (`findKey`).
 export async function GET(
   request: NextRequest,
@@ -21,6 +22,6 @@ export async function GET(
   const index = (base !== null ? getBaseValues(slug, base) : null) ?? getPropertyValues(slug)
   const found = indexKey(index, key)
   const values = found === undefined ? [] : index[found]
-  const relation = getPropertyRelation(slug, key)
+  const relation = getPropertyRelation(slug, key, base ?? undefined)
   return json(relation ? { values, relation } : { values })
 }

@@ -1,7 +1,8 @@
 import fs from 'fs'
 
-// Quantas notas saem na frente, somando as pedidas e as alteradas.
-export const FIRST_LIMIT = 20
+// Quantas notas saem na frente, somando as pedidas e as alteradas. O mesmo que o MAX_FIRST do servidor
+// (lib/rebuild.ts): cabem a nota editada e o máximo de notas criadas com ela.
+export const FIRST_LIMIT = 21
 
 // Início da varredura do build anterior (startedAt, ou builtAt em index.json antigo).
 // null se não há arquivo, ele não lê ou a data é inválida.

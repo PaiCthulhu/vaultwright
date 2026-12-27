@@ -645,3 +645,38 @@ describe('scripts/properties.ts', () => {
     expect(output()).toContain('Falta --option')
   })
 })
+
+describe('relação no script', () => {
+  beforeEach(() => {
+    v.write('World/A.md', note('x: 1\n'))
+    v.write('Games/N1.md', note('status: todo\ngenre:\n  - "[[A]]"\n  - a\n  - rpg\n'))
+  })
+  const entry = (key: string) => JSON.parse(v.read('.vaultwright/properties.json')).bases[BASE].properties[key]
+
+  it('retype --format relation: a prévia imprime os três números e --yes grava alvo e limite', async () => {
+    const args = ['retype', '--vault', 'v', '--base', BASE, '--key', 'genre', '--format', 'relation', '--target', 'World']
+    expect(await cli(...args)).toBe(0)
+    expect(output()).toContain('itens que já são links: 1')
+    expect(output()).toContain('itens que viram link: 1')
+    expect(output()).toContain('itens que ficam soltos: 4')
+    expect(await cli(...args, '--limit', '1', '--yes')).toBe(0)
+    expect(entry('genre')).toEqual({ format: 'relation', relation: 'World', limit: 1 })
+    expect(v.read('Games/N1.md')).toBe(note('status: todo\ngenre:\n  - "[[A]]"\n  - "rpg"\n'))
+  })
+
+  it('create com relação', async () => {
+    expect(await cli('create', '--vault', 'v', '--base', BASE, '--key', 'home', '--format', 'relation', '--target', 'World', '--yes')).toBe(0)
+    expect(entry('home')).toEqual({ format: 'relation', relation: 'World' })
+  })
+
+  it.each([
+    [['--format', 'relation'], 'Falta --target'],
+    [['--format', 'text', '--target', 'World'], '--target e --limit só valem com --format relation'],
+    [['--format', 'relation', '--target', 'World', '--limit', '2'], 'Limite inválido: 2'],
+    [['--format', 'relation', '--target', '../x'], 'Alvo inválido: ../x'],
+    [['--format', 'relation', '--target', 'Nope'], 'recusa: O alvo da relação não existe ou não é suportado'],
+  ])('%j: sai 1 com o motivo', async (args, text) => {
+    expect(await cli('retype', '--vault', 'v', '--base', BASE, '--key', 'genre', ...args, '--yes')).toBe(1)
+    expect(output()).toContain(text)
+  })
+})

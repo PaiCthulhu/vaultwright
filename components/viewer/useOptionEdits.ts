@@ -55,8 +55,8 @@ export function useOptionEdits(row: Pick<PageProperty, 'key'>, ops: BaseOps | nu
   configReason: string | null
   /** Mostra a cor nova na página já (com a personalizada, quando há); devolve como desfazê-la. */
   onColor: (name: string, color: ChipColor, custom?: CustomColor) => () => void
-  /** Falha que chega depois de o painel sumir (o menu fechou). */
-  onFailure: (errorKey: string) => void
+  /** O texto de uma falha que chega depois de o painel sumir (o menu fechou). */
+  onFailure: (text: string) => void
 }): OptionEdits {
   const { t } = useI18n()
   const { configReason, onColor, onFailure } = opts
@@ -101,7 +101,7 @@ export function useOptionEdits(row: Pick<PageProperty, 'key'>, ops: BaseOps | nu
     void (async () => {
       const fail = await ops.changeConfig({ kind: 'order-options', key: row.key, names })
       if (!mounted.current) {
-        if (fail) onFailure(fail.errorKey)
+        if (fail) onFailure(failureText(t, fail, true))
         return
       }
       setBusy(false)
@@ -121,7 +121,7 @@ export function useOptionEdits(row: Pick<PageProperty, 'key'>, ops: BaseOps | nu
     setBusy(true)
     const fail = await ops.changeConfig({ kind: 'create-option', key: row.key, name: nfc(name.trim()) })
     if (!mounted.current) {
-      if (fail) onFailure(fail.errorKey)
+      if (fail) onFailure(failureText(t, fail, true))
       return { started: false }
     }
     setBusy(false)
@@ -161,7 +161,7 @@ export function useOptionEdits(row: Pick<PageProperty, 'key'>, ops: BaseOps | nu
     const fail = await ops.changeConfig(change)
     if (fail) undo()
     if (!mounted.current) {
-      if (fail) onFailure(fail.errorKey)
+      if (fail) onFailure(failureText(t, fail, true))
       return
     }
     setBusy(false)

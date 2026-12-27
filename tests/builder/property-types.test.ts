@@ -12,7 +12,7 @@ import {
   lookupChosenColors,
   isValidRelationFolder,
   lookupPropertyType,
-  lookupRelationFolder,
+  lookupRelationTarget,
   lookupSelectOptions,
   normalizePropertyValue,
   parseObsidianTypes,
@@ -457,13 +457,29 @@ describe('relation e opções de select inválidas', () => {
     },
   )
 
-  it('lookupRelationFolder acha sem caixa e aceita __proto__', () => {
+  it('relation geral aceita um .base', () => {
+    const { cfg, warns } = parse({ relation: ' World/Places.base ' })
+    expect(cfg.relation.get('related')).toBe('World/Places.base')
+    expect(warns).toEqual([])
+  })
+
+  it('a mesma normalização vale para a entrada da base', () => {
+    for (const raw of [' Games/Sub/ ', 'World/Places.base', '../x', 'a//b', '', 5]) {
+      const settings = { k: { relation: raw } }
+      const cfg = parseVaultwrightProperties(
+        JSON.stringify({ version: 2, properties: settings, bases: { 'A.base': { properties: settings } } }),
+      )!
+      expect(cfg.bases?.get('A.base')?.properties.get('k')?.relation).toBe(cfg.relation.get('k'))
+    }
+  })
+
+  it('lookupRelationTarget acha sem caixa e aceita __proto__', () => {
     const { cfg } = parse({ relation: 'Games' })
     const config: PropertyConfig = { ...EMPTY_PROPERTY_CONFIG, relation: cfg.relation }
-    expect(lookupRelationFolder(config, 'RELATED')).toBe('Games')
-    expect(lookupRelationFolder(config, 'outra')).toBeUndefined()
+    expect(lookupRelationTarget(config, 'RELATED')).toBe('Games')
+    expect(lookupRelationTarget(config, 'outra')).toBeUndefined()
     const proto: PropertyConfig = { ...EMPTY_PROPERTY_CONFIG, relation: new Map([['__proto__', 'X']]) }
-    expect(lookupRelationFolder(proto, '__proto__')).toBe('X')
+    expect(lookupRelationTarget(proto, '__proto__')).toBe('X')
   })
 
   it('isValidRelationFolder == safePagePath', () => {

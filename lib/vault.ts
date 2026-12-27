@@ -1,8 +1,9 @@
 import fs from 'fs'
 import path from 'path'
-import type { PageMeta, BuildGraph, PageSummary, RelationCandidate, RelationEntry, BaseSummary } from '@/builder/types'
+import type { PageMeta, BuildGraph, PageSummary, RelationEntry, BaseSummary } from '@/builder/types'
 import type { TreeNode } from '@/lib/vault-tree'
 import { findKey } from '@/lib/nfc'
+import { parseCandidates, parseRelationExtras, parseResolved } from '@/lib/relation-entry'
 
 // Calculado na chamada (e não no carregamento do módulo) para que testes possam trocar o cwd.
 function dataRoot(): string {
@@ -125,30 +126,64 @@ export function indexKey(index: object, key: string): string | undefined {
   return Object.hasOwn(index, key) ? key : findKey(Object.keys(index), key)
 }
 
-// Candidatos e itens resolvidos de uma chave de relação (casada por `indexKey`); null sem
-// índice para a chave.
-export function getPropertyRelation(slug: string, key: string): RelationEntry | null {
-  const safe = sanitizeSlug(slug)
-  if (!safe) return null
+function isRecord(x: unknown): x is Record<string, unknown> {
+  return typeof x === 'object' && x !== null && !Array.isArray(x)
+}
+
+// O valor da chave de `index` que casa com `key` (`indexKey`), quando é um objeto.
+function recordAt(index: unknown, key: string): Record<string, unknown> | null {
+  if (!isRecord(index)) return null
+  const found = indexKey(index, key)
+  const value = found === undefined ? null : index[found]
+  return isRecord(value) ? value : null
+}
+
+// Um índice de `data/<slug>/`; null quando falta ou não se lê.
+function readIndex(safeSlug: string, name: string): unknown {
   try {
-    const raw: unknown = JSON.parse(fs.readFileSync(path.join(dataRoot(), safe, 'property-relations.json'), 'utf-8'))
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
-    const found = indexKey(raw, key)
-    if (found === undefined) return null
-    const entry = (raw as Record<string, unknown>)[found]
-    if (typeof entry !== 'object' || entry === null) return null
-    const { candidates, resolved } = entry as { candidates?: unknown; resolved?: unknown }
-    if (!Array.isArray(candidates) || typeof resolved !== 'object' || resolved === null || Array.isArray(resolved)) return null
-    return {
-      candidates: candidates.filter(
-        (c): c is RelationCandidate =>
-          typeof c === 'object' && c !== null &&
-          typeof c.link === 'string' && typeof c.label === 'string' && typeof c.path === 'string',
-      ).map(c => ({ link: c.link, label: c.label, path: c.path })),
-      resolved: Object.fromEntries(Object.entries(resolved).filter(([, v]) => typeof v === 'string')) as Record<string, string>,
-    }
+    return JSON.parse(fs.readFileSync(path.join(dataRoot(), safeSlug, name), 'utf-8'))
   } catch {
     return null
+  }
+}
+
+// O alvo de `relation-targets.json` com este nome exato.
+function relationTargetOf(targets: unknown, name: unknown): Record<string, unknown> | null {
+  if (!isRecord(targets) || typeof name !== 'string' || !Object.hasOwn(targets, name)) return null
+  const target = targets[name]
+  return isRecord(target) ? target : null
+}
+
+// Candidatos, itens resolvidos, lugares e notas de fora de uma chave de relação (casada por
+// `indexKey`); null sem índice para a chave. Com `base` (o `.base` da nota), a entrada dela em
+// `relation-targets.json`; sem entrada, a relação geral. Um build antigo, sem esse arquivo, dá só
+// os candidatos e os itens.
+export function getPropertyRelation(slug: string, key: string, base?: string): RelationEntry | null {
+  const safe = sanitizeSlug(slug)
+  if (!safe) return null
+  const index = readIndex(safe, 'relation-targets.json')
+  const { targets, general, bases } = isRecord(index) ? index : {}
+
+  if (base !== undefined && isRecord(bases) && Object.hasOwn(bases, base)) {
+    const entry = recordAt(bases[base], key)
+    const target = relationTargetOf(targets, entry?.target)
+    if (entry && target) {
+      return {
+        candidates: parseCandidates(target.candidates),
+        resolved: parseResolved(entry.resolved),
+        ...parseRelationExtras({ ...target, limit: entry.limit }),
+      }
+    }
+  }
+
+  const entry = recordAt(readIndex(safe, 'property-relations.json'), key)
+  if (!entry || !Array.isArray(entry.candidates) || !isRecord(entry.resolved)) return null
+  const found = isRecord(general) ? indexKey(general, key) : undefined
+  const target = found === undefined ? null : relationTargetOf(targets, (general as Record<string, unknown>)[found])
+  return {
+    candidates: parseCandidates(entry.candidates),
+    resolved: parseResolved(entry.resolved),
+    ...parseRelationExtras(target),
   }
 }
 

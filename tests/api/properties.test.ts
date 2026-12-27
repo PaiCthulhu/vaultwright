@@ -53,6 +53,7 @@ import { buildVault } from '@/builder/pipeline'
 import { MAX_EDIT_ATTEMPTS, propertyHooks } from '@/lib/property-store'
 import { afterPropertyWrite } from '@/lib/property-api'
 import { historyFile, withHistory } from '@/lib/history-store'
+import { noteHooks } from '@/lib/note-create'
 import { resetWriteLimit } from '@/lib/write-limit'
 import { isHistoryFile, removeRoot } from '../lib/property-ops-fixture'
 
@@ -1670,5 +1671,283 @@ describe('limite de escrita', () => {
     mockToken = 'ana'
     await drain()
     expect((await patch({})).status).toBe(429)
+  })
+})
+
+describe('relação: criar a nota junto com o valor', () => {
+  const OWN = 'Notas/Fichas.base'
+  const PLACES = 'Mundo/Lugares.base'
+  const HERO = 'Notas/Heroi'
+  const HERO_TEXT = '---\nlocais:\n  - "[[Alfa]]"\n---\nCorpo.\n'
+  const config = (entry: Record<string, unknown>) => write('.vaultwright/properties.json', JSON.stringify({
+    version: 2, properties: { geral: { relation: 'Mundo/Vilas' } }, bases: { [OWN]: { order: [], properties: { locais: entry } } },
+  }))
+  const create = (...names: string[]) => names.map(n => ({ item: `[[${n}]]`, folder: 'Mundo/Cidades' }))
+  const save = (value: unknown, extra: Record<string, unknown> = {}, expected: unknown = ['[[Alfa]]']) =>
+    patch({ path: HERO, key: 'locais', value, expected, ...extra })
+  const files = () => snapshot().filter(([f]) => !isHistoryFile(f as string))
+  const exists = (p: string) => fs.existsSync(noteFile(p))
+
+  beforeEach(async () => {
+    vault.createNotes = true
+    write(OWN, 'filters:\n  and:\n    - file.inFolder("Notas")\n')
+    write(PLACES, 'filters:\n  and:\n    - file.inFolder("Mundo/Cidades")\n    - Tags.contains("Cidade")\n')
+    write('Mundo/Cidades/Alfa.md', '---\nTags:\n  - Cidade\n---\n')
+    write('.obsidian/types.json', '{"types":{"locais":"multitext","geral":"multitext","Tags":"multitext"}}')
+    write(`${HERO}.md`, HERO_TEXT)
+    config({ format: 'relation', relation: PLACES })
+    await build()
+    vi.mocked(console.log).mockClear()
+  })
+
+  afterEach(() => {
+    noteHooks.beforeWrite = () => {}
+  })
+
+  it('cria a nota, grava o link e põe as duas na frente do build', async () => {
+    const res = await save(['[[Alfa]]', '[[Beta]]'], { create: create('Beta') })
+    expect(res.status).toBe(200)
+    expect(res.json.created).toEqual(['Mundo/Cidades/Beta'])
+    expect(res.json.property.value).toEqual(['[[Alfa]]', '[[Beta]]'])
+    expect(read('Mundo/Cidades/Beta')).toBe('---\nTags:\n  - "Cidade"\n---\n')
+    expect(read(HERO)).toBe('---\nlocais:\n  - "[[Alfa]]"\n  - "[[Beta]]"\n---\nCorpo.\n')
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [HERO, 'Mundo/Cidades/Beta'] }]])
+    expect(withHistory(vaultDir, h => h.last('Mundo/Cidades/Beta'))).toMatchObject({ source: 'app', username: 'ana' })
+    // A linha devolvida já conhece a nota nova, como a do próximo build.
+    await build()
+    expect(res.json.property).toStrictEqual(builtRow(HERO, 'locais'))
+    expect(builtPage('Mundo/Cidades/Beta').base).toBe(PLACES)
+  })
+
+  it('nome igual ao de uma nota de outra pasta: o link sai com o caminho', async () => {
+    write('Beta.md', 'outra')
+    const res = await save(['[[Beta]]', '[[Alfa]]'], { create: create('Beta') })
+    expect(res.json.property.value).toEqual(['[[Mundo/Cidades/Beta]]', '[[Alfa]]'])
+    expect(read(HERO)).toContain('"[[Mundo/Cidades/Beta]]"')
+    expect(read('Beta')).toBe('outra')
+  })
+
+  it('relação geral, com alvo pasta, sem frontmatter', async () => {
+    write('Mundo/Vilas/Zeta.md', 'x')
+    write(`${HERO}.md`, '---\ngeral: []\n---\n')
+    const res = await patch({ path: HERO, key: 'geral', value: ['[[Beta]]'], expected: [], create: [{ item: '[[Beta]]', folder: 'Mundo/Vilas' }] })
+    expect(res.status).toBe(200)
+    expect(read('Mundo/Vilas/Beta')).toBe('')
+  })
+
+  describe('recusa sem deixar nada', () => {
+    async function refused(res: Awaited<ReturnType<typeof patch>>, status: number, code?: string, before?: unknown) {
+      expect(res.status).toBe(status)
+      expect(res.json.code).toBe(code)
+      if (before) expect(files()).toEqual(before)
+      expect(runRebuild).not.toHaveBeenCalled()
+      expect(writeLogs()).toEqual([])
+    }
+
+    it('vault sem createNotes: 403 create-disabled; leitora: 403', async () => {
+      const before = files()
+      delete vault.createNotes
+      await refused(await save(['[[Beta]]'], { create: create('Beta') }), 403, 'create-disabled', before)
+      vault.createNotes = true
+      mockToken = 'bia'
+      await refused(await save(['[[Beta]]'], { create: create('Beta') }), 403, undefined, before)
+    })
+
+    it('sem createNotes, um valor com link morto segue gravando', async () => {
+      delete vault.createNotes
+      const res = await save(['[[Beta]]'])
+      expect(res.status).toBe(200)
+      expect(res.json).not.toHaveProperty('created')
+      expect(exists('Mundo/Cidades/Beta')).toBe(false)
+    })
+
+    it.each([
+      ['não é lista', 'x'], ['item sem folder', [{ item: '[[Beta]]' }]], ['null', null],
+      ['fora do valor', [{ item: '[[Gama]]', folder: 'Mundo/Cidades' }]],
+      ['nome inválido', [{ item: '[[NUL]]', folder: 'Mundo/Cidades' }]],
+    ])('create malformado (%s): 400 create-invalid', async (_, value) => {
+      const before = files()
+      await refused(await save(['[[Beta]]', '[[NUL]]'], { create: value }), 400, 'create-invalid', before)
+    })
+
+    it('chave que não é relação: 400 create-invalid', async () => {
+      const before = files()
+      await refused(
+        await edit('genres', ['a', 'b', '[[Beta]]'], ['a', 'b'], { create: create('Beta') }), 400, 'create-invalid', before)
+    })
+
+    it('expected velho: 409 com a linha atual, e nenhuma nota', async () => {
+      const before = files()
+      const res = await save(['[[Beta]]'], { create: create('Beta') }, ['[[Velho]]'])
+      await refused(res, 409, undefined, before)
+      expect(res.json.property.value).toEqual(['[[Alfa]]'])
+    })
+
+    it('a base alvo mudou depois do build: 409 create-place', async () => {
+      write(PLACES, 'filters:\n  and:\n    - file.inFolder("Mundo/Outras")\n')
+      const before = files()
+      await refused(await save(['[[Beta]]'], { create: create('Beta') }), 409, 'create-place', before)
+    })
+
+    it('nome que já existe: 409 create-exists', async () => {
+      const before = files()
+      await refused(await save(['[[ALFA]]'], { create: create('ALFA') }), 409, 'create-exists', before)
+    })
+
+    it('a recusa diz qual das notas foi', async () => {
+      const before = files()
+      const item = async (names: string[], asked: unknown = create(...names)) => {
+        const res = await save(names.map(n => `[[${n}]]`), { create: asked })
+        return [res.json.code, res.json.item]
+      }
+      expect(await item(['Beta', 'ALFA'])).toEqual(['create-exists', '[[ALFA]]'])
+      expect(await item(['Beta', 'NUL'])).toEqual(['create-invalid', '[[NUL]]'])
+      expect(await item(['Beta', 'Gama'], [...create('Beta'), { item: '[[Gama]]', folder: 'Outra' }]))
+        .toEqual(['create-place', '[[Gama]]'])
+      expect(await item(['Beta'], create('Beta', 'Gama'))).toEqual(['create-invalid', '[[Gama]]'])
+      expect(await item(['Beta'], 'x')).toEqual(['create-invalid', undefined])
+      expect(files()).toEqual(before)
+    })
+
+    it('valor que cita imagem do vault: 400', async () => {
+      const before = files()
+      await refused(await save(['[[Beta]]', '![[img/a.png]]'], { create: create('Beta') }), 400, undefined, before)
+    })
+
+    it('duas notas, e a segunda falha: nenhuma fica e o valor não muda', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const before = files()
+      noteHooks.beforeWrite = p => {
+        if (p.endsWith('Gama')) throw new Error('disco')
+      }
+      await refused(await save(['[[Beta]]', '[[Gama]]'], { create: create('Beta', 'Gama') }), 500, undefined, before)
+    })
+
+    it('a gravação do valor falha: a nota sai', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const before = files()
+      vi.spyOn(propertyHooks, 'beforeCommit').mockImplementation(() => {
+        expect(exists('Mundo/Cidades/Beta')).toBe(true)
+        throw new Error('disco')
+      })
+      await refused(await save(['[[Beta]]'], { create: create('Beta') }), 500, undefined, before)
+    })
+
+    it('outro troca o valor na hora da gravação: 409 e a nota sai', async () => {
+      vi.spyOn(propertyHooks, 'beforeCommit').mockImplementationOnce(() => write(`${HERO}.md`, HERO_TEXT.replace('Alfa', 'Outra')))
+      const res = await save(['[[Beta]]'], { create: create('Beta') })
+      await refused(res, 409)
+      expect(res.json).not.toHaveProperty('leftover')
+      expect(exists('Mundo/Cidades/Beta')).toBe(false)
+    })
+  })
+
+  it('a nota muda em outra parte no meio: tenta de novo com a mesma nota criada', async () => {
+    vi.spyOn(propertyHooks, 'beforeCommit').mockImplementationOnce(() => write(`${HERO}.md`, HERO_TEXT.replace('Corpo', 'Outro')))
+    const res = await save(['[[Beta]]'], { create: create('Beta') })
+    expect(res.status).toBe(200)
+    expect(res.json.created).toEqual(['Mundo/Cidades/Beta'])
+    expect(read(HERO)).toBe('---\nlocais:\n  - "[[Beta]]"\n---\nOutro.\n')
+  })
+
+  it('a nota criada que não sai é relatada, e o build é pedido', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.spyOn(propertyHooks, 'beforeCommit').mockImplementation(() => {
+      write('Mundo/Cidades/Beta.md', 'editada por outro')
+      throw new Error('disco')
+    })
+    const res = await save(['[[Beta]]'], { create: create('Beta') })
+    expect(res.status).toBe(500)
+    expect(res.json).toEqual({ error: 'Erro ao gravar a propriedade', leftover: ['Mundo/Cidades/Beta'] })
+    expect(read(HERO)).toBe(HERO_TEXT)
+    expect(runRebuild.mock.calls).toEqual([['v', { first: ['Mundo/Cidades/Beta'] }]])
+  })
+
+  it('erro depois de o valor chegar ao disco: a nota fica', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.spyOn(propertyHooks, 'afterCommit').mockImplementation(() => {
+      throw new Error('depois da gravação')
+    })
+    expect((await save(['[[Beta]]'], { create: create('Beta') })).status).toBe(500)
+    expect(read(HERO)).toContain('[[Beta]]')
+    expect(exists('Mundo/Cidades/Beta')).toBe(true)
+    // As notas criadas vão ao log e à frente do build, como no sucesso.
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [HERO, 'Mundo/Cidades/Beta'] }]])
+    expect(writeLogs()).toEqual([
+      `[properties] "ana" "v" "${HERO}" "locais"`, '[properties] "ana" "v" "Mundo/Cidades/Beta" nota criada',
+    ])
+  })
+
+  it('a troca devolve erro com a nota já mudada, e depois outro erro: as criadas vão junto', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const rename = fsp.rename
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      await rename(from, to)
+      if (String(to).endsWith('Heroi.md')) throw new Error('depois da troca')
+    })
+    vi.spyOn(propertyHooks, 'afterCommit').mockImplementation(() => {
+      throw new Error('depois da gravação')
+    })
+    expect((await save(['[[Beta]]'], { create: create('Beta') })).status).toBe(500)
+    expect(exists('Mundo/Cidades/Beta')).toBe(true)
+    expect(runRebuild.mock.calls).toEqual([['v', { first: [HERO, 'Mundo/Cidades/Beta'] }]])
+  })
+
+  it('o link que já estava no valor leva a uma nota viva: 400 create-invalid, e o alvo não troca', async () => {
+    write('Beta.md', 'outra')
+    write(`${HERO}.md`, HERO_TEXT.replace('Alfa', 'Beta'))
+    const before = files()
+    for (const value of [['[[Beta]]'], ['[[Beta]]', '[[Alfa]]']]) {
+      const res = await save(value, { create: create('Beta') }, ['[[Beta]]'])
+      expect(res.status).toBe(400)
+      expect(res.json).toMatchObject({ code: 'create-invalid', item: '[[Beta]]' })
+    }
+    expect(files()).toEqual(before)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
+  it('dois pedidos iguais ao mesmo tempo: um cria, o outro é 409', async () => {
+    const both = await Promise.all([1, 2].map(() => save(['[[Beta]]'], { create: create('Beta') })))
+    expect(both.map(r => r.status).sort()).toEqual([200, 409])
+    expect(exists('Mundo/Cidades/Beta')).toBe(true)
+    expect(read(HERO)).toContain('[[Beta]]')
+  })
+
+  it('o link morto já estava no valor: a nota nasce e o valor fica', async () => {
+    write(`${HERO}.md`, HERO_TEXT.replace('Alfa', 'Beta'))
+    const res = await save(['[[Beta]]'], { create: create('Beta') }, ['[[Beta]]'])
+    expect(res.status).toBe(200)
+    expect(res.json.created).toEqual(['Mundo/Cidades/Beta'])
+    expect(res.json.property.html).toContain('/vault/v/Mundo/Cidades/Beta')
+    expect(runRebuild).toHaveBeenCalledTimes(1)
+  })
+
+  describe('limite de uma página', () => {
+    const from = async (items: string[], value: string[], extra: Record<string, unknown> = {}) => {
+      write(`${HERO}.md`, `---\nlocais: [${items.map(i => `"${i}"`).join(', ')}]\n---\n`)
+      return save(value, extra, items)
+    }
+    beforeEach(() => config({ format: 'relation', relation: PLACES, limit: 1 }))
+
+    it.each([
+      [['a'], ['a', 'b'], 400], [[], ['a', 'b'], 400], [['a', 'b'], ['a', 'c'], 400],
+      [['a', 'b', 'c'], ['a', 'b'], 200], [['a'], ['b'], 200], [['a', 'b'], [], 200], [['a', 'b'], ['a', 'b'], 200],
+    ])('%j → %j: %i', async (before, after, status) => {
+      const res = await from(before, after)
+      expect(res.status).toBe(status)
+      expect(res.json.code).toBe(status === 400 ? 'relation-limit' : undefined)
+    })
+
+    it('com create, a recusa vem antes de a nota nascer', async () => {
+      const res = await from(['[[Alfa]]'], ['[[Alfa]]', '[[Beta]]'], { create: create('Beta') })
+      expect(res.json.code).toBe('relation-limit')
+      expect(exists('Mundo/Cidades/Beta')).toBe(false)
+    })
+
+    it('limit numa chave que não é relação não conta', async () => {
+      config({ format: 'multi-select', limit: 1 })
+      expect((await from(['a'], ['a', 'b'])).status).toBe(200)
+    })
   })
 })

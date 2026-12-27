@@ -378,7 +378,8 @@ export function parseBaseFilter(raw: unknown): ParsedFilter {
 // ---------------------------------------------------------------------------
 // Avaliação, em três valores: true, false e null (indefinido)
 
-function lookup(note: BaseNote, key: string): unknown {
+/** O valor de uma chave na nota, pela regra do `findKey`. */
+export function lookup(note: BaseNote, key: string): unknown {
   // Atalho da chave exata, com a mesma regra do `Object.keys` (própria e enumerável): o
   // `length` de um frontmatter que não é mapa não vira chave.
   if (Object.prototype.propertyIsEnumerable.call(note.frontmatter, key)) return note.frontmatter[key]
@@ -405,7 +406,8 @@ function fold(s: string): string {
   return nfc(nfc(s).toLowerCase())
 }
 
-function inFolder(note: BaseNote, folder: string): boolean {
+/** A nota está na pasta ou numa subpasta, sem caixa; vazio ou `/` é o vault inteiro. */
+export function inFolder(note: BaseNote, folder: string): boolean {
   const want = fold(trimSlashes(folder))
   if (want === '') return true
   if (note.folder === '/') return false

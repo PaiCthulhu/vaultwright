@@ -59,7 +59,7 @@ There are great tools for publishing Obsidian vaults — [Quartz](https://quartz
 - **Folders open as auto-generated index pages** (a list of their contents) — handy on mobile.
 - **Local graph** (current page + direct neighbors) and a full **global graph** of every page, both interactive (click a node to navigate).
 - **Right panel** with collapsible sections: local graph, **table of contents**, and **backlinks** ("mentioned in"). Collapse state persists across navigation within a session.
-- **Properties block** — a collapsible, Obsidian-style frontmatter table at the top of each page, with property types (from Obsidian's `types.json` or inferred from the values), list values as colored chips (a vault can pick the chip color of a value, make a text property a single choice from a list of options, and make a list property cite the notes of a folder with a Notion-style relation picker, whose notes show by their titles instead of chips, in its `.vaultwright/properties.json`), empty properties shown as "Empty", locked (read-only) properties marked with a lock; editors (and admins) change property values right on the page, Notion-style: the change shows at once and the vault rebuilds in the background; wikilink values become links, image properties (e.g. `screenshots`) become clickable thumbnails.
+- **Properties block** — a collapsible, Obsidian-style frontmatter table at the top of each page, with property types (from Obsidian's `types.json` or inferred from the values), list values as colored chips (a vault can pick the chip color of a value, make a text property a single choice from a list of options, and make a list property cite the notes of a folder or of a base with a Notion-style relation picker, whose notes show by their titles instead of chips, in its `.vaultwright/properties.json`), empty properties shown as "Empty", locked (read-only) properties marked with a lock; editors (and admins) change property values right on the page, Notion-style: the change shows at once and the vault rebuilds in the background; wikilink values become links, image properties (e.g. `screenshots`) become clickable thumbnails.
 - **Properties per base** — an Obsidian base (a `.base` file) works like a Notion database: on a vault with `manageProperties` turned on, editors create, rename, retype, duplicate and delete a property in every note of the base at once, set its visibility, drag the properties into the base's order, and edit the options and colors of a select. See [Properties per base](#properties-per-base).
 - **Version history** — every note keeps its earlier versions, made in the app or outside it: editors see one side by side with the current note, restore it, and recover deleted notes. See [Version history](#version-history).
 - **Interactive Dataview tables** (filter + sort) and **Notion-style filters** for galleries.
@@ -155,7 +155,8 @@ Then edit it **or** add vaults from the admin UI (step 6).
       "titleProperty": "title",           // optional: frontmatter property to use as page title
       "coverProperty": "cover",           // optional: frontmatter property holding the banner (cover/banner)
       "comments": false,                  // optional: turn comments on for this vault (default: off)
-      "manageProperties": false           // optional: let editors change the properties of the vault's bases (default: off)
+      "manageProperties": false,          // optional: let editors change the properties of the vault's bases (default: off)
+      "createNotes": false                // optional: let editors create notes from the picker of a relation (default: off)
     }
   ]
 }
@@ -276,9 +277,10 @@ Comments are off by default. Turn them on per vault with `"comments": true` in `
 
 An Obsidian base (a `.base` file) groups the notes its filter accepts, the way a Notion database groups its pages. Vaultwright treats the properties of those notes as shared:
 
-- **Property menu.** Clicking a property's name opens a menu to rename it, change its type (text, number, select, multi-select, date, date and time, checkbox, URL, email, phone), set its visibility (always shown, hidden when empty, always hidden), duplicate it or delete it, in every note of the base. **+ Add property** creates one in all of them. A note that lacks a property of its base shows it empty, ready to fill.
+- **Property menu.** Clicking a property's name opens a menu to rename it, change its type (text, number, select, multi-select, date, date and time, checkbox, URL, email, phone, relation), set its visibility (always shown, hidden when empty, always hidden), duplicate it or delete it, in every note of the base. **+ Add property** creates one in all of them. A note that lacks a property of its base shows it empty, ready to fill.
 - **Order.** Dragging a property by its handle sets the order for the whole base; notes take it as they are saved.
 - **Options.** A select or multi-select has an options panel: create, reorder, rename, delete and color its options, with the palette or a **custom color** (any hex, at an opacity, readable in both themes). Once a base declares the options of a property, a new value typed into a note becomes an option too.
+- **Relations.** A relation points at a folder or at a base, with an optional limit of one page. With `"createNotes": true` (or **Create notes** in the admin panel), its picker creates the missing note where it belongs, already filled in with what the base's filter requires.
 - **Safe by default.** Every change that rewrites notes shows a preview first, counting the notes that change and the ones that would lose a value, and is refused when it would break something (a property the base's filter uses, the vault's title, a protected key). An operation that stops halfway can be continued or abandoned, and one that ended can be [undone](#version-history).
 
 Everything is written to plain files Obsidian reads: the notes' frontmatter, the `.base`, `.obsidian/types.json`, and the base's settings in `.vaultwright/properties.json`. It is **off by default**: turn it on per vault with the **Manage properties** checkbox in the admin panel, or `"manageProperties": true` in `vaults.config.json`. Only editors and admins of the vault get the controls, and only on a note that belongs to exactly one base the app understands.
@@ -295,6 +297,7 @@ npx tsx scripts/properties.ts create    --vault <slug> --base "Notes/My Base.bas
 npx tsx scripts/properties.ts rename    --vault <slug> --base "Notes/My Base.base" --key status --to state
 npx tsx scripts/properties.ts duplicate --vault <slug> --base "Notes/My Base.base" --key state   # copy named "state (cópia)"
 npx tsx scripts/properties.ts retype    --vault <slug> --base "Notes/My Base.base" --key rating --format text
+npx tsx scripts/properties.ts retype    --vault <slug> --base "Notes/My Base.base" --key places --format relation --target "World/Places.base" [--limit 1]
 npx tsx scripts/properties.ts delete    --vault <slug> --base "Notes/My Base.base" --key rating
 npx tsx scripts/properties.ts rename-option --vault <slug> --base "Notes/My Base.base" --key state --option todo --to "to do"
 npx tsx scripts/properties.ts delete-option --vault <slug> --base "Notes/My Base.base" --key state --option "to do"
@@ -307,7 +310,7 @@ npx tsx scripts/properties.ts undo <id> --vault <slug>                          
 
 - Without `--yes` (or with `--dry-run`) nothing is written: it prints how many notes would change and how many would lose a value. Add `--yes` to apply it; the script then waits for the vault's build.
 - Writing needs `"manageProperties": true` on the vault (in `vaults.config.json` or the admin UI); `bases` and the preview work without it.
-- Formats: `text`, `number`, `select`, `multi-select`, `date`, `datetime`, `checkbox`, `url`, `email`, `phone`.
+- Formats: `text`, `number`, `select`, `multi-select`, `date`, `datetime`, `checkbox`, `url`, `email`, `phone`, `relation` (with `--target`, a folder or a `.base`).
 - Some properties can't be changed: one the base's filter uses, one that is protected or read-only, the vault's title or cover property, and the keys the app reserves (`tags`, `aliases`, `cover`, `banner`, …). Neither can a new name the base's filter uses. Formulas and view filters that use the property are never rewritten; the preview warns about them, and also when the `.base` itself can't be rewritten safely.
 - If some notes fail (for example a note being edited at the same time), the operation stays pending: fix them and run `continue`, or `abandon` it. `relink` points the settings of a base that was moved or renamed at its new path.
 - `--user <name>` is the name written to the log (default `script`). The exit code is 0 on success and 1 on a refusal (a dry run included), an error, a failed note, a failed build, an operation of another process or an `abandon` that couldn't write some of the settings (it lists them; the operation stays pending only when a file was busy, and then run `abandon` again).

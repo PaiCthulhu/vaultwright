@@ -45,6 +45,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved, onRefresh, onBusyCha
   const [coverProperty, setCoverProperty] = useState(vault?.coverProperty ?? '')
   const [comments, setComments] = useState(vault?.comments === true)
   const [manageProperties, setManageProperties] = useState(vault?.manageProperties === true)
+  const [createNotes, setCreateNotes] = useState(vault?.createNotes === true)
 
   const [saving, setSaving] = useState(false)
   const [rebuilding, setRebuilding] = useState(false)
@@ -72,6 +73,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved, onRefresh, onBusyCha
     setCoverProperty(vault?.coverProperty ?? '')
     setComments(vault?.comments === true)
     setManageProperties(vault?.manageProperties === true)
+    setCreateNotes(vault?.createNotes === true)
     setError(null)
     setRebuildMsg(null)
   }
@@ -98,6 +100,7 @@ export function VaultDetailPanel({ vault, onClose, onSaved, onRefresh, onBusyCha
         coverProperty: coverProperty.trim() === '' ? null : coverProperty.trim(),
         comments,
         manageProperties,
+        createNotes,
       }
       const res = isNew
         ? await fetch('/api/admin/vaults', {
@@ -298,6 +301,14 @@ export function VaultDetailPanel({ vault, onClose, onSaved, onRefresh, onBusyCha
             {t('admin.vaultDetail.manageProperties')}
           </label>
           <p className={helperCls}>{t('admin.vaultDetail.managePropertiesHelp')}</p>
+        </div>
+
+        <div>
+          <label className={`${labelCls} flex items-center gap-2`}>
+            <input type="checkbox" checked={createNotes} onChange={(e) => setCreateNotes(e.target.checked)} />
+            {t('admin.vaultDetail.createNotes')}
+          </label>
+          <p className={helperCls}>{t('admin.vaultDetail.createNotesHelp')}</p>
         </div>
 
         {rebuildMsg && (

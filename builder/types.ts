@@ -1,4 +1,7 @@
 import type { ChipColor } from '../lib/property-color'
+import type { RelationPlace } from './relation-places'
+
+export type { FillValue, RelationPlace } from './relation-places'
 
 export interface PageMeta {
   path: string                         // e.g. "Exemplares/Alfa" — forward slashes
@@ -53,8 +56,10 @@ export interface PageProperty {
   select?: true
   /** Cores escolhidas por valor (`colors` no `.vaultwright`), em linha select ou de lista. */
   colors?: Record<string, ChipColor>
-  /** Lista que cita notas de uma pasta (`relation` no `.vaultwright`): o editor oferece as notas. */
+  /** Lista que cita notas de uma pasta ou de uma base (`relation` no `.vaultwright`): o editor oferece as notas. */
   relation?: true
+  /** Relação de uma página só (`limit` na entrada da base). */
+  limit?: 1
   /** Formato que a base declara e que vale para o tipo de disco, quando o tipo sozinho não o diz. */
   format?: 'multi-select' | 'url' | 'email' | 'phone'
   /** Cor personalizada por opção (`custom` das opções da base), em linha select ou de lista. */
@@ -74,10 +79,43 @@ export interface RelationCandidate {
   path: string  // caminho da nota no vault, sem .md
 }
 
-/** Índice de uma chave de relação: as notas da pasta e o que cada item usado resolve. */
+/** Por que não se cria nota num alvo de relação. */
+export type RelationProblem = 'missing-target' | 'unsupported-base' | 'filter-too-big' | 'no-place'
+
+/** Nota num lugar da base que fica fora dela até preencher as chaves de `ask`. */
+export interface OutsideNote {
+  link: string
+  label: string
+  path: string
+  ask: string[]
+}
+
+/** O que há num alvo de relação: uma pasta ou um `.base`. */
+export interface RelationTarget {
+  candidates: RelationCandidate[]
+  outside: OutsideNote[]
+  places: RelationPlace[] // onde uma nota nova pode nascer
+  problem?: RelationProblem
+}
+
+/** `data/<slug>/relation-targets.json`: os alvos uma vez só, e quem aponta para cada um. */
+export interface RelationTargets {
+  targets: Record<string, RelationTarget>
+  general: Record<string, string> // chave → alvo
+  bases: Record<string, Record<string, { target: string; resolved: Record<string, string>; limit?: 1 }>>
+}
+
+/**
+ * Índice de uma chave de relação: as notas do alvo e o que cada item usado resolve. O resto vem do
+ * alvo e da base, na resposta da rota; `property-relations.json` não o traz.
+ */
 export interface RelationEntry {
   candidates: RelationCandidate[]
   resolved: Record<string, string> // item usado → caminho do candidato
+  outside?: OutsideNote[]
+  places?: RelationPlace[]
+  problem?: RelationProblem
+  limit?: 1
 }
 
 export interface PageComment {

@@ -70,6 +70,17 @@ describe('localWins', () => {
   })
 })
 
+describe('linha gravada com nota criada', () => {
+  const alive: LocalProperty = { ...entry('v1', ['v1']), created: true, row: { ...r('status', 'v1'), html: 'vivo' } }
+  it('vale sobre o mesmo valor com outro html, até chegar um properties novo', () => {
+    expect(mergeProperties([r('status', 'v1')], map(alive))[0].html).toBe('vivo')
+    expect(pruneLocalProperties([r('status', 'v1')], map(alive)).size).toBe(0)
+  })
+  it('não vence o valor de outra pessoa', () => {
+    expect(localWins(alive, r('status', 'v9'))).toBe(false)
+  })
+})
+
 describe('pruneLocalProperties', () => {
   it('tira a entrada que o servidor alcançou', () => {
     const out = pruneLocalProperties([r('status', 'v1')], map(entry('v1', ['v0'])))

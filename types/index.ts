@@ -21,6 +21,9 @@ export interface VaultConfig {
   // false): sem ela, nada grava no `.vaultwright`. A leitura da configuração vale sempre, e o
   // builder ignora a flag.
   manageProperties?: boolean
+  // Criar notas pelo seletor de relação, junto com o valor. Desligada por padrão (ausente = false).
+  // O builder ignora a flag.
+  createNotes?: boolean
 }
 
 export type VaultLevel = 'reader' | 'editor'

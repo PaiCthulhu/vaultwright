@@ -1,26 +1,29 @@
 'use client'
 
 // Menu de uma propriedade, aberto pelo nome dela (só para quem edita, com `manageProperties`, numa
-// nota de base suportada): renomear (Enter no nome), Tipo, Opções (só numa seleção), Visibilidade,
-// Duplicar e Excluir. Renomear, tipo, duplicar e excluir passam por uma prévia e uma confirmação
-// dentro do menu; renomear ou excluir uma opção, dentro da edição dela, que abre por cima da lista
-// de opções, fora do menu (a altura máxima dele a cortaria). A visibilidade e as mudanças de opção
-// que só mexem na configuração (criar, ordem, cor) gravam na hora. Item que não pode agora fica
-// apagado, com o motivo escrito.
+// nota de base suportada): renomear (Enter no nome), Tipo, Opções (só numa seleção), Relacionada a
+// e Limite (só numa relação), Visibilidade, Duplicar e Excluir. O tipo Relação pede o alvo antes da
+// prévia. Renomear, tipo, duplicar e excluir passam por uma prévia e uma confirmação dentro do
+// menu; renomear ou excluir uma opção, dentro da edição dela, que abre por cima da lista de opções,
+// fora do menu (a altura máxima dele a cortaria). A visibilidade, o alvo e o limite, e as mudanças
+// de opção que só mexem na configuração (criar, ordem, cor) gravam na hora. Item que não pode agora
+// fica apagado, com o motivo escrito.
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import type { PageProperty } from '@/builder/types'
 import type { CreatableFormat, PropertyOp } from '@/lib/property-ops'
+import type { RelationSetting } from '@/lib/relation-target'
 import type { ChipColor } from '@/lib/property-color'
 import type { CustomColor } from '@/lib/custom-color'
 import { truncatedTitle } from '@/lib/truncated-title'
 import { arrowFocus, topInset } from '@/lib/menu-dom'
 import {
-  CREATABLE_FORMATS, OpConfirm, failureText, opFlowSpec, useOpFlow, type BaseOps,
+  CREATABLE_FORMATS, OpConfirm, failureText, keyEntry, opFlowSpec, useOpFlow, type BaseOps,
 } from '@/components/viewer/PropertyOperation'
 import { propertyReasons } from '@/components/viewer/property-reasons'
 import { PropertyOptions } from '@/components/viewer/PropertyOptions'
+import { RelationTargetPicker, relationSetting, relationSummary, targetName } from '@/components/viewer/RelationTargetPicker'
 import { MenuIcon } from '@/components/viewer/MenuIcon'
 import { TypeIconSvg, propertyIconKind, type PropertyIconKind } from '@/components/viewer/PropertyIcon'
 
@@ -63,9 +66,9 @@ function fitPopup(el: HTMLElement) {
   el.style.maxHeight = Math.round(Math.max(FIT_MIN, Math.min(up ? above : below, window.innerHeight * 0.7))) + 'px'
 }
 
-type Panel = 'main' | 'type' | 'visibility' | 'options'
+type Panel = 'main' | 'type' | 'visibility' | 'options' | 'target' | 'limit'
 
-function MenuItem({ label, reason, onSelect, radio, checked, className, icon, value, sub, showReason = true, reasonId }: {
+function MenuItem({ label, reason, onSelect, radio, checked, className, icon, value, valueTitle, sub, showReason = true, reasonId }: {
   label: string
   reason?: string | null
   onSelect: () => void
@@ -76,6 +79,8 @@ function MenuItem({ label, reason, onSelect, radio, checked, className, icon, va
   icon?: ReactNode
   /** Texto apagado à direita (o valor atual). */
   value?: string
+  /** O texto inteiro do valor, quando `value` é uma forma curta dele. */
+  valueTitle?: string
   /** Abre um submenu: chevron à direita. */
   sub?: boolean
   /** Falso quando o motivo já está escrito em outro lugar do menu. */
@@ -101,21 +106,23 @@ function MenuItem({ label, reason, onSelect, radio, checked, className, icon, va
         <span className="vault-prop-keymenu-label">{label}</span>
         {disabled && showReason ? <span className="vault-prop-keymenu-why">{reason}</span> : null}
       </span>
-      {value ? <span className="vault-prop-keymenu-value">{value}</span> : null}
+      {value ? <span className="vault-prop-keymenu-value" title={valueTitle}>{value}</span> : null}
       {disabled ? <MenuIcon name="lock" /> : sub ? <MenuIcon name="chevron" /> : null}
     </button>
   )
 }
 
-export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure }: {
+export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onOpen, onFailure }: {
   row: PageProperty
   ops: BaseOps
   /** Aplica a visibilidade na tela na hora (e a desfaz numa falha, com `row` nulo). */
   onVisibility: (key: string, visibility: Visibility, rowEl: HTMLElement | null) => void
   /** Mostra a cor nova de uma opção na página na hora; devolve como desfazê-la. */
   onOptionColor: (key: string, name: string, color: ChipColor, custom?: CustomColor) => () => void
-  /** Falha que chega depois de o menu sumir (a linha foi para trás do "mais", o menu fechou). */
-  onFailure: (key: string, errorKey: string) => void
+  /** O texto de uma falha que chega com o menu fechado (ou a linha já atrás do "mais"): aparece na linha. */
+  onFailure: (key: string, text: string) => void
+  // O menu abriu: o aviso que uma tentativa anterior deixou na linha já não vale.
+  onOpen: (key: string) => void
 }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
@@ -135,6 +142,11 @@ export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure 
     }
   }, [])
   const whyId = useId()
+  // O alvo e o limite pedidos que ainda gravam. Uma mudança espera a anterior: a versão do arquivo é
+  // a que a anterior deixou.
+  const [pendingRelation, setPendingRelation] = useState<RelationSetting | null>(null)
+  const relationQueue = useRef<Promise<unknown>>(Promise.resolve())
+  const relationSeq = useRef(0)
 
   // A operação começou: a confirmação já saiu (`useOpFlow`, a do menu ou a da edição de uma
   // opção), o menu fecha e o foco volta ao nome. O início pedido na edição de uma opção chega
@@ -159,6 +171,7 @@ export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure 
     setPanel('main')
     setName(row.key)
     setError(null)
+    onOpen(row.key)
     cancel()
     setLoading(true)
     void ops.loadConfig().then(fail => {
@@ -217,15 +230,19 @@ export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure 
 
   const config = ops.config
   const {
-    renameReason, optionReason, retypeReason, visibilityReason, duplicateReason, optionConfigReason,
+    renameReason, optionReason, retypeReason, visibilityReason, duplicateReason, optionConfigReason, relationReason,
   } = propertyReasons(row, ops, t)
   const current = rowFormat(row)
+  const isRelation = current === 'relation'
+  // O alvo e o limite que valem: os da mudança que ainda grava, senão os da configuração (o alvo da
+  // entrada da base, ou o geral).
+  const relation = !isRelation ? null : pendingRelation ?? (config ? keyEntry(config.relations, row.key) ?? null : null)
   const iconKind: PropertyIconKind = propertyIconKind(row)
   const hasOptions = current === 'select' || current === 'multi-select'
   const visibility: Visibility = row.visibility ?? 'always'
 
-  function run(op: PropertyOp, title: string) {
-    void ask(opFlowSpec(ops, op, title))
+  function run(op: PropertyOp, title: string, note?: string) {
+    void ask(opFlowSpec(ops, op, title, note))
   }
 
   function rename() {
@@ -234,15 +251,43 @@ export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure 
     run({ kind: 'rename', key: row.key, to }, t('propertyOps.confirm.rename', { key: row.key, to }))
   }
 
-  function retype(format: CreatableFormat) {
+  function retype(format: CreatableFormat, setting?: RelationSetting) {
     if (format === current) {
       setPanel('main')
       return
     }
+    // Relação: primeiro o alvo.
+    if (format === 'relation' && !setting) {
+      setPanel('target')
+      return
+    }
     run(
-      { kind: 'retype', key: row.key, format },
+      { kind: 'retype', key: row.key, format, ...(setting && { relation: setting }) },
       t('propertyOps.confirm.retype', { key: row.key, type: t('properties.type.' + format) }),
+      setting && relationSummary(t, setting),
     )
+  }
+
+  // O alvo ou o limite de uma relação que já existe: só a configuração, na hora.
+  async function changeRelation(next: RelationSetting) {
+    setPanel('main')
+    if (relation && next.target === relation.target && next.limit === relation.limit) return
+    setError(null)
+    setPendingRelation(next)
+    const seq = ++relationSeq.current
+    const turn = relationQueue.current.then(async () => {
+      const fail = await ops.changeConfig({ kind: 'relation', key: row.key, ...next })
+      // Outra mudança passou na frente (o 409 não traz o alvo que vale), ou não houve resposta e esta
+      // pode ter gravado: relê, antes da próxima da fila.
+      if (fail && (fail.version !== undefined || fail.status === 0)) await ops.loadConfig()
+      return fail
+    })
+    relationQueue.current = turn.catch(() => {})
+    const fail = await turn
+    if (seq === relationSeq.current) setPendingRelation(null)
+    if (!fail) return
+    if (popupRef.current) setError(failureText(t, fail))
+    else onFailure(row.key, failureText(t, fail))
   }
 
   async function changeVisibility(next: Visibility) {
@@ -254,8 +299,8 @@ export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure 
     const fail = await ops.changeConfig({ kind: 'visibility', key: row.key, visibility: next })
     if (!fail) return
     onVisibility(row.key, before, null)
-    if (mounted.current) setError(failureText(t, fail))
-    else onFailure(row.key, fail.errorKey)
+    if (popupRef.current) setError(failureText(t, fail))
+    else onFailure(row.key, failureText(t, fail))
   }
 
   function onKey(e: KeyboardEvent<HTMLDivElement>) {
@@ -294,13 +339,33 @@ export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure 
         {CREATABLE_FORMATS.map(f => (
           <MenuItem
             key={f} radio checked={f === current} label={t('properties.type.' + f)} icon={<TypeIconSvg kind={f} />}
+            sub={f === 'relation' && f !== current}
             reason={f === current ? null : retypeReason} onSelect={() => retype(f)}
           />
         ))}
-        <MenuItem
-          radio checked={current === 'relation'} label={t('properties.type.relation')} icon={<TypeIconSvg kind="relation" />}
-          reason={t('propertyOps.menu.relation')} onSelect={() => {}}
-        />
+        <MenuItem label={t('propertyOps.menu.back')} onSelect={() => setPanel('main')} className="is-back" icon={<MenuIcon name="back" />} />
+      </div>
+    )
+  } else if (panel === 'target') {
+    // De uma relação, só muda a configuração; de outro tipo, a escolha leva à prévia da troca.
+    body = (
+      <RelationTargetPicker
+        targets={config.relationTargets} value={relation}
+        onChoose={next => (isRelation ? void changeRelation(next) : retype('relation', next))}
+        onBack={() => setPanel(isRelation ? 'main' : 'type')}
+        busyReason={isRelation ? relationReason : retypeReason}
+      />
+    )
+  } else if (panel === 'limit' && relation) {
+    body = (
+      <div role="menu" aria-label={t('propertyOps.relation.limit')}>
+        {[false, true].map(one => (
+          <MenuItem
+            key={String(one)} radio checked={one === (relation.limit === 1)} icon={<MenuIcon name={one ? 'page' : 'copy'} />}
+            label={t(one ? 'propertyOps.relation.onePage' : 'propertyOps.relation.noLimit')}
+            reason={relationReason} onSelect={() => void changeRelation(relationSetting(relation.target, one))}
+          />
+        ))}
         <MenuItem label={t('propertyOps.menu.back')} onSelect={() => setPanel('main')} className="is-back" icon={<MenuIcon name="back" />} />
       </div>
     )
@@ -318,7 +383,7 @@ export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure 
         onBack={() => setPanel('main')}
         onStarted={started}
         onColor={(name, color, custom) => onOptionColor(row.key, name, color, custom)}
-        onFailure={errorKey => onFailure(row.key, errorKey)}
+        onFailure={text => onFailure(row.key, text)}
         configReason={optionConfigReason}
         opReason={optionReason}
       />
@@ -364,6 +429,22 @@ export function PropertyMenu({ row, ops, onVisibility, onOptionColor, onFailure 
             <MenuItem
               label={t('propertyOps.menu.options')} icon={<MenuIcon name="sliders" />} sub
               onSelect={() => setPanel('options')}
+            />
+          ) : null}
+          {isRelation ? (
+            <MenuItem
+              label={t('propertyOps.relation.target')} icon={<TypeIconSvg kind="relation" />} sub
+              value={relation ? targetName(relation.target) : undefined} valueTitle={relation?.target}
+              reason={relationReason} showReason={relationReason !== renameReason} reasonId={whyId}
+              onSelect={() => setPanel('target')}
+            />
+          ) : null}
+          {relation ? (
+            <MenuItem
+              label={t('propertyOps.relation.limit')} icon={<MenuIcon name="page" />} sub
+              value={t(relation.limit === 1 ? 'propertyOps.relation.onePage' : 'propertyOps.relation.noLimit')}
+              reason={relationReason} showReason={relationReason !== renameReason} reasonId={whyId}
+              onSelect={() => setPanel('limit')}
             />
           ) : null}
           <MenuItem

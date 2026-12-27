@@ -27,6 +27,7 @@
 // Desfazer uma operação inteira é a rodada de `lib/property-undo.ts`, que usa daqui a reserva, a
 // pendência e o fim da rodada; Continuar e Abandonar reconhecem a pendência dela (`undoOf`). Os dois
 // módulos se importam: nenhum usa o outro ao carregar, só dentro de funções.
+import { isUtf8 } from 'buffer'
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
@@ -35,8 +36,7 @@ import type { VaultConfig } from '@/types'
 import type { PropertyType, PropertyValue } from '@/builder/types'
 import type { BaseNote } from '@/builder/base-filter'
 import { baseTester, resolveBases, type BaseGroup } from '@/builder/bases'
-import { extractFrontmatter, frontmatterTooHeavy, withinLimits } from '@/builder/frontmatter'
-import { isInCommentsFolder, noteFamilyFields, resolveFamilies } from '@/builder/note-family'
+import { isInCommentsFolder, noteFamilyFields } from '@/builder/note-family'
 import { compareText, imageTarget, isHiddenProperty, valueCitesImage } from '@/builder/plugins/properties'
 import {
   LIST_PROPERTY_TYPES,
@@ -49,9 +49,9 @@ import {
   resolvePropertyType,
   type PropertyConfig,
 } from '@/builder/property-types'
-import { isScannedPath, scanBases, scanVault } from '@/builder/scanner'
+import { isScannedPath, scanBases } from '@/builder/scanner'
 import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
-import { FORMAT_DISK_TYPE, baseView, isValidOptionName, matchBaseEntry, orphanEntries, type BaseView, type PropertyFormat } from '@/builder/vaultwright'
+import { FORMAT_DISK_TYPE, baseView, isBaseTarget, isValidOptionName, matchBaseEntry, orphanEntries, type BaseView, type PropertyFormat } from '@/builder/vaultwright'
 import { renameBaseKey, removeBaseKey } from '@/lib/base-edit'
 import {
   editFrontmatterValue,
@@ -73,7 +73,7 @@ import {
 } from '@/lib/frontmatter-structure'
 import { findKey, foldKey, nfc } from '@/lib/nfc'
 import { TYPES_CHANGED, updateObsidianTypes, type MutableTypes } from '@/lib/obsidian-types'
-import { convertValue, hasSeconds, keepsSeconds, type CreatableFormat } from '@/lib/property-convert'
+import { convertValue, hasSeconds, keepsSeconds, relationItems, type CreatableFormat, type NoteNames } from '@/lib/property-convert'
 import { CONFIG_UNREADABLE, CUSTOM_COLOR_INVALID, PropertyError, WRITE_NOT_VERIFIED } from '@/lib/property-messages'
 import { chipColor, isChipColor, type ChipColor } from '@/lib/property-color'
 import {
@@ -94,6 +94,9 @@ import {
 } from '@/lib/property-pending'
 import { MAX_EDIT_ATTEMPTS, readPropertyConfig } from '@/lib/property-store'
 import { reasonOf } from '@/lib/error-reason'
+import {
+  candidateNames, noteFolders, notesInFolder, parseLinks, parseRelationSetting, parseWhole, resolveTarget, type RelationSetting,
+} from '@/lib/relation-target'
 import { captured, flushCaptures, isHistoryPaused, pauseIfLocked } from '@/lib/history-capture'
 import { historyFile } from '@/lib/history-store'
 import { sweepVault } from '@/lib/history-sweep'
@@ -102,17 +105,20 @@ import { scannedVaultFile } from '@/lib/pending-page'
 import { UndoSettingsChanged, abandonUndo, loadUndo, previewContinueUndo, runUndo, type Undoing } from '@/lib/property-undo'
 import { runRebuild, type RebuildResult } from '@/lib/rebuild'
 import { CONFIG_CHANGED, OPTION_EXISTS, decodeUtf8, optionList, readVaultwright, updateVaultwright } from '@/lib/vaultwright-store'
-import { codeOf, isLocked, overLocks, replaceFileIfUnchanged, withVaultLock } from '@/lib/vault-write'
+import { brokenBlock, listedNotes, noteFields, slicer, systemCode, toBaseNote, vaultNotes, type Unread, type VaultNote } from '@/lib/vault-notes'
+import { codeOf, isLocked, overLocks, replaceFileIfUnchanged, vaultLinkResolver, withVaultLock } from '@/lib/vault-write'
+import { isNoteItem } from '@/lib/wikilink-label'
 
 // ─── Tipos públicos ───────────────────────────────────────────────────────────
 
-export type { CreatableFormat }
+export type { CreatableFormat, RelationSetting }
 
 export type PropertyOp =
-  | { kind: 'create'; key: string; format: CreatableFormat }
+  // `relation` vem com o formato `relation`, e só com ele.
+  | { kind: 'create'; key: string; format: CreatableFormat; relation?: RelationSetting }
   | { kind: 'rename'; key: string; to: string }
   | { kind: 'duplicate'; key: string }
-  | { kind: 'retype'; key: string; format: CreatableFormat }
+  | { kind: 'retype'; key: string; format: CreatableFormat; relation?: RelationSetting }
   | { kind: 'delete'; key: string }
   // Opções de uma chave de seleção (única ou múltipla): trocam o valor nas notas do grupo.
   | { kind: 'rename-option'; key: string; option: string; to: string }
@@ -136,6 +142,8 @@ export type RefusalCode =
   | 'disabled'
   | 'option'
   | 'other-operation'
+  // Só com o formato relação
+  | 'target'
   // Só ao desfazer: a operação não pode ser desfeita, ou há uma mais nova por desfazer na base.
   | 'not-undoable'
   | 'not-latest'
@@ -157,6 +165,11 @@ export interface OpPreview {
   skipped: { reason: 'conflict' | 'hidden' | 'unreadable'; count: number }[]
   warnings: ('formula' | 'view-filter' | 'base-file')[]
   refusal?: { code: RefusalCode; detail?: string }
+  /**
+   * Só ao trocar o tipo para relação: os itens das notas que não falhariam que já são links, os que
+   * viram link e os que ficam como texto solto.
+   */
+  relation?: { links: number; linked: number; loose: number }
   /**
    * Só na prévia do que falta (`previewContinue`): as notas que ficariam sem a operação num
    * Abandonar agora (as que faltam e ainda não estão no estado final), o número que o resultado
@@ -218,6 +231,7 @@ export const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
   running: 'Há uma operação em andamento neste vault',
   disabled: 'A gestão de propriedades está desligada neste vault',
   option: 'A opção não existe nesta propriedade',
+  target: 'O alvo da relação não existe ou não é suportado',
   'other-operation': 'A operação pendente neste vault não é a que foi pedida',
   'not-undoable': 'Esta operação não pode ser desfeita',
   'not-latest': 'Há uma operação mais nova nesta base ou nas mesmas notas; desfaça-a antes',
@@ -351,12 +365,6 @@ const CODE_OF_TEXT: ReadonlyMap<string, FailureCode> = new Map(
   (Object.entries(FAILURE_MESSAGES) as [FailureCode, string][]).map(([code, text]) => [text, code]),
 )
 
-/** O código de erro do sistema (`EIO`, `EBUSY`…), só quando é texto não vazio: um `code` numérico não vira `detail`. */
-function systemCode(e: unknown): string | undefined {
-  const code: unknown = codeOf(e)
-  return typeof code === 'string' && code !== '' ? code : undefined
-}
-
 /** O motivo de uma falha antes de ter caminho: o código (ou o texto) e o `detail`, quando há. */
 export type Failed = { reason: string; detail?: string }
 
@@ -419,6 +427,7 @@ const LIST_NAME_RE = /^(?:tags|aliases)$/i
 const BANNER_KEY_RE = /^(?:cover|banner)_(?:x|y|height)$/i
 const CREATABLE: readonly CreatableFormat[] = [
   'text', 'number', 'select', 'multi-select', 'date', 'datetime', 'checkbox', 'url', 'email', 'phone',
+  'relation',
 ]
 export const isCreatableFormat = (x: unknown): x is CreatableFormat =>
   typeof x === 'string' && (CREATABLE as readonly string[]).includes(x)
@@ -487,6 +496,8 @@ const variantsOf = (keys: readonly string[], key: string): string[] => {
   return keys.filter(k => foldKey(k) === f)
 }
 
+export { noteFields, slicer, vaultNotes, type VaultNote }
+
 // Valor vazio para contar perda e para o tipo de fora: ausente, nulo, texto em branco, lista
 // vazia e checkbox desmarcado.
 const isEmptyValue = (raw: unknown): boolean =>
@@ -504,90 +515,6 @@ const introducesImage = (before: unknown, after: unknown): boolean => valueCites
 const citesImage = (raw: unknown): boolean =>
   (typeof raw === 'string' && imageTarget(raw) !== null) ||
   (Array.isArray(raw) && raw.some(item => typeof item === 'string' && imageTarget(item) !== null))
-
-/** O motivo de uma nota que não se leu: `note-unreadable`, com o código do sistema quando há, ou `too-heavy`. */
-interface Unread {
-  reason: 'note-unreadable' | 'too-heavy'
-  detail?: string
-}
-
-// Uma `.md` lida do disco. `frontmatter` é `{}` sem bloco ou com um que não se lê; aí `block` é o
-// texto bruto do bloco, quando há um (`blockCites`).
-export interface VaultNote {
-  path: string
-  title: string
-  bytes: Buffer
-  frontmatter: Record<string, unknown>
-  block?: string
-  /** A nota não pôde ser lida: o motivo (`note-unreadable`, com o código do sistema). `bytes` e `frontmatter` vêm vazios. */
-  unread?: Unread
-  /** Frontmatter pesado demais (`frontmatterTooHeavy`, `withinLimits`): `frontmatter` vem vazio, e as propriedades não se sabem. */
-  heavy?: true
-}
-
-const READ_BATCH = 32
-const SLICE_MS = 15
-
-// Devolve o controle ao event loop quando o trecho síncrono passa de `SLICE_MS`.
-export function slicer(): () => Promise<void> {
-  let start = performance.now()
-  return async () => {
-    if (performance.now() - start < SLICE_MS) return
-    await new Promise<void>(resolve => setImmediate(resolve))
-    start = performance.now()
-  }
-}
-
-const BLOCK_RE = /^\uFEFF?---[^\n]*\n([\s\S]*?)(?:\n---|$)/
-
-/** O frontmatter de uma nota como `vaultNotes` o dá. */
-export function noteFields(bytes: Buffer, title: string): Pick<VaultNote, 'frontmatter' | 'block' | 'heavy'> {
-  const raw = bytes.toString('utf8').replace(/\r\n/g, '\n')
-  const frontmatter = frontmatterTooHeavy(raw) ? null : extractFrontmatter(raw, title).frontmatter
-  if (!frontmatter || !withinLimits(frontmatter)) return { frontmatter: {}, block: BLOCK_RE.exec(raw)?.[1] ?? '', heavy: true }
-  const block = Object.keys(frontmatter).length === 0 ? BLOCK_RE.exec(raw)?.[1] : undefined
-  return { frontmatter, ...(block !== undefined ? { block } : {}) }
-}
-
-// Toda `.md` do vault (escondidas e `_comments/` inclusive; com `ig`, menos as escondidas), na ordem
-// da varredura, cada uma lida uma vez, em lotes assíncronos. Só a que sumiu (`ENOENT`) fica de fora; a
-// que não se lê por outro erro vem com `unread`.
-export async function* vaultNotes(vaultPath: string, ig?: VaultIgnore): AsyncGenerator<VaultNote> {
-  const files = scanVault(vaultPath, ig)
-  const pause = slicer()
-  for (let i = 0; i < files.length; i += READ_BATCH) {
-    const batch = files.slice(i, i + READ_BATCH)
-    const read = await Promise.all(
-      batch.map(f => overLocks(() => fsp.readFile(f.absolutePath)).catch((e: unknown) => ({ code: systemCode(e) }))),
-    )
-    for (const [j, bytes] of read.entries()) {
-      if ('code' in bytes && !Buffer.isBuffer(bytes)) {
-        if (bytes.code === 'ENOENT') continue
-        const f = batch[j]
-        const unread: Unread = bytes.code ? { reason: 'note-unreadable', detail: bytes.code } : { reason: 'note-unreadable' }
-        yield { path: f.relativePath, title: f.title, bytes: Buffer.alloc(0), frontmatter: {}, unread }
-        continue
-      }
-      const f = batch[j]
-      yield { path: f.relativePath, title: f.title, bytes, ...noteFields(bytes, f.title) }
-      await pause()
-    }
-  }
-}
-
-function toBaseNote(n: { path: string; title: string; frontmatter: Record<string, unknown> }): BaseNote {
-  const slash = n.path.lastIndexOf('/')
-  return { path: n.path, name: n.title, folder: slash === -1 ? '/' : n.path.slice(0, slash), ext: 'md', frontmatter: n.frontmatter }
-}
-
-// As notas que viram página e são listadas, como o pipeline do build: sem filhas e sem
-// `_comments/`. A não lida (e a pesada demais) fica de fora, mas entra na conta das famílias: a aba dela continua aba.
-function listedNotes(shown: readonly VaultNote[]): BaseNote[] {
-  const families = resolveFamilies(shown.map(n => ({ path: n.path, title: n.title, frontmatter: n.frontmatter })))
-  return shown
-    .filter(n => n.unread === undefined && !n.heavy && !families.hidden.has(n.path) && !isInCommentsFolder(n.path))
-    .map(toBaseNote)
-}
 
 export interface VaultBases {
   all: string[]
@@ -626,6 +553,8 @@ interface Analysis {
   group: BaseGroup
   /** O grupo de cada base suportada (as notas em conflito inclusive). */
   groups: Map<string, string[]>
+  /** As bases que o app entende. */
+  supported: Set<string>
   /** O grupo sem as notas em conflito, em ordem pt-BR. */
   notes: string[]
   conflicts: number
@@ -640,6 +569,10 @@ interface Analysis {
   everyNote: Map<string, Record<string, unknown>>
   /** Alguma `.md` do vault que se lê, `_comments/` inclusive, usa a chave? */
   usesKey: (key: string) => boolean
+  /** As listadas cujas propriedades não se sabem (`listedNotes`). */
+  unknown: BaseNote[]
+  /** Alguma nota do grupo tem frontmatter ou bytes que não se leem: os valores dela não se sabem. */
+  opaque: boolean
   /** As que não se leram e são, ou podem ser, do grupo: caminho → motivo. */
   unread: Map<string, Unread>
   /** Quantas não se leram e são, ou podem ser, de fora do grupo (sem `_comments/`). */
@@ -657,7 +590,7 @@ async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
   const every: VaultNote[] = []
   for await (const n of vaultNotes(vault.path)) every.push(n)
   const isShown = (p: string) => isScannedPath(`${p}.md`, ig)
-  const listed = listedNotes(every.filter(n => isShown(n.path)))
+  const { listed, unknown } = listedNotes(every.filter(n => isShown(n.path)))
   const set = resolveBases(
     bases.all.map(p => ({ path: p, text: bases.texts.get(p) ?? null })),
     listed,
@@ -719,12 +652,15 @@ async function analyze(vault: VaultConfig, base: string): Promise<Analysis> {
     everyNote,
     group,
     groups: new Map(set.groups.map(g => [g.path, g.notes])),
+    supported: new Set(set.groups.filter(g => g.supported).map(g => g.path)),
     notes,
     conflicts: group.notes.length - notes.length + unreadConflicts,
     hidden,
     listed: new Map(listed.map(n => [n.path, n.frontmatter])),
     bytes,
     usesKey: key => users.some(n => noteUsesKey(n, key)),
+    unknown,
+    opaque: every.some(n => inGroup.has(n.path) && (brokenBlock(n) || !isUtf8(n.bytes))),
     unread,
     unreadOutside,
     anyUnread: every.some(n => n.unread !== undefined),
@@ -742,6 +678,18 @@ export interface OpPlan {
   copy?: string
   format?: CreatableFormat
   toType?: PropertyType
+  /** Criar ou trocar para relação: o alvo, na grafia do disco, e o limite. */
+  relation?: RelationSetting
+  /**
+   * Trocar para relação: o link de cada texto que leva a um candidato só, pelo `foldKey` do texto.
+   * Decidido no início, para Continuar converter igual mesmo que as notas do alvo mudem.
+   */
+  links?: [text: string, link: string][]
+  /**
+   * Trocar para relação: os textos com vírgula (`foldKey`) que são o nome de candidatos, mas não levam
+   * a um só. Ficam soltos, sem se partir nas vírgulas. Decidido no início, como `links`.
+   */
+  whole?: string[]
   /**
    * Tipo declarado no `types.json` da chave de origem no início (renomear, duplicar, trocar o
    * formato). No trocar, é ele que diz o tipo de partida de cada nota, também ao Continuar,
@@ -856,6 +804,39 @@ function groupType(a: Analysis, key: string): PropertyType | undefined {
   return mostUsed(count)
 }
 
+// O alvo pedido, na grafia do disco, ou a recusa.
+function decideTarget(a: Analysis, setting: RelationSetting | undefined): { setting: RelationSetting } | { refused: Decision } {
+  if (setting === undefined) return { refused: refuse('target') }
+  const found = resolveTarget(setting.target, { bases: a.bases.all, supported: a.supported, folders: noteFolders([...a.listed.keys(), ...a.unknown.map(n => n.path)]) })
+  if (found.target === undefined) return { refused: refuse('target', found.detail) }
+  return { setting: { target: found.target, ...(setting.limit === 1 ? { limit: 1 } : {}) } }
+}
+
+// Os textos que as notas do grupo usam e que são nome de candidato do alvo (`links` e `whole` do
+// plano); `itemsOf` dá os itens delas com esses nomes. Com nota cujos valores não se sabem agora, vão
+// todos os nomes: Continuar a converte depois com esta mesma lista.
+function decideLinks(a: Analysis, target: string, itemsOf: (names: NoteNames) => string[]): Pick<OpPlan, 'links' | 'whole'> {
+  const accepts = isBaseTarget(target) ? baseTester(a.bases.texts.get(target) ?? null) : null
+  const paths = accepts ? a.groups.get(target) ?? [] : notesInFolder(a.listed.keys(), target)
+  // Num `.base`, a nota que talvez seja do grupo também conta.
+  const unread = accepts
+    ? a.unknown.filter(n => accepts(n) !== false).map(n => n.path)
+    : notesInFolder(a.unknown.map(n => n.path), target)
+  const names = candidateNames(
+    paths.map(p => ({ path: p, frontmatter: a.listed.get(p) ?? {} })), a.vault.titleProperty, vaultLinkResolver(a.vault.path, a.ig), unread,
+  )
+  const every = a.opaque || a.unread.size > 0
+  const used = new Set(every ? [] : itemsOf(names).map(i => foldKey(i)))
+  const links: [string, string][] = []
+  const whole: string[] = []
+  for (const [text, link] of names) {
+    if (!every && !used.has(text)) continue
+    if (link !== null) links.push([text, link])
+    else if (text.includes(',')) whole.push(text)
+  }
+  return { links, ...(whole.length > 0 ? { whole } : {}) }
+}
+
 // O índice do item da `order` que é a chave (exato, depois sem caixa), ou -1: a regra do
 // `MutableBase.orderIndex`.
 function orderIndex(items: readonly string[], key: string): number {
@@ -959,7 +940,14 @@ function decideOp(a: Analysis, op: PropertyOp): Decision {
       const name = normalizeKeyName(op.key)
       const toType = FORMAT_DISK_TYPE[op.format]
       const r = checkNewName(name, null) ?? checkOtherType(name, toType)
-      return r ?? { ok: true, plan: { kind: 'create', key: name, format: op.format, toType } }
+      if (r) return r
+      const plan: OpPlan = { kind: 'create', key: name, format: op.format, toType }
+      if (op.format === 'relation') {
+        const target = decideTarget(a, op.relation)
+        if ('refused' in target) return target.refused
+        plan.relation = target.setting
+      }
+      return { ok: true, plan }
     }
     case 'rename': {
       const to = normalizeKeyName(op.to)
@@ -1014,11 +1002,16 @@ function decideOp(a: Analysis, op: PropertyOp): Decision {
         kind: 'retype', key: op.key, format: op.format, toType,
         ...(fromType ? { fromType } : {}), ...(fromFormat ? { fromFormat } : {}),
       }
+      if (op.format === 'relation') {
+        const target = decideTarget(a, op.relation)
+        if ('refused' in target) return target.refused
+        plan.relation = target.setting
+        Object.assign(plan, decideLinks(a, target.setting.target, names => uses.flatMap(u => relationItems(valueAtStart(u.key, u.raw, plan), names))))
+      }
       if (op.format === 'select' || op.format === 'multi-select') {
         const names = new Set<string>()
         for (const u of uses) {
-          const type = fromType ?? inferPropertyType(u.key, u.raw)
-          const { value } = convertValue({ type, value: normalizePropertyValue(type, u.raw).value as PropertyValue, format: fromFormat }, op.format)
+          const { value } = convertValue(valueAtStart(u.key, u.raw, plan), op.format)
           for (const item of Array.isArray(value) ? value : [value]) {
             if (typeof item !== 'string') continue
             const name = nfc(item.trim())
@@ -1152,6 +1145,17 @@ function sameJson(a: unknown, b: unknown): boolean {
 // Formatos de valor único em texto: ao virar seleção múltipla, o valor é um item só.
 const SINGLE_TEXT_FORMATS: ReadonlySet<PropertyFormat> = new Set<PropertyFormat>(['select', 'url', 'email', 'phone'])
 
+// O valor de uma nota como a conversão o recebe. O tipo de partida é o do início (`fromType`, senão o
+// inferido), não o do `types.json` de agora: ao Continuar, ele já pode declarar o tipo novo.
+function valueAtStart(key: string, raw: unknown, plan: OpPlan): Parameters<typeof convertValue>[0] {
+  const type = plan.fromType ?? inferPropertyType(key, raw)
+  return { type, value: normalizePropertyValue(type, raw).value as PropertyValue, format: plan.fromFormat }
+}
+
+// Os nomes de nota decididos no início, ao trocar para relação.
+const planNames = (plan: OpPlan): NoteNames | undefined =>
+  plan.links && new Map<string, string | null>([...plan.links, ...(plan.whole ?? []).map(t => [t, null] as const)])
+
 /**
  * O que a operação faz no texto de uma nota. Puro: a prévia e a execução usam o mesmo. `done`, só ao
  * Continuar ou Abandonar, é o que uma rodada interrompida registrou logo antes de escrever a nota.
@@ -1224,11 +1228,7 @@ function planEdit(text: string, plan: OpPlan, done?: Done): NotePlan {
       // (`1e-7` lido como texto viraria vazio; `"2024-01-05"` viraria `05/01/2024`).
       if (done && !onDisk.mismatch && sameJson(onDisk.value, done.value)) return SAME
       if (citesImage(raw)) return fail('image-value')
-      // O tipo de partida é o do início (`fromType`, senão o inferido), não o do `types.json` de
-      // agora: ao Continuar, ele já pode declarar o tipo novo.
-      const type = plan.fromType ?? inferPropertyType(key, raw)
-      const current = normalizePropertyValue(type, raw)
-      const converted = convertValue({ type, value: current.value as PropertyValue, format: plan.fromFormat }, plan.format!)
+      const converted = convertValue(valueAtStart(key, raw, plan), plan.format!, planNames(plan))
       if (!onDisk.mismatch && sameJson(onDisk.value, converted.value)) return SAME
       const valid = validateEditValue(target, converted.value)
       if (!valid.ok) return { kind: 'fail', reason: CODE_OF_TEXT.get(valid.error) ?? valid.error }
@@ -1370,7 +1370,9 @@ async function applyToNote(ctx: NoteContext, p: string): Promise<NoteOutcome> {
 // `failing`: as notas em que a execução falharia (frontmatter que não se lê, a chave em duas
 // grafias, uma edição recusada, bytes que não são UTF-8, a nota que sumiu). As que não se leram não
 // estão em `a.notes`: contam em `skipped`.
-async function countNotes(a: Analysis, plan: OpPlan): Promise<{ changed: number; lost: number; failing: number }> {
+async function countNotes(a: Analysis, plan: OpPlan): Promise<Pick<OpPreview, 'changed' | 'lost' | 'failing' | 'relation'>> {
+  const names = planNames(plan)
+  const relation = { links: 0, linked: 0, loose: 0 }
   let changed = 0
   let lost = 0
   let failing = 0
@@ -1395,8 +1397,15 @@ async function countNotes(a: Analysis, plan: OpPlan): Promise<{ changed: number;
       changed++
       if (r.lost) lost++
     } else if (r.kind === 'fail') failing++
+    if (!names || r.kind === 'fail') continue
+    const fm = a.listed.get(p) ?? {}
+    for (const k of variantsOf(Object.keys(fm), plan.key)) {
+      for (const item of relationItems(valueAtStart(k, fm[k], plan), names)) {
+        relation[isNoteItem(item) ? 'links' : names.get(foldKey(item)) ? 'linked' : 'loose']++
+      }
+    }
   }
-  return { changed, lost, failing }
+  return { changed, lost, failing, ...(names ? { relation } : {}) }
 }
 
 // Notas fora do grupo com a chave: toda `.md` do vault, como em `outsideTypes`.
@@ -1993,7 +2002,8 @@ async function applyConfig(ctx: ConfigContext, resumed: boolean, again: boolean)
         switch (plan.kind) {
           case 'create':
             b.appendToOrder(plan.key)
-            b.setFormat(plan.key, plan.format!)
+            if (plan.relation) b.setRelation(plan.key, plan.relation)
+            else b.setFormat(plan.key, plan.format!)
             break
           case 'rename':
             b.renameKey(plan.key, plan.to!)
@@ -2002,7 +2012,8 @@ async function applyConfig(ctx: ConfigContext, resumed: boolean, again: boolean)
             b.duplicateKey(plan.key, plan.copy!)
             break
           case 'retype':
-            b.setFormat(plan.key, plan.format!)
+            if (plan.relation) b.setRelation(plan.key, plan.relation)
+            else b.setFormat(plan.key, plan.format!)
             if (plan.options && plan.options.length > 0) b.ensureOptions(plan.key, plan.options)
             break
           case 'delete':
@@ -2045,7 +2056,7 @@ function describe(plan: OpPlan): string {
   switch (plan.kind) {
     case 'create':
     case 'retype':
-      return `${plan.kind} ${yamlString(plan.key)} ${yamlString(plan.format!)}`
+      return `${plan.kind} ${yamlString(plan.key)} ${yamlString(plan.format!)}${plan.relation ? ` ${yamlString(plan.relation.target)}` : ''}`
     case 'rename':
       return `rename ${yamlString(plan.key)} ${yamlString(plan.to!)}`
     case 'duplicate':
@@ -2379,6 +2390,22 @@ export function parsePlan(x: Record<string, unknown>): OpPlan {
     if (!Array.isArray(x.options) || !x.options.every(str)) throw bad()
     plan.options = x.options as string[]
   }
+  if (x.relation !== undefined) {
+    const relation = parseRelationSetting(x.relation)
+    // O alvo é como o início o grava: já normalizado.
+    if (!relation || relation.target !== (x.relation as Record<string, unknown>).target) throw bad()
+    plan.relation = relation
+  }
+  if (x.links !== undefined) {
+    const links = parseLinks(x.links)
+    if (!links) throw bad()
+    plan.links = links
+  }
+  if (x.whole !== undefined) {
+    const whole = plan.links && parseWhole(x.whole, plan.links)
+    if (!whole) throw bad()
+    plan.whole = whole
+  }
   if (x.dropType !== undefined) {
     if (x.dropType !== true) throw bad()
     plan.dropType = true
@@ -2403,12 +2430,18 @@ export function parsePlan(x: Record<string, unknown>): OpPlan {
   // de opção; a semente é uma lista desses nomes. Fora disso o plano está estragado e não grava nada.
   const optionName = (v: string | undefined) => v !== undefined && nfc(v.trim()) === v && isValidOptionName(v)
   const option = plan.kind === 'rename-option' || plan.kind === 'delete-option'
+  // O alvo vai com o formato relação, que é lista no disco; os links, só ao trocar para ele.
+  const typed = plan.kind === 'create' || plan.kind === 'retype'
+  const relation = typed && plan.format === 'relation'
   const needs =
+    relation !== (plan.relation !== undefined) ||
+    (relation && plan.kind === 'retype') !== (plan.links !== undefined) ||
+    (relation && plan.toType !== FORMAT_DISK_TYPE.relation) ||
     (option && (!optionName(plan.option) || plan.seed === undefined || !plan.seed.every(optionName))) ||
     (plan.kind === 'rename-option' && (!optionName(plan.to) || plan.color === undefined)) ||
     (plan.kind === 'rename' && plan.to === undefined) ||
     (plan.kind === 'duplicate' && plan.copy === undefined) ||
-    ((plan.kind === 'create' || plan.kind === 'retype') && (plan.format === undefined || plan.toType === undefined))
+    (typed && (plan.format === undefined || plan.toType === undefined))
   if (needs) throw bad()
   return plan
 }
@@ -2726,7 +2759,7 @@ export async function describeBases(vault: VaultConfig): Promise<{ bases: BaseLi
   for await (const n of vaultNotes(vault.path, ig)) shown.push(n)
   const set = resolveBases(
     bases.all.map(p => ({ path: p, text: bases.texts.get(p) ?? null })),
-    listedNotes(shown),
+    listedNotes(shown).listed,
   )
   const entries = config.bases ? [...config.bases.keys()] : []
   return {

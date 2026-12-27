@@ -5,11 +5,12 @@
 import fs from 'fs'
 import path from 'path'
 import type { VaultConfig } from '@/types'
-import { EMPTY_PROPERTY_CONFIG, type PropertyConfig } from '@/builder/property-types'
-import { isHiddenProperty } from '@/builder/plugins/properties'
+import { EMPTY_PROPERTY_CONFIG, inferPropertyType, isReadonlyProperty, lookupPropertyType, type PropertyConfig } from '@/builder/property-types'
+import { compareText, isHiddenProperty } from '@/builder/plugins/properties'
+import { scanCanvases, scanVault } from '@/builder/scanner'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
 import {
-  baseView, isValidOptionName, matchBaseEntry, orphanEntries, type BasePropertyConfig, type BaseView, type Visibility,
+  baseView, isBaseTarget, isValidOptionName, matchBaseEntry, matchBasePath, orphanEntries, type BasePropertyConfig, type BaseView, type Visibility,
 } from '@/builder/vaultwright'
 import { baseKeyUses, type BaseKeyUses } from '@/lib/base-edit'
 import type { ChipColor } from '@/lib/property-color'
@@ -21,19 +22,23 @@ import {
   resolveBasePath, type RefusalCode, type VaultBases,
 } from '@/lib/property-ops'
 import { PropertyError } from '@/lib/property-messages'
-import { getBaseValues, getBases, getVaultIndex } from '@/lib/vault'
+import { readPropertyConfig } from '@/lib/property-store'
+import { noteFolders, resolveTarget, type RelationSetting } from '@/lib/relation-target'
+import { getBaseValues, getBases, getPagesIndex, getVaultIndex } from '@/lib/vault'
 import { optionList, ownWriteAt, readVaultwright, updateVaultwright, type OptionItem } from '@/lib/vaultwright-store'
 import { withVaultLock } from '@/lib/vault-write'
 
 /**
  * Mudança só de configuração: a visibilidade de uma chave, a `order` da base (as chaves na ordem
- * nova), e as opções de uma chave de seleção: criar uma, pôr a lista numa ordem nova (os mesmos
- * nomes da lista que o cliente viu, senão 409) e trocar a cor de uma. Renomear e excluir opção
- * mexem nas notas: são operações de estrutura (`lib/property-ops.ts`).
+ * nova), o alvo e o limite de uma relação, e as opções de uma chave de seleção: criar uma, pôr a
+ * lista numa ordem nova (os mesmos nomes da lista que o cliente viu, senão 409) e trocar a cor de
+ * uma. Renomear e excluir opção mexem nas notas: são operações de estrutura (`lib/property-ops.ts`).
  */
 export type ConfigChange =
   | { kind: 'visibility'; key: string; visibility: Visibility }
   | { kind: 'order'; order: string[] }
+  // Sem `limit`, a relação fica sem limite.
+  | ({ kind: 'relation'; key: string } & RelationSetting)
   | { kind: 'create-option'; key: string; name: string }
   | { kind: 'order-options'; key: string; names: string[] }
   // Cor de uma opção: `color`, uma das 10 com nome, ou `custom`, a personalizada (`{ hex, opacity }`
@@ -75,6 +80,10 @@ export interface BaseConfigState {
    * seleção), na grafia do índice.
    */
   options: Record<string, OptionItem[]>
+  /** O que uma relação pode ter de alvo, em ordem pt-BR: as bases suportadas e as pastas com nota listada. */
+  relationTargets: { bases: string[]; folders: string[] }
+  /** O alvo que vale (o da entrada da base, senão o geral) e o limite de cada chave de relação da base. */
+  relations: Record<string, RelationSetting>
 }
 
 export const CONFIG_BUSY = 'A base tem uma operação em andamento ou parada; conclua-a antes de mudar a configuração'
@@ -114,12 +123,55 @@ function locate(vault: VaultConfig, base: string): Located {
 
 // Chave de seleção (única ou múltipla) da base: a que a base declara com esses formatos, ou, sem
 // formato declarado, uma que está no índice de valores da base (lista ou seleção única) e não é
-// relação (`relation` geral).
-function isOptionKey(config: PropertyConfig, view: BaseView, key: string, values: Record<string, string[]> | null): boolean {
+// relação (`relation` na entrada da base ou geral).
+function isOptionKey(view: BaseView, key: string, values: Record<string, string[]> | null): boolean {
   const format = view.declared(key)?.format
   if (format !== undefined) return format === 'select' || format === 'multi-select'
   if (!values || findKey(Object.keys(values), key) === undefined) return false
-  return findKey([...config.relation.keys()], key) === undefined
+  return view.relationTarget(key) === undefined
+}
+
+// Chave de relação da base: tem alvo (na entrada ou geral), a base não declara outro formato e o tipo
+// dela no disco é lista. Sem tipo declarado, vale o que o build dá a uma lista com esse nome.
+function isRelationKey(view: BaseView, key: string, types: PropertyConfig): boolean {
+  const type = lookupPropertyType(types, key) ?? inferPropertyType(key, [])
+  return view.format(key, type) === 'relation'
+}
+
+// Os alvos que uma relação pode ter: as bases do disco que o último build suportou e as pastas das
+// notas que ele listou, a mesma fonte das chaves do grupo (`locate`). O índice de páginas também traz
+// os canvases, sem dizer quais são: sai uma linha por canvas do disco (`X.md` e `X.canvas` são duas) e
+// fica o que ainda é nota nele.
+function relationTargets(vault: VaultConfig, bases: VaultBases): BaseConfigState['relationTargets'] {
+  const supported = new Set(getBases(vault.slug).filter(b => b.supported).map(b => b.path))
+  const ig = loadVaultIgnore(vault.path)
+  const canvases = new Set(scanCanvases(vault.path, ig).map(c => c.relativePath))
+  const files = new Set(scanVault(vault.path, ig).map(f => f.relativePath))
+  const notes = getPagesIndex(vault.slug).map(p => p.path).filter(p => files.has(p) && !canvases.delete(p))
+  return {
+    bases: bases.all.filter(b => supported.has(b)).sort(compareText),
+    folders: noteFolders(notes),
+  }
+}
+
+// O alvo e o limite de cada chave de relação, para mostrar: a base movida sai com o caminho atual, e o
+// alvo que não existe mais, como está gravado. Sem os tipos (o arquivo não se lê), não se sabe quais são.
+async function relationSettings(
+  vault: VaultConfig, view: BaseView, keys: readonly string[], allBases: readonly string[],
+): Promise<Record<string, RelationSetting>> {
+  let types: PropertyConfig
+  try {
+    types = await readPropertyConfig(vault.path)
+  } catch (e) {
+    if (e instanceof PropertyError) return {}
+    throw e
+  }
+  return Object.fromEntries(keys.flatMap((k): [string, RelationSetting][] => {
+    const target = view.relationTarget(k)
+    if (target === undefined || !isRelationKey(view, k, types)) return []
+    const current = isBaseTarget(target) ? matchBasePath(target, allBases) ?? target : target
+    return [[k, { target: current, ...(view.relationLimit(k) === 1 ? { limit: 1 as const } : {}) }]]
+  }))
 }
 
 // Os valores do índice da base para a chave (aparados, em NFC, válidos como nome de opção), na
@@ -188,6 +240,8 @@ function toJson(c: BasePropertyConfig): BasePropertyConfig {
       : {}),
     ...(c.visibility !== undefined ? { visibility: c.visibility } : {}),
     ...(c.protected === true ? { protected: true as const } : {}),
+    ...(c.relation !== undefined ? { relation: c.relation } : {}),
+    ...(c.limit !== undefined ? { limit: c.limit } : {}),
   }
 }
 
@@ -213,7 +267,7 @@ async function stateOf(vault: VaultConfig, at: Located, usedOf?: UsedOf): Promis
   // As chaves de seleção: as do índice da base e as que a base declara com formato de seleção.
   const optionKeys: string[] = []
   for (const k of [...Object.keys(values ?? {}), ...view.managedKeys()]) {
-    if (!optionKeys.some(x => foldKey(x) === foldKey(k)) && isOptionKey(config, view, k, values)) optionKeys.push(k)
+    if (!optionKeys.some(x => foldKey(x) === foldKey(k)) && isOptionKey(view, k, values)) optionKeys.push(k)
   }
   const used = usedOf ?? (optionKeys.length > 0 ? await usedForDisplay(vault, basePath, values) : () => [])
   return {
@@ -237,6 +291,8 @@ async function stateOf(vault: VaultConfig, at: Located, usedOf?: UsedOf): Promis
     })),
     orphan: entryName === undefined && orphanEntries(entries, bases.all).length > 0,
     options: Object.fromEntries(optionKeys.map(k => [k, optionList(config, view, k, used(k))])),
+    relationTargets: relationTargets(vault, bases),
+    relations: await relationSettings(vault, view, keys, bases.all),
   }
 }
 
@@ -299,10 +355,20 @@ export async function changeBaseConfig(
         throw new PropertyError(400, 'A ordem repete uma propriedade')
       }
       applied = { kind: 'order', order }
+    } else if (change.kind === 'relation') {
+      const key = resolve(change.key)
+      if (!isRelationKey(view, key, await readPropertyConfig(vault.path))) throw refused('target', 'A propriedade não é de relação')
+      // Nenhuma nota muda, então a chave do filtro aceita; as duas travas são de quem escreveu a configuração.
+      if (view.isProtected(key)) throw refused('protected')
+      if (isReadonlyProperty(config, key)) throw refused('readonly')
+      const targets = relationTargets(vault, at.bases)
+      const found = resolveTarget(change.target, { bases: at.bases.all, supported: new Set(targets.bases), folders: targets.folders })
+      if (found.target === undefined) throw refused('target', found.detail)
+      applied = { kind: 'relation', key, target: found.target, ...(change.limit === 1 ? { limit: 1 as const } : {}) }
     } else {
       const key = resolve(change.key)
       const values = getBaseValues(vault.slug, at.basePath)
-      if (!isOptionKey(config, view, key, values)) throw refused('option', 'A propriedade não é de seleção')
+      if (!isOptionKey(view, key, values)) throw refused('option', 'A propriedade não é de seleção')
       usedOf = await groupUsedOptions(vault, at.basePath)
       used = usedOf(key)
       const list = optionList(config, view, key, used).map(o => nfc(o.name))
@@ -336,6 +402,8 @@ export async function changeBaseConfig(
               return b.setVisibility(applied.key, applied.visibility)
             case 'order':
               return b.setOrder(applied.order)
+            case 'relation':
+              return b.setRelation(applied.key, applied)
             case 'create-option':
               b.fillOptions(applied.key, used)
               b.appendOption(applied.key, applied.name)
