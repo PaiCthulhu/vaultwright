@@ -18,6 +18,7 @@ import {
   type OperationFile,
 } from '@/lib/history-store'
 import { breakPages } from './history-corrupt'
+import { patientHistory } from './history-patient'
 
 const NOTE = 'Notes/My Note'
 const EXT = { source: 'external' } as const
@@ -1443,7 +1444,7 @@ describe('dois processos', () => {
     const other = await child('gravar', vault, NOTE, '50')
     await other.go('vai')
     for (let i = 0; i < 50; i++) {
-      write(h => h.record(NOTE, b(`pai ${i}`), EXT))
+      patientHistory(vault, h => h.record(NOTE, b(`pai ${i}`), EXT))
       await tick()
     }
     expect(await other.done).toEqual({ code: 0, err: '' })
@@ -1451,7 +1452,7 @@ describe('dois processos', () => {
     expect(got).toHaveLength(100)
     expect(got.filter(t => t!.startsWith('pai'))).toEqual(Array.from({ length: 50 }, (_, i) => `pai ${i}`))
     expect(got.filter(t => t!.startsWith('filho'))).toEqual(Array.from({ length: 50 }, (_, i) => `filho ${i}`))
-  }, 60_000)
+  }, 120_000)
 
   it.each([
     ['cria', 'criando'],

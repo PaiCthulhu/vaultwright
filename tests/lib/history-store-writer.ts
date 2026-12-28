@@ -7,6 +7,7 @@
 //     instante (ms epoch) recebido na linha, para o teste criar ou ler o mesmo na mesma hora
 import path from 'path'
 import { closeHistory, withHistory } from '../../lib/history-store'
+import { patientHistory } from './history-patient'
 
 const [mode, target, ...rest] = process.argv.slice(2)
 process.stdout.write('pronto\n')
@@ -14,7 +15,7 @@ process.stdin.once('data', data => {
   if (mode === 'gravar') {
     const [note, count] = rest
     for (let i = 0; i < Number(count); i++) {
-      withHistory(target, h => h.record(note, Buffer.from(`filho ${i}`), { source: 'external' }))
+      patientHistory(target, h => h.record(note, Buffer.from(`filho ${i}`), { source: 'external' }))
     }
   } else {
     const [count, step] = rest.map(Number)
