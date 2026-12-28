@@ -7,7 +7,7 @@ const refresh = vi.fn()
 const router = { refresh }
 vi.mock('next/navigation', () => ({ useRouter: () => router }))
 
-import { expectPageChange } from '@/components/viewer/page-change'
+import { expectPageChange, onPageConfirmed } from '@/components/viewer/page-change'
 import { PageWatcher } from '@/components/viewer/PageWatcher'
 
 let vis: 'visible' | 'hidden' = 'visible'
@@ -86,6 +86,25 @@ describe('PageWatcher', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(130_000) })
     expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2)
     expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('confirma a página só quando a versão do disco é a mostrada', async () => {
+    const seen = vi.fn()
+    const off = onPageConfirmed(seen)
+    const answer = (version: string, builtFrom?: unknown) =>
+      vi.fn(async () => ({ ok: true, json: async () => ({ version, building: false, builtFrom }) }))
+    vi.stubGlobal('fetch', answer('v2', 50))
+    const { rerender } = render(el('v1'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(seen).not.toHaveBeenCalled()
+    rerender(el('v2'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(seen).toHaveBeenLastCalledWith(50)
+    seen.mockClear()
+    vi.stubGlobal('fetch', answer('v2', 'lixo'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(seen).not.toHaveBeenCalled()
+    off()
   })
 
   it('voltar para a aba consulta na hora', async () => {

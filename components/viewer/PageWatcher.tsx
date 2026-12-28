@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
-import { onPageChangeExpected } from '@/components/viewer/page-change'
+import { onPageChangeExpected, pageConfirmed } from '@/components/viewer/page-change'
 import { createPageWatcher, isUserBusy, type PageWatcher as Watcher, type WatchStatus } from '@/lib/page-watch'
 
 // Sem resposta em 10 s a consulta é abandonada (conta como "sem novidade"); senão uma
@@ -34,7 +34,10 @@ export function PageWatcher({ slug, pagePath, version }: { slug: string; pagePat
         const body = (await res.json()) as Partial<WatchStatus> | null
         // Corpo fora do formato (ex.: {}) é falha, não versão nova.
         if (!body || (typeof body.version !== 'string' && body.version !== null) || typeof body.building !== 'boolean') return null
-        return { version: body.version, building: body.building }
+        return {
+          version: body.version, building: body.building,
+          builtFrom: typeof body.builtFrom === 'number' ? body.builtFrom : null,
+        }
       } catch {
         return null
       } finally {
@@ -46,6 +49,7 @@ export function PageWatcher({ slug, pagePath, version }: { slug: string; pagePat
     const watcher = createPageWatcher(versionRef.current, {
       fetchStatus,
       refresh: () => router.refresh(),
+      confirmed: pageConfirmed,
       isVisible: () => document.visibilityState === 'visible',
       isBusy: () => isUserBusy(document, lastInteractionRef.current, Date.now()),
       now: () => Date.now(),

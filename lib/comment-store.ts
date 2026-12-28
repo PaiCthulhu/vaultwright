@@ -14,7 +14,7 @@
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
-import { randomInt } from 'crypto'
+import { createHash, randomInt } from 'crypto'
 import matter from 'gray-matter'
 import type { VaultConfig } from '@/types'
 import type { PageComment, PageMeta } from '@/builder/types'
@@ -51,13 +51,19 @@ export class CommentError extends Error {
   }
 }
 
+const SUFFIX_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789'
+
 // Relógio e sorteio trocáveis nos testes (colisão de nome, datas fixas).
 export const commentHooks = {
   now: (): Date => new Date(),
-  suffix: (): string => {
-    const abc = 'abcdefghijklmnopqrstuvwxyz0123456789'
-    return Array.from({ length: 4 }, () => abc[randomInt(abc.length)]).join('')
-  },
+  suffix: (): string => Array.from({ length: 4 }, () => SUFFIX_CHARS[randomInt(SUFFIX_CHARS.length)]).join(''),
+}
+
+// O sufixo que uma chave de criação dá na tentativa `attempt`: a mesma chave dá sempre os mesmos,
+// e é por eles que o reenvio acha o arquivo que o primeiro pedido gravou.
+function keySuffix(key: string, attempt: number): string {
+  const hash = createHash('sha256').update(`${key}\0${attempt}`).digest()
+  return Array.from({ length: 4 }, (_, i) => SUFFIX_CHARS[hash[i] % SUFFIX_CHARS.length]).join('')
 }
 
 // ─── Texto do arquivo ─────────────────────────────────────────────────────────
@@ -79,7 +85,7 @@ export function isoWithOffset(d: Date): string {
 // `parent` como o builder vai ler (`parentRef`): com colchetes quando o caminho sobrevive a
 // eles; sem colchetes quando tem `#` ou `]`; `null` quando nenhum dos dois devolve o caminho
 // (por exemplo um arquivo `Nota.md.md`).
-function parentValue(ref: string): string | null {
+export function parentValue(ref: string): string | null {
   for (const v of [`[[${ref}]]`, ref]) if (parentRef(v) === ref) return v
   return null
 }
@@ -153,7 +159,7 @@ function ensureCommentDir(vaultPath: string, relDir: string): string {
 
 // ─── Leitura e resolução ──────────────────────────────────────────────────────
 
-interface Note {
+export interface Note {
   path: string // canônico, sem `.md`
   abs: string
   frontmatter: Record<string, unknown>
@@ -164,7 +170,7 @@ interface Note {
 // Arquivo `.md` de uma nota do vault pelo caminho sem extensão, sem ler o conteúdo; `null`
 // se o caminho é inseguro, não existe, o scanner não a visitaria ou não é o caminho canônico
 // do arquivo.
-function locateNote(vault: VaultConfig, ig: VaultIgnore, ref: string): VaultFile | null {
+export function locateNote(vault: VaultConfig, ig: VaultIgnore, ref: string): VaultFile | null {
   if (!safePagePath(ref)) return null
   const file = scannedVaultFile(vault.path, `${ref}.md`, ig)
   // Extensão em minúsculas, como o scanner exige: um `x.MD` o build não vê.
@@ -179,7 +185,7 @@ function findNote(vault: VaultConfig, ig: VaultIgnore, ref: string): Note | null
 }
 
 // `parseNote` do arquivo; `null` se ele sumiu.
-function readNote(abs: string, notePath: string): Note | null {
+export function readNote(abs: string, notePath: string): Note | null {
   let text: string
   try {
     text = fs.readFileSync(abs, 'utf-8')
@@ -211,7 +217,7 @@ function parseNote(text: string, abs: string, notePath: string): Note {
 }
 
 // Comentário para a API: `note_type: comment` com um `parent` em texto.
-function isComment(n: Note): boolean {
+export function isComment(n: Note): boolean {
   return noteFamilyFields(n.frontmatter).noteType === 'comment' && parentRef(n.frontmatter.parent) !== null
 }
 
@@ -236,7 +242,7 @@ function climb(vault: VaultConfig, ig: VaultIgnore, start: Note): { principal: N
 }
 
 // A nota existe no build e é comentável (tem Propriedades e não é aba de uma barra).
-function isCommentableInBuild(vault: VaultConfig, notePath: string): 'ok' | 'not-built' | 'not-commentable' {
+export function isCommentableInBuild(vault: VaultConfig, notePath: string): 'ok' | 'not-built' | 'not-commentable' {
   const file = pageFilePath(vault.slug, notePath)
   if (!file) return 'not-built'
   try {
@@ -293,14 +299,33 @@ export interface CreatedComment {
   // Caminho do comentário principal quando é resposta; `null` quando é principal.
   replyTo: string | null
   mother: string
+  // Relógio do servidor logo depois da gravação: um build que começou depois disto viu o arquivo.
+  writtenAt: number
+}
+
+// O comentário que um pedido anterior com os mesmos sufixos já gravou em `relDir`: do mesmo autor,
+// no mesmo alvo e com o mesmo corpo. O sufixo é curto, então sozinho não basta para dizer que é ele.
+function findRepeat(
+  vault: VaultConfig, ig: VaultIgnore, dir: string, relDir: string, suffixes: string[],
+  wanted: { parent: string; body: string; author: string },
+): Note | null {
+  for (const file of fs.readdirSync(dir)) {
+    if (!suffixes.some(s => file.endsWith(`-${s}.md`))) continue
+    const note = findNote(vault, ig, `${relDir}/${file.slice(0, -3)}`)
+    if (!note || !isComment(note) || !isAuthor(note, wanted.author) || note.body !== wanted.body) continue
+    if (sameNote(parentRef(note.frontmatter.parent)!, wanted.parent)) return note
+  }
+  return null
 }
 
 // Cria um comentário em `parent` (uma nota comentável) ou uma resposta a `parent` (um
 // comentário). Responder uma resposta grava o `parent` do principal da conversa.
-// `body` já vem normalizado e conferido.
+// `body` já vem normalizado e conferido. `key` identifica o envio: repetido com a mesma chave e o
+// mesmo conteúdo (o cliente desistiu de esperar, mas o arquivo foi gravado), devolve o comentário que
+// já existe em vez de criar outro.
 export function createComment(
   vault: VaultConfig,
-  input: { parent: string; body: string; author: string },
+  input: { parent: string; body: string; author: string; key?: string },
 ): Promise<CreatedComment> {
   return withVaultLock(vault.slug, async () => {
     if (!safePagePath(input.parent)) throw new CommentError(400, 'Caminho inválido')
@@ -326,15 +351,18 @@ export function createComment(
 
     const relDir = `${COMMENTS_DIR}/${mother}`
     const now = commentHooks.now()
+    const parent = replyTo ?? mother
     const content = serializeComment(
-      { parent: replyTo ?? mother, author: input.author, createdAt: now, updatedAt: null },
+      { parent, author: input.author, createdAt: now, updatedAt: null },
       input.body,
     )
 
     // Conferido antes de criar qualquer pasta: nome seguro e visível para o build.
-    const names = Array.from({ length: NAME_ATTEMPTS }, () =>
-      commentFileName(now, input.author, commentHooks.suffix()),
+    const { key } = input
+    const suffixes = Array.from({ length: NAME_ATTEMPTS }, (_, i) =>
+      key === undefined ? commentHooks.suffix() : keySuffix(key, i),
     )
+    const names = suffixes.map(s => commentFileName(now, input.author, s))
     for (const name of names) {
       const rel = `${relDir}/${name}`
       if (!safePagePath(rel)) throw new CommentError(400, 'Caminho de nota não suportado')
@@ -351,11 +379,16 @@ export function createComment(
     renderComment(input.body, opts)
 
     const dir = ensureCommentDir(vault.path, relDir)
+    const repeat = key === undefined
+      ? null
+      : findRepeat(vault, ig, dir, relDir, suffixes, { parent, body: input.body, author: input.author })
+    if (repeat) return { comment: toComment(repeat, opts), replyTo, mother, writtenAt: Date.now() }
     for (const name of names) {
       // O comentário vale só para o rastreio de arquivos do build: sem ele todo `.md` do projeto
       // entra na lista das rotas de comentários e de propriedades (docs/auth-and-hosting.md).
       const abs = path.join(/* turbopackIgnore: true */ dir, `${name}.md`)
       if (!(await writeNewFile(abs, content))) continue
+      const writtenAt = Date.now()
       // Confere onde o arquivo ficou (sem ler o conteúdo) e monta o comentário com os bytes que
       // acabaram de ser gravados. Reler o arquivo recém-criado esperaria o antivírus: no
       // Windows, a primeira leitura de um arquivo novo aguarda a varredura dele, e com a máquina
@@ -368,7 +401,7 @@ export function createComment(
       }
       const note = parseNote(content, file.abs, file.rel.slice(0, -3))
       try {
-        return { comment: toComment(note, opts), replyTo, mother }
+        return { comment: toComment(note, opts), replyTo, mother, writtenAt }
       } catch (e) {
         throw markWrote(e, mother)
       }
@@ -448,7 +481,7 @@ export function editComment(
 }
 
 // Todos os `.md` dentro de `dir`, sem entrar em entrada com ponto nem em link.
-function listMarkdown(dir: string, rel: string, out: { abs: string; path: string }[]): void {
+export function listMarkdown(dir: string, rel: string, out: { abs: string; path: string }[]): void {
   let entries: fs.Dirent[]
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true })

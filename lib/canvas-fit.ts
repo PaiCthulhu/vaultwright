@@ -53,7 +53,9 @@ export function fitCanvases(root: ParentNode): () => void {
     if (frame) return
     frame = requestAnimationFrame(() => {
       frame = 0
-      canvases.forEach(fit)
+      // A container with no width is hidden (the global graph is open): the fit it had stays, so
+      // the page comes back as it was.
+      canvases.forEach(c => { if (c.parentElement?.clientWidth) fit(c) })
     })
   })
   const containers = new Set(canvases.map(c => c.parentElement).filter((p): p is HTMLElement => p !== null))

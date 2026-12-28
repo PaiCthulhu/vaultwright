@@ -6,6 +6,7 @@ import { AdminSidebar } from './AdminSidebar'
 import { VaultsTable } from './VaultsTable'
 import { VaultDetailPanel } from './VaultDetailPanel'
 import { BuildAllModal } from './BuildAllModal'
+import { DeletedNotesWindow } from './DeletedNotesWindow'
 import { useI18n } from '@/components/i18n/I18nProvider'
 import type { VaultRow } from '@/lib/vault-admin'
 
@@ -20,6 +21,8 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
   const [vaults, setVaults] = useState(initialVaults)
   const [selected, setSelected] = useState<VaultRow | null | 'new'>(null)
   const [showBuildAll, setShowBuildAll] = useState(false)
+  // As notas apagadas de um vault, e o botão que as abriu.
+  const [deleted, setDeleted] = useState<{ slug: string; name: string; opener: HTMLElement } | null>(null)
 
   // Um pedido em andamento no painel trava a troca de item: tabela, "+ Novo" e "Gerar todos".
   const [panelBusy, setPanelBusy] = useState(false)
@@ -41,7 +44,8 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
   const covered = selected !== null ? ' max-md:invisible' : ''
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden" style={{ background: 'var(--bg)' }}>
+    <>
+    <div className="flex h-screen flex-col overflow-hidden" style={{ background: 'var(--bg)' }} inert={deleted !== null}>
       <Topbar username={currentUsername} isAdmin={isAdmin} />
       <div className="flex flex-1 flex-col overflow-hidden md:flex-row">
         <AdminSidebar />
@@ -88,6 +92,7 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
               onSaved={refresh}
               onRefresh={reload}
               onBusyChange={setPanelBusy}
+              onOpenDeleted={(opener) => { if (panelVault) setDeleted({ slug: panelVault.slug, name: panelVault.name, opener }) }}
             />
           )}
           {showBuildAll && (
@@ -100,5 +105,9 @@ export function VaultsPageClient({ initialVaults, currentUsername, isAdmin }: Pr
         </main>
       </div>
     </div>
+    {deleted && (
+      <DeletedNotesWindow slug={deleted.slug} vaultName={deleted.name} opener={deleted.opener} onClose={() => setDeleted(null)} />
+    )}
+    </>
   )
 }

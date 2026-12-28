@@ -61,7 +61,7 @@ There are great tools for publishing Obsidian vaults — [Quartz](https://quartz
 - **Right panel** with collapsible sections: local graph, **table of contents**, and **backlinks** ("mentioned in"). Collapse state persists across navigation within a session.
 - **Properties block** — a collapsible, Obsidian-style frontmatter table at the top of each page, with property types (from Obsidian's `types.json` or inferred from the values), list values as colored chips (a vault can pick the chip color of a value, make a text property a single choice from a list of options, and make a list property cite the notes of a folder or of a base with a Notion-style relation picker, whose notes show by their titles instead of chips, in its `.vaultwright/properties.json`), empty properties shown as "Empty", locked (read-only) properties marked with a lock; editors (and admins) change property values right on the page, Notion-style: the change shows at once and the vault rebuilds in the background; wikilink values become links, image properties (e.g. `screenshots`) become clickable thumbnails.
 - **Properties per base** — an Obsidian base (a `.base` file) works like a Notion database: on a vault with `manageProperties` turned on, editors create, rename, retype, duplicate and delete a property in every note of the base at once, set its visibility, drag the properties into the base's order, and edit the options and colors of a select. See [Properties per base](#properties-per-base).
-- **Version history** — every note keeps its earlier versions, made in the app or outside it: editors see one side by side with the current note, restore it, and recover deleted notes. See [Version history](#version-history).
+- **Version history** — every note keeps its earlier versions, made in the app or outside it: editors see one side by side with the current note and restore it, and admins recover deleted notes. See [Version history](#version-history).
 - **Interactive Dataview tables** (filter + sort) and **Notion-style filters** for galleries.
 - **Link hover previews** — internal links show a thumbnail + snippet; external links fetch Open Graph metadata (title/description/image/favicon).
 - **Image lightbox**, dark/light theme, mobile drawers, and SPA navigation.
@@ -77,7 +77,7 @@ There are great tools for publishing Obsidian vaults — [Quartz](https://quartz
 
 - **Multiple vaults** from one instance, each with its own config.
 - **Accounts** with admin/user roles; **per-vault access** granted per user, as **reader** or **editor** (admins see everything and count as editors in every vault). A user can have a **display name**, set by an admin and shown on their comments.
-- **Admin panel** to manage users and vaults (create/edit/delete a vault, set its home page, cover/title property, turn comments and property management on, and trigger rebuilds — all from the browser).
+- **Admin panel** to manage users and vaults (create/edit/delete a vault, set its home page, cover/title property, turn comments and property management on, recover deleted notes, and trigger rebuilds — all from the browser).
 - **`.viewerignore`** (gitignore syntax) per vault to hide files/folders from the build.
 
 ---
@@ -270,6 +270,7 @@ Comments are off by default. Turn them on per vault with `"comments": true` in `
 - The strip shows on notes that have a Properties block (frontmatter) and are not tabs.
 - Each comment is a file at `_comments/<path of the note>/<date time> <username>-<4 chars>.md` in the vault, with frontmatter the server writes (`note_type: comment`, `parent`, `author`, `created_at`, and `updated_at` after the first edit). A reply is a comment whose `parent` is another comment.
 - A new comment shows at once for its author; other people get it after the vault's next build, which the app starts by itself. A comment written by hand in Obsidian shows after the next build too.
+- When a note is renamed or moved outside the app, its comments follow it as soon as the app recognizes the change. The comments of a deleted note are kept, and an admin can move them to another note (**Deleted notes**, in the vault's panel).
 - Deleting a comment removes its file for good, and deleting the first comment of a conversation removes its replies with it.
 - The app must be able to write to the vault folder. If `.viewerignore` hides `_comments/`, comments can't be created.
 
@@ -322,7 +323,7 @@ npx tsx scripts/properties.ts undo <id> --vault <slug>                          
 The app keeps the earlier versions of every note, in every vault, with nothing to turn on. It records what is changed in the browser, with who changed it, and it looks for changes made outside (in Obsidian, by a script, by a sync tool) when it starts, every 10 minutes and at each build.
 
 - **See and restore.** Editors and admins get **History** at the top of a note: the versions by day, and the chosen one side by side with the current note. **Restore this version** puts the whole note back; the state it replaces stays in the history.
-- **Deleted notes.** The button at the bottom of the side bar lists them and brings one back to its place.
+- **Deleted notes.** In the admin panel, a vault's **Deleted notes** button lists them and brings one back to its place. When a note left comments behind, they can be moved to another note from there.
 - **Undo an operation.** A change made to a property in a whole base can be undone, the newest first. A note edited since keeps those edits.
 - **Where it lives.** In `.vaultwright/history.db`, inside the vault folder. Every version is kept, so the file only grows. Deleting it loses the history and no note; the app starts a new one.
 - **Backups.** Copying the vault folder brings the history with it. Git doesn't: the app adds a `.gitignore` in `.vaultwright/` that leaves it out. The history sits on the same disk as the notes, so it doesn't replace a backup.

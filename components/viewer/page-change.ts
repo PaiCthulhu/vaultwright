@@ -17,3 +17,22 @@ export function onPageChangeExpected(handler: Handler): () => void {
 export function expectPageChange(): void {
   watcher?.()
 }
+
+type ConfirmedHandler = (builtFrom: number) => void
+let confirmed: ConfirmedHandler | null = null
+
+/** A faixa de comentários se registra ao montar. Devolve a função que a tira. */
+export function onPageConfirmed(handler: ConfirmedHandler): () => void {
+  confirmed = handler
+  return () => {
+    if (confirmed === handler) confirmed = null
+  }
+}
+
+/**
+ * O vigia conferiu que a página mostrada é a do disco. Ela tem tudo o que foi gravado no vault antes de
+ * `builtFrom` (o começo do último build que terminou, no relógio do servidor).
+ */
+export function pageConfirmed(builtFrom: number): void {
+  confirmed?.(builtFrom)
+}

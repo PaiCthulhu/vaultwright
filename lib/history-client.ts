@@ -1,6 +1,6 @@
 // Chamadas do navegador às rotas do histórico (`/api/vault/<slug>/history/**`). Cada uma devolve o
 // dado ou a chave i18n de um erro curto. Só tipos dos módulos do servidor: eles puxam `node:fs`.
-import type { DeletedNote, HistoryList, VersionItem, VersionView } from '@/lib/history-api'
+import type { DeletedList, HistoryList, VersionItem, VersionView } from '@/lib/history-api'
 import type { VersionChange } from '@/lib/history-view'
 import { isPageProperty } from '@/lib/property-client'
 import { withBusyRetry, type Attempt, type BusyOptions } from '@/lib/retry-busy'
@@ -54,9 +54,12 @@ const isView = (v: unknown): v is VersionView =>
   isObject(v.rendered) && isText(v.rendered.title) && isText(v.rendered.html) && isText(v.rendered.css) &&
   isTextOrNull(v.rendered.raw) && (v.rendered.tooBig === undefined || v.rendered.tooBig === true) && Array.isArray(v.rendered.properties) && v.rendered.properties.every(isPageProperty)
 
-const isDeleted = (v: unknown): v is { notes: DeletedNote[] } =>
+const isDeleted = (v: unknown): v is DeletedList =>
   isObject(v) && Array.isArray(v.notes) &&
-  v.notes.every(n => isObject(n) && isText(n.path) && isText(n.title) && isNumber(n.at) && isNumber(n.versionId))
+  v.notes.every(n => isObject(n) && isText(n.path) && isText(n.title) && isNumber(n.at) && isNumber(n.versionId) &&
+    (n.comments === undefined || isNumber(n.comments))) &&
+  (v.lost === undefined || (Array.isArray(v.lost) &&
+    v.lost.every(n => isObject(n) && isText(n.path) && isText(n.title) && isNumber(n.comments))))
 
 const isRestored = (v: unknown): v is { path: string } => isObject(v) && isText(v.path) && v.path !== ''
 
@@ -130,7 +133,7 @@ export const fetchVersion = (
     (v): v is VersionView => isView(v) && (id === 'current' || v.version !== null), { signal },
   )
 
-export const fetchDeleted = (slug: string, signal?: AbortSignal): Promise<HistoryResult<{ notes: DeletedNote[] }>> =>
+export const fetchDeleted = (slug: string, signal?: AbortSignal): Promise<HistoryResult<DeletedList>> =>
   call(slug, '/deleted', isDeleted, { signal })
 
 /** Restaura a versão, ou recupera a nota apagada. Devolve o caminho dela no disco. */

@@ -16,7 +16,7 @@ vi.mock('@/components/i18n/I18nProvider', async () => {
 vi.mock('@/components/viewer/GraphPanel', () => ({ GraphPanel: () => null }))
 vi.mock('@/components/viewer/GlobalGraph', () => ({ GlobalGraph: () => null }))
 vi.mock('@/components/viewer/PageStatusNotice', () => ({ PageStatusNotice: () => <i data-notice /> }))
-type WindowProps = { slug: string; opener: HTMLElement; note: { path: string; title: string } | null; onClose: () => void; onRestored: (p: string) => void; onUndoOperation?: (id: string) => void }
+type WindowProps = { slug: string; opener: HTMLElement; note: { path: string; title: string }; onClose: () => void; onRestored: (p: string) => void; onUndoOperation?: (id: string) => void }
 let shown: WindowProps | null = null
 vi.mock('@/components/viewer/HistoryWindow', () => ({
   HistoryWindow: (props: WindowProps) => { shown = props; return <div data-history /> },
@@ -55,14 +55,17 @@ describe('quem vê', () => {
   it('leitor: nem botão, nem item, nem requisição', () => {
     render(viewer(undefined, { canEditProperties: false, noteHistory: false }))
     expect(dots()).toBeNull()
-    expect(byText('Notas apagadas')).toBeUndefined()
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('página sem nota (pasta, canvas): só as apagadas', () => {
+  it('página sem nota (pasta, canvas): nada', () => {
     render(viewer(undefined, { noteHistory: false }))
     expect(dots()).toBeNull()
-    expect(byText('Notas apagadas')).toBeDefined()
+  })
+
+  it('as notas apagadas ficam no admin, e não aqui, nem para um admin', () => {
+    render(viewer(undefined, { isAdmin: true }))
+    expect(byText('Notas apagadas')).toBeUndefined()
   })
 })
 
@@ -121,12 +124,6 @@ describe('abrir e fechar', () => {
     expect(container.querySelector('[data-history], [inert]')).toBeNull()
   })
 
-  it('as notas apagadas, pelo pé da barra lateral', () => {
-    render(viewer())
-    fireEvent.click(byText('Notas apagadas')!)
-    expect(shown!.note).toBeNull()
-  })
-
   it('o aviso de página pendente, que atualiza a página, espera a janela fechar', () => {
     const { container } = render(viewer(undefined, { pending: { mode: 'updating', path: 'A/Nota 1' } }))
     expect(container.querySelector('[data-notice]')).not.toBeNull()
@@ -145,6 +142,15 @@ describe('desfazer uma operação', () => {
     openHistory()
     act(() => { shown!.onClose(); shown!.onUndoOperation!('op-1') })
     expect(strip).toHaveBeenCalledExactlyOnceWith('op-1')
+    off()
+  })
+
+  it('com o grafo global por cima, a prévia ficaria escondida: a janela não oferece', () => {
+    const off = onUndoRequest(vi.fn())
+    render(viewer())
+    openHistory()
+    fireEvent.click(byText('🕸 Ver grafo geral')!)
+    expect(shown!.onUndoOperation).toBeUndefined()
     off()
   })
 
@@ -176,12 +182,12 @@ describe('a nota voltou', () => {
     vi.useFakeTimers()
     try {
       const { rerender } = render(viewer())
-      fireEvent.click(byText('Notas apagadas')!)
+      openHistory()
       act(() => shown!.onRestored('Outra'))
       rerender(viewer('Outra'))
       expect(said()).toBe('')
       act(() => { vi.runAllTimers() })
-      expect(said()).toBe('Nota recuperada.')
+      expect(said()).toBe('Versão restaurada.')
       rerender(viewer('Terceira'))
       act(() => { vi.runAllTimers() })
       expect(said()).toBe('')
@@ -201,7 +207,7 @@ describe('a nota voltou', () => {
 
   it('noutro caminho: navega para ele, e o foco vai para o menu da página nova', () => {
     const { rerender } = render(viewer())
-    fireEvent.click(byText('Notas apagadas')!)
+    openHistory()
     act(() => shown!.onRestored('B & C/Outra #2'))
     expect(router.push).toHaveBeenCalledExactlyOnceWith('/vault/v/B%20%26%20C/Outra%20%232')
     rerender(viewer('B & C/Outra #2'))

@@ -19,13 +19,15 @@ interface Props {
   onRefresh?: () => void
   // Liga e desliga com o pedido em andamento: a página trava a troca de item.
   onBusyChange?: (busy: boolean) => void
+  // Abre as notas apagadas do vault do painel. Recebe o botão, para o foco voltar a ele.
+  onOpenDeleted?: (opener: HTMLElement) => void
 }
 
 const labelCls = 'mb-1.5 block text-[0.72rem] font-semibold uppercase tracking-widest text-[var(--text-muted)]'
 const inputCls = 'w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[0.9rem] text-[var(--text)] outline-none focus:border-[var(--accent)]'
 const helperCls = 'mt-1 text-[0.72rem] text-[var(--text-muted)]'
 
-export function VaultDetailPanel({ vault, onClose, onSaved, onRefresh, onBusyChange }: Props) {
+export function VaultDetailPanel({ vault, onClose, onSaved, onRefresh, onBusyChange, onOpenDeleted }: Props) {
   const { t } = useI18n()
   const panelRef = useRef<HTMLDivElement>(null)
   useReturnFocus(panelRef)
@@ -359,6 +361,14 @@ export function VaultDetailPanel({ vault, onClose, onSaved, onRefresh, onBusyCha
               )}
               {rebuilding ? t('admin.vaultDetail.rebuilding') : t('admin.vaultDetail.rebuild')}
             </button>
+            {!isNew && onOpenDeleted && (
+              <button
+                onClick={(e) => onOpenDeleted(e.currentTarget)}
+                className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-4 py-1.5 text-[0.88rem] text-[var(--text-muted)] transition hover:bg-[var(--accent-bg)]"
+              >
+                {t('history.deletedNotes')}
+              </button>
+            )}
             {/* O foco volta ao ✕: o Cancelar sai do DOM enquanto a pergunta está aberta. */}
             <button
               onClick={() => (pending ? ask(onClose, closeRef.current) : onClose())}

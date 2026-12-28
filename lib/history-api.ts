@@ -5,6 +5,7 @@ import type { NextResponse } from 'next/server'
 import type { VaultConfig } from '@/types'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
 import { dbGetDisplayNames } from '@/lib/db'
+import { lostComments } from '@/lib/comment-move'
 import { reasonOf } from '@/lib/error-reason'
 import { yamlString } from '@/lib/frontmatter-edit'
 import { NotHistoryNote, isGone } from '@/lib/history-capture'
@@ -82,6 +83,21 @@ export interface DeletedNote {
   at: number
   /** A última versão com conteúdo: a que se vê e se recupera. */
   versionId: number
+  /** Quantos comentários ficaram sem ela; ausente = nenhum, ou comentários desligados no vault. */
+  comments?: number
+}
+
+/** Uma nota que não está no vault nem entre as apagadas, mas tem comentários. */
+export interface LostNote {
+  path: string
+  title: string
+  comments: number
+}
+
+export interface DeletedList {
+  notes: DeletedNote[]
+  /** Ausente = nenhuma. */
+  lost?: LostNote[]
 }
 
 /** Número de versão num parâmetro da URL; null = inválido. */
@@ -263,8 +279,26 @@ async function readCurrent(vault: VaultConfig, path: string): Promise<VersionVie
   }
 }
 
-/** As notas apagadas, a mais recente primeiro: as que o scanner veria e que não voltaram ao disco. */
-export const listDeleted = (vault: VaultConfig): Promise<DeletedNote[]> => withPatience(READ_PATIENCE_MS, () => readDeleted(vault))
+const fileNameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1)
+
+/**
+ * As notas apagadas, a mais recente primeiro: as que o scanner veria e que não voltaram ao disco. Com
+ * os comentários ligados, quantos cada uma tem, e os caminhos que só eles lembram.
+ */
+export async function listDeleted(vault: VaultConfig): Promise<DeletedList> {
+  const notes = await withPatience(READ_PATIENCE_MS, () => readDeleted(vault))
+  if (vault.comments !== true) return { notes }
+  const groups = await lostComments(vault)
+  const counted = notes.map(n => {
+    const key = n.path.toLowerCase()
+    const group = groups.get(key)
+    groups.delete(key)
+    return group ? { ...n, comments: group.count } : n
+  })
+  const lost = Array.from(groups.values(), g => ({ path: g.path, title: fileNameOf(g.path), comments: g.count }))
+    .sort((a, b) => a.path.localeCompare(b.path))
+  return lost.length > 0 ? { notes: counted, lost } : { notes: counted }
+}
 
 async function readDeleted(vault: VaultConfig): Promise<DeletedNote[]> {
   const ig = loadVaultIgnore(vault.path)
@@ -280,7 +314,7 @@ async function readDeleted(vault: VaultConfig): Promise<DeletedNote[]> {
 // O conteúdo só decide o título com `titleProperty`; se ele não se lê, vale o nome do arquivo.
 async function titleOf(vault: VaultConfig, path: string, versionId: number): Promise<string> {
   const property = vault.titleProperty?.trim() ? vault.titleProperty : null
-  const fileName = path.slice(path.lastIndexOf('/') + 1)
+  const fileName = fileNameOf(path)
   if (property === null) return fileName
   const hash = inHistory(vault, h => h.version(versionId)?.hash ?? null)
   if (hash === null) throw new HistoryUnavailable(undefined) // o banco foi trocado no meio

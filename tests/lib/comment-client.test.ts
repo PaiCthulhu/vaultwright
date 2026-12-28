@@ -10,6 +10,8 @@ const COMMENT: PageComment = {
   author: 'ana', createdAt: '2026-11-16T18:30:12.000Z', updatedAt: null, body: 'oi', html: '<p>oi</p>',
 }
 
+const KEY = 'a'.repeat(32)
+
 function mockFetch(status: number, body: unknown, extra: Partial<Response> = {}) {
   const fn = vi.fn(async () => ({
     status, type: 'basic', json: async () => body, ...extra,
@@ -22,20 +24,20 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('comment-client', () => {
   it('POST manda JSON para a rota do vault e devolve o comentário', async () => {
-    const fn = mockFetch(201, { comment: COMMENT, replyTo: null })
-    const res = await postComment('my vault', 'Notas/Minha Nota', 'oi')
-    expect(res).toEqual({ ok: true, comment: COMMENT, replyTo: null })
+    const fn = mockFetch(201, { comment: COMMENT, replyTo: null, writtenAt: 5 })
+    const res = await postComment('my vault', 'Notas/Minha Nota', 'oi', KEY)
+    expect(res).toEqual({ ok: true, comment: COMMENT, replyTo: null, writtenAt: 5 })
     const [url, init] = fn.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe('/api/vault/my%20vault/comments')
     expect(init.method).toBe('POST')
     expect((init.headers as Record<string, string>)['Content-Type']).toBe('application/json')
     expect(init.redirect).toBe('manual')
-    expect(JSON.parse(init.body as string)).toEqual({ parent: 'Notas/Minha Nota', body: 'oi' })
+    expect(JSON.parse(init.body as string)).toEqual({ parent: 'Notas/Minha Nota', body: 'oi', key: KEY })
   })
 
   it('POST de resposta devolve o principal', async () => {
     mockFetch(201, { comment: COMMENT, replyTo: '_comments/N/p' })
-    const res = await postComment('v', '_comments/N/p', 'oi')
+    const res = await postComment('v', '_comments/N/p', 'oi', KEY)
     expect(res.ok && res.replyTo).toBe('_comments/N/p')
   })
 
@@ -67,7 +69,7 @@ describe('comment-client', () => {
 
   it('redirecionamento para o login conta como sessão expirada', async () => {
     mockFetch(0, null, { type: 'opaqueredirect' })
-    const res = await postComment('v', 'N', 'oi')
+    const res = await postComment('v', 'N', 'oi', KEY)
     expect(res).toMatchObject({ ok: false, status: 401, errorKey: 'comments.error.session' })
   })
 
@@ -78,12 +80,12 @@ describe('comment-client', () => {
 
   it('resposta 201 fora do formato é erro, não comentário', async () => {
     mockFetch(201, { comment: { path: 1 } })
-    expect(await postComment('v', 'N', 'oi')).toMatchObject({ ok: false, errorKey: 'comments.error.generic' })
+    expect(await postComment('v', 'N', 'oi', KEY)).toMatchObject({ ok: false, errorKey: 'comments.error.generic' })
   })
 
   it('corpo que não é JSON não derruba a chamada', async () => {
     mockFetch(500, null, { json: async () => { throw new SyntaxError('x') } })
-    expect(await postComment('v', 'N', 'oi')).toMatchObject({ ok: false, status: 500 })
+    expect(await postComment('v', 'N', 'oi', KEY)).toMatchObject({ ok: false, status: 500 })
   })
 
   it('chave de erro por status', () => {
@@ -118,9 +120,9 @@ describe('comment-client: 429', () => {
     })
     vi.stubGlobal('fetch', fn)
     const onWait = vi.fn()
-    const p = postComment('v', 'Notas/Minha Nota', 'oi', { onWait })
+    const p = postComment('v', 'Notas/Minha Nota', 'oi', KEY, { onWait })
     await vi.advanceTimersByTimeAsync(600)
-    expect(await p).toEqual({ ok: true, comment: COMMENT, replyTo: null })
+    expect(await p).toEqual({ ok: true, comment: COMMENT, replyTo: null, writtenAt: null })
     expect(fn).toHaveBeenCalledTimes(2)
     const [a, b] = fn.mock.calls as unknown as [string, RequestInit][]
     expect(b[0]).toBe(a[0])

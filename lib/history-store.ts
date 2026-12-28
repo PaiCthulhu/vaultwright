@@ -122,6 +122,8 @@ export interface HistoryDb {
   content(hash: string): Buffer
   /** As notas apagadas, a mais recente primeiro. `versionId` = a última com conteúdo. */
   deleted(): { path: string; at: number; versionId: number }[]
+  /** Para onde foi a última nota que teve cada caminho: só as que hoje vivem noutro. */
+  movedTo(paths: string[]): Map<string, string>
 
   // Os pares antes/depois das notas entram sozinhos, com as versões de origem `operation`.
 
@@ -783,6 +785,12 @@ function createApi(db: Database.Database): HistoryDb {
       WHERE v.hash IS NULL ORDER BY v.id DESC`,
   )
 
+  // Com `MAX`, o SQLite tira as outras colunas da linha do máximo: a nota que teve o caminho por último.
+  const lastHolders = db.prepare<[string], { was: string; path: string; lastId: number }>(
+    `SELECT v.path AS was, n.path AS path, MAX(v.id) AS lastId FROM versions v JOIN notes n ON n.id = v.note_id
+      WHERE v.path IN (SELECT value FROM json_each(?)) GROUP BY v.path`,
+  )
+
   // Pode dar falso por engano, e nunca verdadeiro. Uma intenção aberta é uma escrita que pode ter
   // acontecido (o processo caiu no meio): segura até a varredura decidir.
   const OPERATION = `
@@ -1119,6 +1127,15 @@ function createApi(db: Database.Database): HistoryDb {
       }),
 
     deleted: () => guarded(() => deletedNotes.all()),
+
+    movedTo: paths =>
+      guarded(() => {
+        const moved = new Map<string, string>()
+        for (const { was, path: now } of lastHolders.all(JSON.stringify(paths))) {
+          if (now !== was && last(now)?.hash) moved.set(was, now)
+        }
+        return moved
+      }),
 
     beginOperation: ({ id, base, op, plan, username, startedAt }) =>
       writes(() => {

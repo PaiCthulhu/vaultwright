@@ -15,6 +15,7 @@ vi.mock('@/components/i18n/I18nProvider', async () => {
 })
 
 import { CommentStrip } from '@/components/viewer/CommentStrip'
+import { pageConfirmed } from '@/components/viewer/page-change'
 import type { CommentThread, PageComment } from '@/builder/types'
 import { commentVersion } from '@/lib/comment-version'
 
@@ -247,7 +248,7 @@ describe('CommentStrip: escrever', () => {
     await type(container, '  olá **mundo**  ')
     await send(container)
 
-    expect(calls).toEqual([{ method: 'POST', body: { parent: MOTHER, body: 'olá **mundo**' } }])
+    expect(calls).toEqual([{ method: 'POST', body: { parent: MOTHER, body: 'olá **mundo**', key: expect.any(String) } }])
     expect(order(container)[0]).toEqual(['novo'])
     expect(commentEl(container, 'novo').querySelector('.vault-comment-body')!.innerHTML).toBe(posted.html)
     expect(textarea(container)).toBeNull()
@@ -328,7 +329,7 @@ describe('CommentStrip: escrever', () => {
     await type(container, 'resposta')
     await send(container)
 
-    expect(calls[0]).toEqual({ method: 'POST', body: { parent: threads[1].comment.path, body: 'resposta' } })
+    expect(calls[0]).toEqual({ method: 'POST', body: { parent: threads[1].comment.path, body: 'resposta', key: expect.any(String) } })
     // a conversa respondida sobe (última atividade)
     expect(order(container)).toEqual([['p1', 'r1', 'r2'], ['p2']])
   })
@@ -850,5 +851,76 @@ describe('CommentStrip: o foco depois de fechar', () => {
     } finally {
       outside.remove()
     }
+  })
+})
+
+describe('CommentStrip: envio repetido e comentário apagado longe da tela', () => {
+  const posted = c('novo', D(20))
+  const alertText = (el: HTMLElement) => el.querySelector('.vault-comment-error')?.textContent
+  const cancel = (el: HTMLElement) =>
+    fireEvent.click(Array.from(el.querySelectorAll('button')).find(b => b.textContent === 'Cancelar')!)
+  const GONE = 'comments.error.gone'
+  async function gone() {
+    const { getDict, translate } = await import('@/lib/i18n')
+    return translate(getDict('pt-BR'), GONE)
+  }
+
+  it('reenviar o mesmo texto depois de uma falha leva a mesma chave; texto novo, outra', async () => {
+    let status = 500
+    mockApi(() => ({ status, body: { comment: posted, replyTo: null } }))
+    const { container } = render(strip({ threads: convs(1) }))
+    fireEvent.click(writeBtn(container))
+    await type(container, 'oi')
+    await send(container)
+    await send(container)
+    await type(container, 'oi!')
+    await send(container)
+    status = 201
+    await send(container)
+    fireEvent.click(writeBtn(container))
+    await type(container, 'oi!')
+    await send(container)
+    const keys = calls.map(x => x.body.key)
+    expect(keys[0]).toMatch(/^[0-9a-f]{32}$/)
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[0])
+    expect(keys[3]).toBe(keys[2])
+    // Publicado: o mesmo texto de novo é outro comentário.
+    expect(keys[4]).not.toBe(keys[3])
+  })
+
+  it('o que um build já publicou e a página não traz sai da faixa; o que nenhum build viu fica', async () => {
+    mockApi(() => ({ status: 201, body: { comment: posted, replyTo: null, writtenAt: 1000 } }))
+    const { container } = render(strip({ threads: convs(1) }))
+    fireEvent.click(writeBtn(container))
+    await type(container, 'x')
+    await send(container)
+    act(() => pageConfirmed(1000))
+    expect(order(container)).toEqual([['novo'], ['c1']])
+    act(() => pageConfirmed(1001))
+    expect(order(container)).toEqual([['c1']])
+  })
+
+  it('o comentário em edição foi apagado: o texto fica, com o aviso, e Cancelar libera a faixa', async () => {
+    const before = [th(c('meu', D(5))), ...convs(1)]
+    const { container, rerender } = render(strip({ threads: before }))
+    fireEvent.click(action(container, 'meu', 'edit'))
+    await type(container, 'texto longo')
+    await act(async () => { rerender(strip({ threads: convs(1) })) })
+    expect(textarea(container).value).toBe('texto longo')
+    expect(document.activeElement).toBe(textarea(container))
+    expect(alertText(container)).toBe(await gone())
+    expect(submitBtn(container).disabled).toBe(true)
+    cancel(container)
+    expect(textarea(container)).toBeNull()
+    expect(writeBtn(container).disabled).toBe(false)
+  })
+
+  it('o comentário na confirmação de apagar já saiu: a faixa fica livre e o foco não cai no body', async () => {
+    const { container, rerender } = render(strip({ threads: [th(c('meu', D(5))), ...convs(1)] }))
+    fireEvent.click(action(container, 'meu', 'delete'))
+    await act(async () => { rerender(strip({ threads: convs(1) })) })
+    expect(writeBtn(container).disabled).toBe(false)
+    expect(document.activeElement).toBe(writeBtn(container))
   })
 })

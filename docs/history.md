@@ -62,7 +62,7 @@ What changes outside the app (Obsidian, a script, a sync tool) is found by a swe
 
 ### Renamed, moved, deleted and hidden notes
 
-- **Renamed or moved outside the app:** when one note disappears and another appears in the same sweep, they are the same note if the path differs only in case or accent form, or if the content is the same and the pair is the only one possible. The history goes on under the new path, with a "renamed" line.
+- **Renamed or moved outside the app:** when one note disappears and another appears in the same sweep, they are the same note if the path differs only in case or accent form, or if the content is the same and the pair is the only one possible. The history goes on under the new path, with a "renamed" line, and the note's comments follow it ([comments.md](comments.md)).
 - **Deleted:** the note gets a deletion mark, stays in the "Deleted notes" list and can be recovered. A new file at the same path carries the same history on.
 - **Hidden later by `.viewerignore`:** it isn't marked as deleted, it isn't listed, and its history can't be opened while it is hidden. The rule that counts is today's.
 - **Turned into a comment:** no new version is stored and it isn't marked as deleted.
@@ -75,7 +75,7 @@ All under `app/api/vault/[slug]/history/`, all through `editorSession` (`editor`
 |---|---|
 | `GET history?path=&before=` | `{ current, versions, next }` |
 | `GET history/version?path=&id=` | `{ version, rendered, marks, isCurrent }` |
-| `GET history/deleted` | `{ notes: [{ path, title, at, versionId }] }` |
+| `GET history/deleted` | `{ notes: [{ path, title, at, versionId, comments? }], lost? }` |
 | `POST history/restore` with `{ path, version }` | `{ path }` |
 
 - **`path`** is the note's path without `.md`. It goes through the same checks as a page (`safePagePath`, the scanner's rule, the canonical path).
@@ -84,7 +84,7 @@ All under `app/api/vault/[slug]/history/`, all through `editorSession` (`editor`
 - **`changes`** compares it with the version before: `created` (no earlier version has content, which doesn't mean the note was born then), `deleted`, `renamed` with `from`, `property` with `key`, `before` and `after` (`null` is an absent key, `''` an empty one), and `body`. Text is cut at 300 characters and the list at 50 items, the rest counted in `moreChanges`. An empty list means that nothing visible changed (the order of the keys, the YAML style, line breaks).
 - **One version** comes rendered: `rendered` has the title, the HTML, the CSS, the property rows and `raw`, with `tooBig` when `raw` is there because of the size; `marks` is a list of `[key, mark]` the window compares between its two sides (`null` when the properties can't be read).
 - **`id=current`** renders the file as it is on disk now, saved as a version or not, with `version: null` and `isCurrent: true`. It is 404 `note` when the file isn't on disk.
-- **The deleted notes** come most recent first and not paged. `versionId` is the last version with content, the one to recover.
+- **The deleted notes** come most recent first and not paged. `versionId` is the last version with content, the one to recover. With the vault's `comments` on, `comments` counts the comments a note left behind, and `lost` (`[{ path, title, comments }]`) has the paths only comments remember, which the history doesn't list as deleted. Both are absent when there is nothing to say ([comments.md](comments.md)).
 - **Restore** spends a write token and is refused with 429 while a structure operation runs in the server (`writeGate` with `operation: true`, [auth-and-hosting.md](auth-and-hosting.md)). `path` in the answer is the one on disk, whose case may differ. When the note already has that content, nothing is written and no build is asked for; otherwise the vault is rebuilt with that note first, and the server logs `[history] "<user>" "<vault>" "<path>" restore <id>`.
 
 Errors are `{ error, code? }`:
@@ -130,11 +130,12 @@ The estimate leans to counting too much (when it can't tell where a paragraph en
 
 `components/viewer/HistoryWindow.tsx`, with `HistoryFrame.tsx`, `HistoryNote.tsx`, `lib/history-html.ts`, `lib/history-client.ts` and `app/history.css`.
 
-- **Where it opens:** "Version history" in the note's menu (the ••• in the corner of the note's panel, `components/viewer/NoteMenu.tsx`), and "Deleted notes" at the bottom of the side bar, both only for editors and admins. A folder page and a page made only of a canvas have none.
+- **Where it opens:** "Version history" in the note's menu (the ••• in the corner of the note's panel, `components/viewer/NoteMenu.tsx`), only for editors and admins. A folder page and a page made only of a canvas have none.
+- **The deleted notes have a window of their own, in the admin panel** (`components/admin/DeletedNotesWindow.tsx`, built from the pieces of this one): the "Deleted notes" button in a vault's panel. So only admins reach it; its routes still take any `editor`, since they give nothing the history of a note doesn't. It stays open after a recovery, says what happened and reads the list again. When the selected note left comments, a strip offers to move them to another note ([comments.md](comments.md)).
 - **What it shows:** the chosen version on the left, the current note on the right, and the versions by day in a list. A property that differs between the two sides is highlighted. A narrower window shows one side at a time, and a phone the list first and then the version.
 - **It is for reading.** Links and controls do nothing, embeds become a notice, and the note's `cssclasses` aren't applied.
 - **A side that fails to load** says why and has a button to try again, except when trying again can't help (a deleted or damaged version).
-- **The end of a restore or a recovery is announced** to screen readers by the page, in a `role="status"` region that outlives the window (`components/viewer/useAnnouncement.ts`).
+- **The end of a restore is announced** to screen readers by the page, in a `role="status"` region that outlives the window (`components/viewer/useAnnouncement.ts`).
 - **Restoring asks for confirmation** inside the window. Recovering a deleted note doesn't, since it overwrites nothing.
 - **The page behind waits:** it is `inert`, and it doesn't refresh itself while the window is open ([viewer.md](viewer.md)).
 - **Undoing an operation from here:** a version with `operation.undoable` offers "Undo the operation…" when the page has the operation strip (someone who manages properties, on a note of a base). It closes the window and opens the preview in the strip, the only place where an operation is undone (`components/viewer/undo-request.ts`).

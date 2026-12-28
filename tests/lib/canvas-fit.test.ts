@@ -111,6 +111,17 @@ describe('fitCanvases', () => {
     expect(canvas.style.getPropertyValue('zoom')).toBe('1')
   })
 
+  it('keeps the fit while the container is hidden', () => {
+    const panel = { width: 1800 }
+    const { canvas } = mount('2000', panel)
+    fitCanvases(document.body)
+    panel.width = 0
+    observers[0].callback()
+    frames[0]()
+    expect(canvas.getAttribute('data-layout')).toBe('board')
+    expect(canvas.style.getPropertyValue('zoom')).toBe('0.9')
+  })
+
   it('stops observing and drops the pending frame on cleanup', () => {
     const panel = { width: 1800 }
     const { canvas } = mount('2000', panel)

@@ -23,7 +23,7 @@ export type CommentFailure = {
 }
 export type CommentResult<T> = ({ ok: true } & T) | CommentFailure
 
-type Method = 'POST' | 'PATCH' | 'DELETE'
+type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE'
 
 export function commentErrorKey(method: Method, status: number): string {
   if (status === 401) return 'comments.error.session'
@@ -47,16 +47,17 @@ function isComment(v: unknown): v is PageComment {
 }
 
 async function attemptCall(
-  slug: string, method: Method, payload: Record<string, unknown>,
+  slug: string, method: Method, payload: Record<string, unknown> | null, sub = '', signal?: AbortSignal,
 ): Promise<{ status: number; data: Record<string, unknown> | null }> {
   // AbortController + setTimeout (e não AbortSignal.timeout) para o relógio falso dos testes valer.
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS)
+  const abort = () => ctrl.abort()
+  const timer = setTimeout(abort, REQUEST_TIMEOUT_MS)
+  signal?.addEventListener('abort', abort, { once: true })
   try {
-    const res = await fetch('/api/vault/' + encodeURIComponent(slug) + '/comments', {
+    const res = await fetch('/api/vault/' + encodeURIComponent(slug) + '/comments' + sub, {
       method,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      ...(payload && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
       cache: 'no-store',
       // Sem cookie de sessão o proxy redireciona para o login: sem isto o fetch seguiria
       // o redirecionamento e receberia a página de login como se fosse a resposta.
@@ -78,6 +79,7 @@ async function attemptCall(
     return { status: 0, data: null }
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
   }
 }
 
@@ -89,13 +91,25 @@ const call = (
 const failure = (method: Method, status: number): CommentFailure =>
   ({ ok: false, status, errorKey: commentErrorKey(method, status) })
 
-// `parent`: o caminho da nota (comentário principal) ou o de um comentário (resposta).
+// Chave de um envio. `getRandomValues`, e não `randomUUID`, que só existe em contexto seguro (o app
+// pode ser servido por http na rede local).
+export function newCommentKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+}
+
+// `parent`: o caminho da nota (comentário principal) ou o de um comentário (resposta). `key`: repetir
+// o envio com a mesma chave não cria o comentário duas vezes. `writtenAt`: quando o servidor o gravou.
 export async function postComment(
-  slug: string, parent: string, body: string, busy?: BusyOptions,
-): Promise<CommentResult<{ comment: PageComment; replyTo: string | null }>> {
-  const { status, data } = await call(slug, 'POST', { parent, body }, busy)
+  slug: string, parent: string, body: string, key: string, busy?: BusyOptions,
+): Promise<CommentResult<{ comment: PageComment; replyTo: string | null; writtenAt: number | null }>> {
+  const { status, data } = await call(slug, 'POST', { parent, body, key }, busy)
   if (status !== 201 || !data || !isComment(data.comment)) return failure('POST', status === 201 ? 0 : status)
-  return { ok: true, comment: data.comment, replyTo: typeof data.replyTo === 'string' ? data.replyTo : null }
+  return {
+    ok: true,
+    comment: data.comment,
+    replyTo: typeof data.replyTo === 'string' ? data.replyTo : null,
+    writtenAt: typeof data.writtenAt === 'number' ? data.writtenAt : null,
+  }
 }
 
 // `current`: o comentário como a faixa o mostra; a versão dele vai junto, e a API recusa
@@ -118,4 +132,40 @@ export async function deleteComment(
   const { status, data } = await call(slug, 'DELETE', { path }, busy)
   if (status !== 200 || !data) return failure('DELETE', status === 200 ? 0 : status)
   return { ok: true, deleted: typeof data.deleted === 'number' ? data.deleted : 0 }
+}
+
+// ─── Comentários de uma nota que saiu do lugar (só admin) ─────────────────────
+
+const MOVE_ERRORS = new Map([
+  [0, 'comments.move.error.unsure'], [400, 'comments.move.error.target'], [401, 'comments.error.session'],
+  [403, 'comments.error.forbidden'], [404, 'comments.move.error.gone'], [429, 'comments.error.busy'],
+])
+const moveFailure = (status: number): CommentFailure =>
+  ({ ok: false, status, errorKey: MOVE_ERRORS.get(status) ?? 'comments.error.generic' })
+
+export interface CommentTarget { path: string; title: string }
+
+const isTarget = (v: unknown): v is CommentTarget => {
+  const n = v as Partial<CommentTarget> | null
+  return typeof n === 'object' && n !== null && typeof n.path === 'string' && typeof n.title === 'string'
+}
+
+/** As notas que aceitam comentários e têm `query` no título ou no caminho. */
+export async function findCommentTargets(
+  slug: string, query: string, signal?: AbortSignal,
+): Promise<CommentResult<{ notes: CommentTarget[] }>> {
+  const { status, data } = await attemptCall(slug, 'GET', null, `/move?q=${encodeURIComponent(query)}`, signal)
+  if (status === 200 && Array.isArray(data?.notes) && data.notes.every(isTarget)) return { ok: true, notes: data.notes }
+  // Uma leitura que não chegou não deixa dúvida sobre o disco.
+  return status === 0 ? { ok: false, status, errorKey: 'comments.error.generic' } : moveFailure(status)
+}
+
+/** `moved` e `left` contam conversas: as que foram para `to` e as que não puderam ser regravadas. */
+export async function moveComments(
+  slug: string, from: string, to: string, busy?: BusyOptions,
+): Promise<CommentResult<{ moved: number; left: number }>> {
+  const { status, data } = await withBusyRetry(() => attemptCall(slug, 'POST', { from, to }, '/move'), REQUEST_TIMEOUT_MS, busy)
+  if (status !== 200) return moveFailure(status)
+  const { moved, left } = data ?? {}
+  return typeof moved === 'number' && typeof left === 'number' ? { ok: true, moved, left } : moveFailure(500)
 }

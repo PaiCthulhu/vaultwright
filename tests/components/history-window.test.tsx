@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// A janela do histórico: as duas metades, a lista, a restauração e as notas apagadas. As rotas são
+// A janela do histórico: as duas metades, a lista, e a restauração. As rotas são
 // simuladas no `fetch`; o cliente de verdade as lê.
 import React, { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,7 +14,7 @@ vi.mock('@/components/i18n/I18nProvider', async () => {
 
 import { HistoryWindow } from '@/components/viewer/HistoryWindow'
 import { isUserBusy } from '@/lib/page-watch'
-import type { DeletedNote, HistoryList, VersionItem, VersionView } from '@/lib/history-api'
+import type { HistoryList, VersionItem, VersionView } from '@/lib/history-api'
 
 const NOTE = 'Notas/Minha Nota'
 const DAY = 86_400_000
@@ -47,7 +47,6 @@ const waiting = (k: string) => sent.filter(p => kind(p) === k).at(-1)!
 const LIST: HistoryList = { current: 'saved', versions: [item(3), item(2), item(1, { changes: [{ kind: 'created' }] })], next: null }
 let list: HistoryList
 let views: Record<string, [number, unknown]>
-let deleted: DeletedNote[]
 let restored: [number, unknown]
 
 beforeEach(() => {
@@ -59,13 +58,11 @@ beforeEach(() => {
     2: [200, view(2, '<p>dois</p>', [row('Status', 'A'), row('Igual', 'x'), row('Velha', 'v')])],
     1: [200, view(1, '<p>um</p>', [])],
   }
-  deleted = []
   restored = [200, { path: NOTE }]
   sent = []
   auto = url => {
     const id = url.searchParams.get('id')
     if (url.pathname.endsWith('/restore')) return restored
-    if (url.pathname.endsWith('/deleted')) return [200, { notes: deleted }]
     return id ? (views[id] ?? [404, { code: 'version' }]) : [200, list]
   }
   vi.stubGlobal('fetch', vi.fn((u: string, init: RequestInit = {}) => new Promise((resolve, reject) => {
@@ -86,24 +83,24 @@ afterEach(() => {
 const onRestored = vi.fn()
 const onClosed = vi.fn()
 // Como o VaultViewer a usa: um botão abre, a janela fecha pelo estado dele.
-function Host({ mode = 'note', onUndo }: { mode?: 'note' | 'deleted'; onUndo?: (id: string) => void }) {
+function Host({ onUndo }: { onUndo?: (id: string) => void }) {
   const [open, setOpen] = useState<HTMLElement | null>(null)
   return (
     <>
       <button onClick={e => setOpen(e.currentTarget)}>abrir</button>
       {open && (
         <HistoryWindow
-          slug="v" opener={open} note={mode === 'note' ? { path: NOTE, title: 'Minha Nota' } : null}
+          slug="v" opener={open} note={{ path: NOTE, title: 'Minha Nota' }}
           onClose={() => { onClosed(); setOpen(null) }} onRestored={onRestored} onUndoOperation={onUndo}
         />
       )}
     </>
   )
 }
-async function open(mode?: 'note' | 'deleted', onUndo?: (id: string) => void) {
+async function open(onUndo?: (id: string) => void) {
   onRestored.mockReset()
   onClosed.mockReset()
-  const r = render(<Host mode={mode} onUndo={onUndo} />)
+  const r = render(<Host onUndo={onUndo} />)
   const opener = r.getByText('abrir') // sem focus(): no Safari o clique num botão não o põe
   fireEvent.click(opener)
   await flush()
@@ -271,7 +268,7 @@ describe('desfazer uma operação', () => {
     await open()
     expect(undo()).toEqual([])
     cleanup()
-    await open('note', vi.fn())
+    await open(vi.fn())
     expect(undo().map(b => b.textContent)).toEqual(['Desfazer a operação…'])
     expect(undo()[0].closest('li')).toBe(items()[0].closest('li'))
   })
@@ -280,7 +277,7 @@ describe('desfazer uma operação', () => {
     list = { ...LIST, versions: [item(3, { source: 'operation', operation: operation(true) }), item(2)] }
     const target = document.body.appendChild(document.createElement('button'))
     const onUndo = vi.fn(() => target.focus())
-    await open('note', onUndo)
+    await open(onUndo)
     await click(undo()[0])
     expect(onUndo).toHaveBeenCalledExactlyOnceWith('op-1')
     expect(onClosed).toHaveBeenCalledTimes(1)
@@ -292,7 +289,7 @@ describe('desfazer uma operação', () => {
   it('não age enquanto uma restauração grava', async () => {
     list = { ...LIST, versions: [item(3, { source: 'operation', operation: operation(true) }), item(2)] }
     const onUndo = vi.fn()
-    await open('note', onUndo)
+    await open(onUndo)
     await click(button('Restaurar esta versão'))
     auto = () => null
     await click(button('Restaurar'))
@@ -678,70 +675,5 @@ describe('foco e teclado', () => {
     inside('version').querySelector('summary')!.focus()
     await click(items()[2])
     expect(document.activeElement!.closest('.vault-history')).not.toBeNull()
-  })
-})
-
-describe('notas apagadas', () => {
-  const NOTES: DeletedNote[] = [
-    { path: 'Gente/Tomas', title: 'Tomas, o Velho', at: NOW, versionId: 9 },
-    { path: 'Solta', title: 'Solta', at: NOW - 8 * DAY, versionId: 4 },
-  ]
-
-  it('uma metade só, a primeira aberta, por dia em que sumiram', async () => {
-    deleted = NOTES
-    views[9] = [200, view(9, '<p>nove</p>')]
-    await open('deleted')
-    expect($('.vault-history h2')!.textContent).toBe('Notas apagadas')
-    expect($$('.vault-history-day').map(d => d.textContent)).toEqual(['Hoje', '15 de dezembro'])
-    expect(items().map(i => i.textContent)).toEqual(['Tomas, o VelhoGente', 'Solta'])
-    expect($$('.vault-history-half')).toHaveLength(1)
-    expect(seen('version')).toContain('nove')
-    expect(waiting('/version:9').url.searchParams.get('path')).toBe('Gente/Tomas')
-    expect(sent.map(kind)).not.toContain('/version:current')
-    expect($('.vault-history-switch')).toBeNull()
-  })
-
-  it('recuperar grava o caminho e a versão da nota', async () => {
-    deleted = NOTES
-    views[4] = [200, view(4, '')]
-    restored = [200, { path: 'Solta' }]
-    await open('deleted')
-    await click(items()[1])
-    await click(button('Recuperar a nota'))
-    expect(JSON.parse(sent.at(-1)!.init.body as string)).toEqual({ path: 'Solta', version: 4 })
-    expect(onRestored).toHaveBeenCalledExactlyOnceWith('Solta')
-  })
-
-  it('destino ocupado: dito na janela', async () => {
-    deleted = NOTES
-    views[9] = [200, view(9, '')]
-    restored = [409, { code: 'exists' }]
-    await open('deleted')
-    await click(button('Recuperar a nota'))
-    expect($('.vault-history-strip[role="alert"]')!.textContent).toContain('Já há um arquivo')
-  })
-
-  it('a versão falhou: tentar de novo a traz', async () => {
-    deleted = [{ path: 'A/B', title: 'B', at: NOW, versionId: 2 }]
-    const good = views[2]
-    views[2] = [503, { code: 'unavailable' }]
-    await open('deleted')
-    views[2] = good
-    await click(button('Tentar de novo'))
-    expect(seen('version')).toContain('dois')
-  })
-
-  it('danificada: dito na metade, sem recuperar', async () => {
-    deleted = NOTES
-    views[9] = [422, { code: 'damaged' }]
-    await open('deleted')
-    expect(seen('version')).toContain('está danificado')
-    expect(button('Recuperar a nota').getAttribute('aria-disabled')).toBe('true')
-  })
-
-  it('nenhuma', async () => {
-    await open('deleted')
-    expect($('.vault-history')!.textContent).toContain('Nenhuma nota apagada.')
-    expect(button('Recuperar a nota').getAttribute('aria-disabled')).toBe('true')
   })
 })

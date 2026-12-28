@@ -37,6 +37,13 @@ export function pathField(v: unknown): string | null {
   return typeof v === 'string' && v !== '' && v.length <= MAX_PATH_CHARS ? v : null
 }
 
+// Chave de idempotência da criação, escolhida pelo cliente: opcional (`undefined`), e `null` se
+// veio fora do formato.
+export function keyField(v: unknown): string | undefined | null {
+  if (v === undefined) return undefined
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(v) ? v : null
+}
+
 // Corpo do comentário, normalizado, ou a resposta de erro. Um corpo fundo demais para o
 // render restrito (`commentTooDeep`) é recusado aqui, antes de qualquer escrita: no build ele
 // só sairia como texto.

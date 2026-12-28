@@ -22,6 +22,8 @@ vi.mock('@/lib/vault-config', () => ({
 }))
 const currentPageVersion = vi.fn()
 vi.mock('@/lib/page-version', () => ({ currentPageVersion: (...a: unknown[]) => currentPageVersion(...a) }))
+const getVaultIndex = vi.fn()
+vi.mock('@/lib/vault', () => ({ getVaultIndex: (...a: unknown[]) => getVaultIndex(...a) }))
 const getBuildState = vi.fn()
 vi.mock('@/lib/rebuild', () => ({ getBuildState: (...a: unknown[]) => getBuildState(...a) }))
 
@@ -38,6 +40,8 @@ beforeEach(() => {
   mockToken = 'admin'
   currentPageVersion.mockReset()
   currentPageVersion.mockReturnValue('abc')
+  getVaultIndex.mockReset()
+  getVaultIndex.mockReturnValue(null)
   getBuildState.mockReset()
   getBuildState.mockReturnValue(idle)
 })
@@ -65,7 +69,7 @@ describe('GET page-version', () => {
     mockToken = 'leitor'
     const res = await call('v')
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ version: 'abc', building: false })
+    expect(await res.json()).toEqual({ version: 'abc', building: false, builtFrom: null })
     expect(res.headers.get('Cache-Control')).toBe('no-store')
     expect(currentPageVersion).toHaveBeenCalledWith('v', 'Pasta/Nova')
   })
@@ -77,8 +81,16 @@ describe('GET page-version', () => {
     getBuildState.mockReturnValue({ ...idle, queued: true })
     expect((await (await call('v')).json()).building).toBe(true)
   })
+  it('builtFrom é o começo do último build que terminou, lido antes da versão', async () => {
+    const startedAt = '2026-12-27T12:00:00.123Z'
+    getVaultIndex.mockReturnValue({ startedAt, builtAt: '2026-12-27T12:00:09.000Z' })
+    expect((await (await call('v')).json()).builtFrom).toBe(Date.parse(startedAt))
+    expect(getVaultIndex.mock.invocationCallOrder[0]).toBeLessThan(currentPageVersion.mock.invocationCallOrder[0])
+    getVaultIndex.mockReturnValue({ builtAt: startedAt })
+    expect((await (await call('v')).json()).builtFrom).toBeNull()
+  })
   it('version null passa como null', async () => {
     currentPageVersion.mockReturnValue(null)
-    expect(await (await call('v')).json()).toEqual({ version: null, building: false })
+    expect(await (await call('v')).json()).toEqual({ version: null, building: false, builtFrom: null })
   })
 })

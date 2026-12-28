@@ -1,9 +1,9 @@
 'use client'
 
-// A janela do histórico, por cima do viewer: as versões de uma nota ao lado da atual, ou as notas
-// apagadas do vault. Só é montada depois de um clique, no navegador: as datas locais e o DOM podem ser
-// usados no render. Nada dela entra no `PageMeta`, e a classe `vault-history` segura a atualização
-// automática da página (`isUserBusy`).
+// A janela do histórico, por cima do viewer: as versões de uma nota ao lado da atual. Só é montada
+// depois de um clique, no navegador: as datas locais e o DOM podem ser usados no render. As peças dela
+// servem também à das notas apagadas, no admin (components/admin/DeletedNotesWindow.tsx). Nada dela
+// entra no `PageMeta`, e a classe `vault-history` segura a atualização automática da página (`isUserBusy`).
 //
 // Toda largura mostra a mesma árvore; o CSS (app/history.css) decide pelo tamanho da janela se cabem
 // as duas metades, uma com o seletor, ou a lista e a versão uma por vez. Os `data-*` do corpo dizem o
@@ -17,13 +17,13 @@ import { useBusyOptions } from '@/components/shared/useBusyOptions'
 import { useUnmountSignal } from '@/components/shared/useUnmountSignal'
 import { HistoryFrame } from '@/components/viewer/HistoryFrame'
 import { HistoryNote } from '@/components/viewer/HistoryNote'
-import type { DeletedNote, VersionItem, VersionView } from '@/lib/history-api'
-import { fetchDeleted, fetchHistory, fetchVersion, restoreNote, type HistoryResult } from '@/lib/history-client'
+import type { VersionItem, VersionView } from '@/lib/history-api'
+import { fetchHistory, fetchVersion, restoreNote, type HistoryResult } from '@/lib/history-client'
 import {
   dayLabel, differingKeys, groupByDay, originText, pickVersion, summaryText, timeLabel,
 } from '@/lib/history-text'
 
-const NO_KEYS: ReadonlySet<string> = new Set()
+export const NO_KEYS: ReadonlySet<string> = new Set()
 
 // ─── Pedidos ──────────────────────────────────────────────────────────────────
 
@@ -32,7 +32,7 @@ const NO_KEYS: ReadonlySet<string> = new Set()
  * resposta atrasada nunca aparece no lugar de outra; trocar de chave ou desmontar cancela a que está
  * em voo.
  */
-function useRequest<T>(key: string | null, run: (signal: AbortSignal) => Promise<HistoryResult<T>>) {
+export function useRequest<T>(key: string | null, run: (signal: AbortSignal) => Promise<HistoryResult<T>>) {
   const [attempt, setAttempt] = useState(0)
   const [got, setGot] = useState<{ id: string; result: HistoryResult<T> } | null>(null)
   const id = key === null ? null : `${attempt}:${key}`
@@ -52,7 +52,7 @@ function useRequest<T>(key: string | null, run: (signal: AbortSignal) => Promise
 }
 
 // `confirm` só existe ao restaurar uma versão: recuperar uma apagada não põe nada por cima.
-function useRestore(slug: string, onRestored: (path: string) => void) {
+export function useRestore(slug: string, onRestored: (path: string) => void) {
   const [phase, setPhase] = useState<'idle' | 'confirm' | 'busy'>('idle')
   const [waiting, setWaiting] = useState(false)
   const [errorKey, setErrorKey] = useState<string | null>(null)
@@ -68,8 +68,8 @@ function useRestore(slug: string, onRestored: (path: string) => void) {
     const res = await restoreNote(slug, path, version, busy)
     // A janela fechou: se a gravação chegou ao servidor, ela vale, e o vigia da página traz o resultado.
     if (busy.signal.aborted) return
-    if (res.ok) return onRestored(res.data)
     setPhase('idle')
+    if (res.ok) return onRestored(res.data)
     setErrorKey(res.errorKey)
   }
   return { phase, waiting, errorKey, ask: () => to('confirm'), cancel: () => to('idle'), run }
@@ -77,7 +77,7 @@ function useRestore(slug: string, onRestored: (path: string) => void) {
 
 // ─── A moldura: foco e teclado ────────────────────────────────────────────────
 
-const FOCUSABLE = 'button, iframe'
+const FOCUSABLE = 'button, input, iframe'
 
 // O navegador sabe se o elemento está escondido pelo CSS; onde não sabe, conta como à mostra.
 const isShown = (el: Element) => el.checkVisibility?.() !== false
@@ -92,7 +92,7 @@ function giveBack(opener: HTMLElement | null, leaving?: RefObject<boolean>): voi
   if (!leaving?.current) opener?.focus()
 }
 
-function Shell({ opener, leaving, title, controls, strip, body, onEscape, restoreRef }: {
+export function Shell({ opener, leaving, title, controls, strip, body, onEscape, restoreRef }: {
   opener: HTMLElement | null
   /** Vira true quando a janela fecha para dar lugar a outra coisa: o foco não volta a quem a abriu. */
   leaving?: RefObject<boolean>
@@ -101,6 +101,7 @@ function Shell({ opener, leaving, title, controls, strip, body, onEscape, restor
   strip: ReactNode
   body: ReactNode
   onEscape: () => void
+  /** Vazia = o foco perdido vai para o item escolhido. */
   restoreRef: RefObject<HTMLButtonElement | null>
 }) {
   const rootRef = useRef<HTMLDivElement>(null)
@@ -180,9 +181,11 @@ function Shell({ opener, leaving, title, controls, strip, body, onEscape, restor
 
 // ─── A lista, por dia ─────────────────────────────────────────────────────────
 
-function DayList<T extends { at: number }>({ label, items, idOf, selected, onChoose, renderItem, renderAction }: {
+export function DayList<T extends { at: number }>({ label, items, tail, idOf, selected, onChoose, renderItem, renderAction }: {
   label: string
   items: T[]
+  /** Um grupo a mais, no fim, com nome no lugar do dia. */
+  tail?: { label: string; items: T[] }
   idOf: (item: T) => string
   selected: string | null
   onChoose: (item: T) => void
@@ -220,12 +223,15 @@ function DayList<T extends { at: number }>({ label, items, idOf, selected, onCho
     all[to]?.focus()
   }
 
-  const tabStop = selected ?? (items[0] && idOf(items[0]))
+  const groups = groupByDay(items).map(g => ({ label: dayLabel(t, locale, g.at, now), items: g.items }))
+  if (tail && tail.items.length > 0) groups.push(tail)
+  const first = groups[0]?.items[0]
+  const tabStop = selected ?? (first && idOf(first))
   return (
     <div ref={ref} role="group" aria-label={label} onKeyDown={onKeyDown}>
-      {groupByDay(items).map((group, i) => (
+      {groups.map((group, i) => (
         <div key={idOf(group.items[0])}>
-          <p id={`${baseId}-${i}`} className="vault-history-day">{dayLabel(t, locale, group.at, now)}</p>
+          <p id={`${baseId}-${i}`} className="vault-history-day">{group.label}</p>
           <ul className="vault-history-items" aria-labelledby={`${baseId}-${i}`}>
             {group.items.map(item => {
               const id = idOf(item)
@@ -271,7 +277,7 @@ function VersionLine({ version, oldest, isCurrent }: { version: VersionItem; old
 // Uma versão sem conteúdo, ou com ele danificado: pedir de novo dá o mesmo.
 const FINAL_ERRORS = new Set(['history.error.no-content', 'history.error.damaged'])
 
-function Half({ side, label, note, contentKey, single = false, result, differs, errorKey, onRetry }: {
+export function Half({ side, label, note, contentKey, single = false, result, differs, errorKey, onRetry }: {
   side: 'version' | 'current'
   label: string
   /** Um recado curto ao lado do rótulo. */
@@ -305,7 +311,7 @@ function Half({ side, label, note, contentKey, single = false, result, differs, 
   )
 }
 
-function Loading() {
+export function Loading() {
   const { t } = useI18n()
   return (
     <p className="vault-history-message" role="status">
@@ -314,7 +320,7 @@ function Loading() {
   )
 }
 
-function Failure({ errorKey, onRetry }: { errorKey: string; onRetry?: () => void }) {
+export function Failure({ errorKey, onRetry }: { errorKey: string; onRetry?: () => void }) {
   const { t } = useI18n()
   return (
     <div className="vault-history-message" role="alert">
@@ -324,13 +330,13 @@ function Failure({ errorKey, onRetry }: { errorKey: string; onRetry?: () => void
   )
 }
 
-function Strip({ errorKey }: { errorKey: string | null }) {
+export function Strip({ errorKey }: { errorKey: string | null }) {
   const { t } = useI18n()
   return errorKey ? <div className="vault-history-strip" role="alert">{t(errorKey)}</div> : null
 }
 
-function HeadButtons({ restoreRef, label, short, primary = true, enabled, onRestore, onClose }: {
-  restoreRef: RefObject<HTMLButtonElement | null>
+export function HeadButtons({ restoreRef, label, short, primary = true, enabled, onRestore, onClose }: {
+  restoreRef?: RefObject<HTMLButtonElement | null>
   label: string
   /** O começo de `label`, que é o que cabe no celular. */
   short: string
@@ -357,7 +363,7 @@ function HeadButtons({ restoreRef, label, short, primary = true, enabled, onRest
 
 // Só aparece no celular. Abrir uma versão esconde a lista, que tinha o foco: ele vem para cá, e não
 // para o Restaurar, onde um segundo Enter agiria.
-function BackButton({ label, view, onClick }: { label: string; view: 'list' | 'note'; onClick: () => void }) {
+export function BackButton({ label, view, onClick }: { label: string; view: 'list' | 'note'; onClick: () => void }) {
   const ref = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (view === 'note' && ref.current?.checkVisibility?.()) ref.current.focus()
@@ -369,6 +375,7 @@ function BackButton({ label, view, onClick }: { label: string; view: 'list' | 'n
 
 interface WindowProps {
   slug: string
+  note: { path: string; title: string }
   /** Quem abriu a janela: recebe o foco de volta. */
   opener: HTMLElement | null
   onClose: () => void
@@ -381,7 +388,8 @@ interface WindowProps {
   onUndoOperation?: (id: string) => void
 }
 
-function NoteHistory({ slug, opener, path, title, onClose, onRestored, onUndoOperation }: WindowProps & { path: string; title: string }) {
+/** Uma `key` por nota: trocar de nota começa do zero. */
+export function HistoryWindow({ slug, opener, note: { path, title }, onClose, onRestored, onUndoOperation }: WindowProps) {
   const { t, locale } = useI18n()
   const [now] = useState(() => Date.now())
   const first = useRequest('list', signal => fetchHistory(slug, path, undefined, signal))
@@ -537,83 +545,4 @@ function NoteHistory({ slug, opener, path, title, onClose, onRestored, onUndoOpe
       }
     />
   )
-}
-
-// ─── As notas apagadas ────────────────────────────────────────────────────────
-
-const deletedId = (n: DeletedNote) => `${n.versionId}:${n.path}`
-const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
-
-function DeletedNotes({ slug, opener, onClose, onRestored }: WindowProps) {
-  const { t, locale } = useI18n()
-  const [now] = useState(() => Date.now())
-  const list = useRequest('deleted', signal => fetchDeleted(slug, signal))
-  const notes = list.result?.ok ? list.result.data.notes : null
-  const [chosen, setChosen] = useState<DeletedNote | null>(null)
-  const note = chosen ?? notes?.[0] ?? null
-  const version = useRequest(note && deletedId(note), signal => fetchVersion(slug, note!.path, note!.versionId, signal))
-  const [mobileView, setMobileView] = useState<'list' | 'note'>('list')
-  const restore = useRestore(slug, onRestored)
-  const restoreRef = useRef<HTMLButtonElement>(null)
-
-  return (
-    <Shell
-      opener={opener} title={t('history.deletedNotes')} restoreRef={restoreRef} onEscape={onClose}
-      controls={
-        <HeadButtons
-          restoreRef={restoreRef} label={t(restore.phase === 'busy' ? 'history.restoring' : 'history.recover')} short={t('history.recoverShort')} onClose={onClose}
-          enabled={version.result?.ok === true && restore.phase === 'idle'}
-          onRestore={() => { if (note) void restore.run(note.path, note.versionId) }}
-        />
-      }
-      strip={restore.waiting
-        ? <div className="vault-history-strip" role="status">{t('history.waiting')}</div>
-        : <Strip errorKey={restore.errorKey} />}
-      body={
-        <div className="vault-history-body" data-view={mobileView} data-side="version">
-          <div className="vault-history-main">
-            <div className="vault-history-tools">
-              <BackButton label={t('history.backDeleted')} view={mobileView} onClick={() => setMobileView('list')} />
-            </div>
-            <div className="vault-history-halves">
-              {note ? (
-                <Half
-                  contentKey={deletedId(note)} side="version" single result={version.result} differs={NO_KEYS} onRetry={version.reload}
-                  label={[note.title, folderOf(note.path), `${dayLabel(t, locale, note.at, now)}, ${timeLabel(locale, note.at)}`]
-                    .filter(Boolean).join(' · ')}
-                />
-              ) : null}
-            </div>
-          </div>
-          <div className="vault-history-list">
-            {list.result === null ? <Loading /> : null}
-            {list.result?.ok === false ? <Failure errorKey={list.result.errorKey} onRetry={list.reload} /> : null}
-            {notes?.length === 0 ? <p className="vault-history-message">{t('history.deletedEmpty')}</p> : null}
-            {notes && notes.length > 0 ? (
-              <DayList
-                label={t('history.deletedNotes')} items={notes} idOf={deletedId} selected={note && deletedId(note)}
-                onChoose={n => {
-                  if (restore.phase === 'busy') return
-                  restore.cancel()
-                  setChosen(n)
-                  setMobileView('note')
-                }}
-                renderItem={n => (
-                  <>
-                    <span className="vault-history-when">{n.title}</span>
-                    {folderOf(n.path) ? <span className="vault-history-summary"><span>{folderOf(n.path)}</span></span> : null}
-                  </>
-                )}
-              />
-            ) : null}
-          </div>
-        </div>
-      }
-    />
-  )
-}
-
-/** `note` null = as notas apagadas do vault. Uma `key` por nota: trocar de nota começa do zero. */
-export function HistoryWindow({ note, ...props }: WindowProps & { note: { path: string; title: string } | null }) {
-  return note ? <NoteHistory {...props} path={note.path} title={note.title} /> : <DeletedNotes {...props} />
 }

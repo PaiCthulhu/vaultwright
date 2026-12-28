@@ -79,13 +79,15 @@ export function VaultViewer({
   const router = useRouter()
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [graphOpen, setGraphOpen] = useState(false)
-  const [globalGraph, setGlobalGraph] = useState(false)
-  // A janela do histórico: a nota aberta ou as apagadas do vault, e o botão que a abriu.
-  const [history, setHistory] = useState<{ view: 'note' | 'deleted'; opener: HTMLElement } | null>(null)
+  // A página que estava aberta quando o grafo global abriu; null = grafo fechado.
+  const [graphFrom, setGraphFrom] = useState<string | null>(null)
+  const globalGraph = graphFrom !== null
+  // A janela do histórico da nota aberta, e o botão que a abriu.
+  const [history, setHistory] = useState<{ opener: HTMLElement } | null>(null)
   const [announcement, announce] = useAnnouncement()
-  function openHistory(view: 'note' | 'deleted', opener: HTMLElement) {
+  function openHistory(opener: HTMLElement) {
     announce(null) // o mesmo texto duas vezes seguidas não se anuncia
-    setHistory({ view, opener })
+    setHistory({ opener })
   }
   const {
     layout,
@@ -100,7 +102,7 @@ export function VaultViewer({
   useEffect(() => {
     if (!globalGraph) return
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setGlobalGraph(false)
+      if (e.key === 'Escape') setGraphFrom(null)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -115,12 +117,11 @@ export function VaultViewer({
   // pendente, que a atualiza quando o build acaba.
   function onRestored(path: string) {
     setHistory(null)
-    const done = history?.view === 'deleted' ? 'history.recovered' : 'history.restored'
     if (path === page.path) {
-      announce(done)
+      announce('history.restored')
       return router.refresh()
     }
-    announceOnNextPage(done)
+    announceOnNextPage('history.restored')
     focusNextNoteMenu()
     router.push(`/vault/${vault.slug}/${path.split('/').map(encodeURIComponent).join('/')}`)
   }
@@ -159,8 +160,7 @@ export function VaultViewer({
               currentPath={page.path}
               pages={pagesIndex}
               tree={tree}
-              onOpenGlobalGraph={() => setGlobalGraph(true)}
-              onOpenDeleted={canEditProperties ? opener => openHistory('deleted', opener) : undefined}
+              onOpenGlobalGraph={() => setGraphFrom(page.path)}
             />
           </div>
           <PanelRail side="left" onExpand={toggleSidebarCollapsed} label={t('panel.expandSidebar')} />
@@ -181,13 +181,13 @@ export function VaultViewer({
 
         {/* Main content */}
         <main className="flex-1 min-w-0 overflow-hidden">
-          {globalGraph ? (
+          {globalGraph && (
             <div className="global-graph-wrap">
               <div className="global-graph-toolbar">
                 <span className="global-graph-title">{t('graph.global')}</span>
                 <button
                   className="global-graph-close"
-                  onClick={() => setGlobalGraph(false)}
+                  onClick={() => setGraphFrom(null)}
                   title={t('graph.closeEsc')}
                 >
                   {t('graph.closeLabel')}
@@ -198,45 +198,51 @@ export function VaultViewer({
                   slug={vault.slug}
                   graphData={graphData}
                   currentPath={page.path}
-                  onClose={() => setGlobalGraph(false)}
+                  onClose={() => setGraphFrom(null)}
                 />
               </div>
             </div>
-          ) : (
-            <ContentPanel
-              segments={segments}
-              css={page.css}
-              articleClass={articleClass}
-              slug={vault.slug}
-              pagePath={page.path}
-              tabs={page.tabs}
-              properties={page.properties}
-              editProperties={canEditProperties}
-              propertyBase={page.base}
-              propertyBaseConflict={page.baseConflict}
-              manageProperties={canManageProperties}
-              canCreateNotes={canCreateNotes}
-              propertyOperation={propertyOperation}
-              comments={
-                // A flag do vault é aplicada aqui: o `PageMeta` traz os comentários mesmo com ela desligada.
-                vault.comments === true && page.commentable === true
-                  ? { threads: page.comments, displayNames: displayNames ?? {}, username, isAdmin }
-                  : undefined
-              }
-              menu={noteHistory && <NoteMenu onOpenHistory={opener => openHistory('note', opener)} />}
-              noticePlacement={pending?.mode === 'generating' ? 'after' : 'overlay'}
-              notice={
-                // Ele atualiza a página quando ela fica pronta: com a janela do histórico aberta, espera.
-                pending && !history ? (
-                  <PageStatusNotice
-                    key={pending.mode + ':' + pending.path}
-                    slug={vault.slug}
-                    pagePath={pending.path}
-                    mode={pending.mode}
-                  />
-                ) : null
-              }
-            />
+          )}
+          {/* O grafo só esconde a nota: desmontá-la perderia o comentário que está sendo escrito.
+              Trocar de página com ele aberto a desmonta, e a nova só monta quando ele fecha. */}
+          {(!globalGraph || graphFrom === page.path) && (
+            <div className="h-full" style={globalGraph ? { display: 'none' } : undefined}>
+              <ContentPanel
+                segments={segments}
+                css={page.css}
+                articleClass={articleClass}
+                slug={vault.slug}
+                pagePath={page.path}
+                tabs={page.tabs}
+                properties={page.properties}
+                editProperties={canEditProperties}
+                propertyBase={page.base}
+                propertyBaseConflict={page.baseConflict}
+                manageProperties={canManageProperties}
+                canCreateNotes={canCreateNotes}
+                propertyOperation={propertyOperation}
+                comments={
+                  // A flag do vault é aplicada aqui: o `PageMeta` traz os comentários mesmo com ela desligada.
+                  vault.comments === true && page.commentable === true
+                    ? { threads: page.comments, displayNames: displayNames ?? {}, username, isAdmin }
+                    : undefined
+                }
+                menu={noteHistory && <NoteMenu onOpenHistory={openHistory} />}
+                noticePlacement={pending?.mode === 'generating' ? 'after' : 'overlay'}
+                notice={
+                  // Ele atualiza a página quando ela fica pronta: com a janela do histórico ou o grafo
+                  // global aberto, espera.
+                  pending && !history && !globalGraph ? (
+                    <PageStatusNotice
+                      key={pending.mode + ':' + pending.path}
+                      slug={vault.slug}
+                      pagePath={pending.path}
+                      mode={pending.mode}
+                    />
+                  ) : null
+                }
+              />
+            </div>
           )}
           {/* Sem vigia com o grafo global aberto: um refresh entregaria novo graphData ao
               GlobalGraph, que reconstrói o cytoscape e perde zoom e posição. Ao fechar o
@@ -318,13 +324,13 @@ export function VaultViewer({
     <div className="vault-prop-sr" role="status" data-announce="">{announcement && t(announcement)}</div>
     {history && (
       <HistoryWindow
-        key={`${vault.slug}:${page.path}:${history.view}`}
+        key={`${vault.slug}:${page.path}`}
         slug={vault.slug}
         opener={history.opener}
-        note={history.view === 'note' ? { path: page.path, title: page.title } : null}
+        note={{ path: page.path, title: page.title }}
         onClose={() => setHistory(null)}
         onRestored={onRestored}
-        onUndoOperation={canOpenUndo() ? openUndoPreview : undefined}
+        onUndoOperation={canOpenUndo() && !globalGraph ? openUndoPreview : undefined}
       />
     )}
     </>

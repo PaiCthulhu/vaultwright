@@ -3,10 +3,12 @@ import { cookies } from 'next/headers'
 import { verifyToken, COOKIE_NAME } from '@/lib/auth'
 import { dbUserHasVaultAccess } from '@/lib/db'
 import { getVaultBySlug } from '@/lib/vault-config'
+import { getVaultIndex } from '@/lib/vault'
 import { currentPageVersion } from '@/lib/page-version'
 import { getBuildState } from '@/lib/rebuild'
 
-// Só lê: devolve a versão atual da página e se há build rodando ou na fila. Nunca dispara build.
+// Só lê: devolve a versão atual da página, se há build rodando ou na fila, e quando começou o último
+// build que terminou (`builtFrom`, em ms; `null` sem ele). Nunca dispara build.
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ slug: string }> },
@@ -32,8 +34,11 @@ export async function GET(
 
   const state = getBuildState(slug)
   const building = state.running !== null || state.queued
+  // Lido antes da versão: a página devolvida é desse build ou de um mais novo, nunca de um anterior.
+  const started = Date.parse(getVaultIndex(slug)?.startedAt ?? '')
+  const builtFrom = Number.isNaN(started) ? null : started
   return NextResponse.json(
-    { version: currentPageVersion(slug, p), building },
+    { version: currentPageVersion(slug, p), building, builtFrom },
     { headers: { 'Cache-Control': 'no-store' } },
   )
 }

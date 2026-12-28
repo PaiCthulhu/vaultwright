@@ -47,6 +47,7 @@ vi.mock('@/lib/rebuild', async importActual => ({
 }))
 
 import { POST, PATCH, DELETE } from '@/app/api/vault/[slug]/comments/route'
+import { GET as targetsGet, POST as movePost } from '@/app/api/vault/[slug]/comments/move/route'
 import { buildVault } from '@/builder/pipeline'
 import { extractFrontmatter, parseYamlFrontmatter } from '@/builder/frontmatter'
 import { commentVersion } from '@/lib/comment-version'
@@ -1063,5 +1064,98 @@ describe('limite de escrita', () => {
     await drain()
     mockToken = 'bia'
     expect((await call('POST', {})).status).toBe(400)
+  })
+})
+
+describe('POST: chave de idempotência', () => {
+  const key = 'k'.repeat(32)
+
+  it('o mesmo envio repetido devolve o comentário que já existe, sem criar outro', async () => {
+    const first = await call('POST', { parent: MOTHER, body: 'oi', key })
+    const again = await call('POST', { parent: MOTHER, body: 'oi', key })
+    expect([first.status, again.status]).toEqual([201, 201])
+    expect(again.json.comment).toEqual(first.json.comment)
+    expect(again.json.replyTo).toBeNull()
+    expect(allFiles().filter(f => f.startsWith('_comments/'))).toEqual([`${first.json.comment.path}.md`])
+    expect(runRebuild).toHaveBeenCalledTimes(2)
+  })
+
+  it('dois pedidos ao mesmo tempo com a mesma chave criam um só', async () => {
+    const all = await Promise.all([1, 2].map(() => call('POST', { parent: MOTHER, body: 'oi', key })))
+    expect(all.map(r => r.status)).toEqual([201, 201])
+    expect(all[1].json.comment.path).toBe(all[0].json.comment.path)
+  })
+
+  it('a resposta repetida também', async () => {
+    const principal = await create(MOTHER)
+    const first = await call('POST', { parent: principal.path, body: 'r', key })
+    const again = await call('POST', { parent: principal.path, body: 'r', key })
+    expect(again.json).toMatchObject({ comment: first.json.comment, replyTo: principal.path })
+  })
+
+  it('outro corpo, outro alvo, outro autor ou outra chave criam outro comentário', async () => {
+    const paths = new Set<string>()
+    const post = async (body: Record<string, unknown>, token = 'ana') => {
+      mockToken = token
+      const res = await call('POST', body)
+      expect(res.status).toBe(201)
+      paths.add(res.json.comment.path)
+      return res.json.comment as PageComment
+    }
+    const principal = await post({ parent: MOTHER, body: 'oi', key })
+    await post({ parent: MOTHER, body: 'oi!', key })
+    await post({ parent: principal.path, body: 'oi', key })
+    await post({ parent: MOTHER, body: 'oi', key }, 'bia')
+    await post({ parent: MOTHER, body: 'oi', key: 'z'.repeat(32) })
+    expect(paths.size).toBe(5)
+  })
+
+  it.each([[''], ['curta'], ['a'.repeat(65)], ['../'.repeat(8)], [123], [null]])('chave inválida é 400: %j', async bad => {
+    expect((await call('POST', { parent: MOTHER, body: 'oi', key: bad })).status).toBe(400)
+    expect(allFiles().some(f => f.startsWith('_comments/'))).toBe(false)
+  })
+
+  it('writtenAt fica entre a gravação e a resposta', async () => {
+    const before = Date.now()
+    const { json } = await call('POST', { parent: MOTHER, body: 'oi', key })
+    expect(json.writtenAt).toBeGreaterThanOrEqual(before)
+    expect(json.writtenAt).toBeLessThanOrEqual(Date.now())
+  })
+})
+
+describe('mover os comentários de uma nota que saiu do lugar', () => {
+  const ctx = { params: Promise.resolve({ slug: 'v' }) }
+  const move = async (body: unknown, token = 'admin') => {
+    mockToken = token
+    const res = await movePost(new NextRequest('http://localhost/api/vault/v/comments/move', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }), ctx)
+    return { status: res.status, json: await res.json() }
+  }
+
+  it('só um admin, pelo banco e não pelo token, e com os comentários ligados', async () => {
+    const url = 'http://localhost/api/vault/v/comments/move?q='
+    for (const [token, status] of [['ana', 403], ['bia-token-admin', 403], ['admin', 200]] as const) {
+      expect((await move({ from: MOTHER, to: MOTHER }, token)).status).toBe(status === 200 ? 404 : status)
+      expect((await targetsGet(new NextRequest(url), ctx)).status).toBe(status)
+    }
+    vault.comments = false
+    expect((await move({ from: MOTHER, to: MOTHER })).status).toBe(403)
+  })
+
+  it('leva a conversa, pede o build com o destino na frente, e o build a mostra lá', async () => {
+    write('Notas/Destino.md', '---\nstatus: ok\n---\nCorpo.\n')
+    const c = await create(MOTHER)
+    await build()
+    fs.unlinkSync(path.join(vaultDir, `${MOTHER}.md`))
+    runRebuild.mockClear()
+    expect(await move({ from: MOTHER, to: 'Notas/Destino' })).toEqual({ status: 200, json: { to: 'Notas/Destino', moved: 1, left: 0 } })
+    expect(runRebuild).toHaveBeenCalledExactlyOnceWith('v', { first: ['Notas/Destino'] })
+    await build()
+    expect(builtPage('Notas/Destino').comments?.map(t => t.comment.path)).toEqual([c.path])
+  })
+
+  it('corpo sem `from` ou `to`: 400', async () => {
+    expect((await move({ from: MOTHER })).status).toBe(400)
   })
 })

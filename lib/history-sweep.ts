@@ -13,13 +13,14 @@ import { setImmediate as yieldLoop } from 'timers/promises'
 import { isInCommentsFolder } from '@/builder/note-family'
 import { noteTime, scanVault, type ScannedFile } from '@/builder/scanner'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
+import { followMovedNotes } from '@/lib/comment-move'
 import { reasonOf } from '@/lib/error-reason'
 import { isGone, isHistoryNote } from '@/lib/history-capture'
 import {
   hashOf, historyFile, isCorrupt, withHistory, type HistoryDb, type LiveNote, type NoteStat,
 } from '@/lib/history-store'
 import { foldKey } from '@/lib/nfc'
-import { onRebuildRequested } from '@/lib/rebuild'
+import { onRebuildRequested, runRebuild } from '@/lib/rebuild'
 import { getAllVaultSlugs, getVaultBySlug } from '@/lib/vault-config'
 import { codeOf, overLocks } from '@/lib/vault-write'
 import type { VaultConfig } from '@/types'
@@ -462,6 +463,16 @@ export function requestSweep(slug: string): void {
   setImmediate(() => void run(slug, req))
 }
 
+// Os comentários de uma nota que mudou de caminho vão atrás dela. Uma falha espera a próxima varredura.
+async function followComments(vault: VaultConfig): Promise<void> {
+  try {
+    const targets = await followMovedNotes(vault)
+    if (targets.length > 0) await runRebuild(vault.slug, { first: targets })
+  } catch (e) {
+    warn(vault.slug, `os comentários de uma nota que mudou de lugar não a seguiram: ${reasonOf(e)}`)
+  }
+}
+
 async function run(slug: string, req: Requested): Promise<void> {
   // `stop` troca o estado: o que sobrou do anterior não continua.
   const isCurrent = () => state().vaults.get(slug) === req
@@ -471,7 +482,11 @@ async function run(slug: string, req: Requested): Promise<void> {
   let failed = false
   try {
     const vault = getVaultBySlug(slug)
-    if (vault) ({ result: { unsettled }, failed } = await sweep(vault, Date.now))
+    if (vault) {
+      ;({ result: { unsettled }, failed } = await sweep(vault, Date.now))
+      // Sem esperar: o build que ele pede acaba bem depois da varredura.
+      void followComments(vault)
+    }
   } catch (e) {
     failed = true
     warn(slug, `a varredura parou: ${reasonOf(e)}`)

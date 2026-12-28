@@ -15,11 +15,15 @@ export const VISIBLE_DEDUPE_MS = 1_000
 export interface WatchStatus {
   version: string | null
   building: boolean
+  // Começo do último build que terminou, no relógio do servidor (ms); ausente ou null = não se sabe.
+  builtFrom?: number | null
 }
 
 export interface PageWatchDeps {
   fetchStatus(): Promise<WatchStatus | null> // null = falha (rede, não-ok)
   refresh(): void
+  // A página mostrada é a que está no disco, e tem tudo o que foi gravado no vault antes de `builtFrom`.
+  confirmed?(builtFrom: number): void
   isVisible(): boolean
   isBusy(): boolean
   now(): number
@@ -81,6 +85,7 @@ export function createPageWatcher(initialVersion: string, deps: PageWatchDeps): 
     if (!status) return
     buildingSince = status.building ? (buildingSince ?? now) : null
     const v = status.version
+    if (v !== null && v === rendered && typeof status.builtFrom === 'number') deps.confirmed?.(status.builtFrom)
     wanted = v !== null && v !== rendered && v !== lastRefreshedFor ? v : null
     if (wanted !== null && !deps.isBusy() && now - lastRefreshAt >= WATCH_MIN_REFRESH_GAP_MS) {
       lastRefreshedFor = wanted

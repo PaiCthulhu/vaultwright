@@ -61,7 +61,9 @@ function copyTheme(from: Element, to: Element): void {
  */
 export function syncFrame(page: Document, frame: Document, single: boolean): void {
   copyTheme(page.documentElement, frame.documentElement)
-  const theme = ['theme-dark', 'theme-light'].filter(name => page.body.classList.contains(name))
+  const onBody = ['theme-dark', 'theme-light'].filter(name => page.body.classList.contains(name))
+  // Fora do viewer (o admin) ninguém põe a classe no `body`: vale o tema do `<html>`.
+  const theme = onBody.length > 0 ? onBody : [page.documentElement.classList.contains('dark') ? 'theme-dark' : 'theme-light']
   frame.body.setAttribute('class', ['vault-history-frame', ...(single ? ['is-single'] : []), ...theme].join(' '))
 }
 

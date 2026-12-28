@@ -15,8 +15,9 @@ export interface LocalEdit {
 }
 
 export interface LocalComments {
-  // Criados aqui e ainda não vistos no servidor. `replyTo` = caminho do principal.
-  added: { comment: PageComment; replyTo: string | null }[]
+  // Criados aqui e ainda não vistos no servidor. `replyTo` = caminho do principal; `writtenAt` =
+  // quando o servidor o gravou, no relógio dele (`null` = não se sabe).
+  added: { comment: PageComment; replyTo: string | null; writtenAt: number | null }[]
   // Editados aqui, por caminho.
   edited: Record<string, LocalEdit>
   // Apagados aqui.
@@ -137,8 +138,20 @@ export function pruneLocal(server: CommentThread[], local: LocalComments): Local
   return { added, edited, deleted: local.deleted }
 }
 
-export function localAdd(local: LocalComments, comment: PageComment, replyTo: string | null): LocalComments {
-  return { ...local, added: [...local.added, { comment, replyTo }] }
+// O que está em `server` tem tudo o que foi gravado antes de `builtFrom` (começo de um build que
+// terminou, no relógio do servidor). Um criado antes disso e que não está lá foi publicado e depois
+// apagado, sem que esta aba visse a página do meio: sai daqui. Devolve o mesmo objeto quando nada muda.
+export function dropDeleted(server: CommentThread[], local: LocalComments, builtFrom: number): LocalComments {
+  const added = local.added.filter(
+    a => a.writtenAt === null || a.writtenAt >= builtFrom || findComment(server, a.comment.path) !== null,
+  )
+  return added.length === local.added.length ? local : { ...local, added }
+}
+
+export function localAdd(
+  local: LocalComments, comment: PageComment, replyTo: string | null, writtenAt: number | null = null,
+): LocalComments {
+  return { ...local, added: [...local.added, { comment, replyTo, writtenAt }] }
 }
 
 // `server` = as conversas do `PageMeta` no momento da edição.

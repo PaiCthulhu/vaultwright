@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import {
-  bodyField, commentSession, errorResponse, json, pathField, readJsonObject, requestRebuild,
+  bodyField, commentSession, errorResponse, json, keyField, pathField, readJsonObject, requestRebuild,
 } from '@/lib/comment-api'
 import { createComment, deleteComment, editComment } from '@/lib/comment-store'
 import { writeGate } from '@/lib/write-limit'
@@ -8,7 +8,8 @@ import { writeGate } from '@/lib/write-limit'
 type Ctx = { params: Promise<{ slug: string }> }
 
 // Cria um comentário numa nota (`parent` = caminho da nota) ou uma resposta (`parent` =
-// caminho de um comentário). Devolve o comentário já renderizado.
+// caminho de um comentário). Devolve o comentário já renderizado. Com `key`, repetir o mesmo envio
+// devolve o comentário já criado.
 export async function POST(request: NextRequest, { params }: Ctx) {
   const { slug } = await params
   const session = await commentSession(slug)
@@ -20,13 +21,15 @@ export async function POST(request: NextRequest, { params }: Ctx) {
 
   const parent = pathField(data.parent)
   if (parent === null) return json({ error: 'parent ausente ou inválido' }, 400)
+  const key = keyField(data.key)
+  if (key === null) return json({ error: 'key inválida' }, 400)
   const body = bodyField(data.body)
   if (body instanceof NextResponse) return body
 
   try {
-    const created = await createComment(session.vault, { parent, body, author: session.username })
+    const created = await createComment(session.vault, { parent, body, author: session.username, key })
     requestRebuild(slug, created.mother)
-    return json({ comment: created.comment, replyTo: created.replyTo }, 201)
+    return json({ comment: created.comment, replyTo: created.replyTo, writtenAt: created.writtenAt }, 201)
   } catch (err) {
     return errorResponse(err, slug)
   }

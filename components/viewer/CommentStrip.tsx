@@ -6,12 +6,13 @@ import { useHydrated } from '@/components/shared/useHydrated'
 import { useBusyOptions } from '@/components/shared/useBusyOptions'
 import type { CommentThread, PageComment } from '@/builder/types'
 import {
-  NO_LOCAL, authorLabel, findComment, localAdd, localDelete, localEdit, mergeThreads, pruneLocal,
+  NO_LOCAL, authorLabel, dropDeleted, findComment, localAdd, localDelete, localEdit, mergeThreads, pruneLocal,
   type LocalComments,
 } from '@/lib/comment-threads'
 import {
-  MAX_COMMENT_CHARS, deleteComment, normalizeDraft, patchComment, postComment,
+  MAX_COMMENT_CHARS, deleteComment, newCommentKey, normalizeDraft, patchComment, postComment,
 } from '@/lib/comment-client'
+import { onPageConfirmed } from './page-change'
 
 export interface CommentStripProps {
   slug: string
@@ -93,7 +94,19 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
     serverRef.current = server
   }, [server])
 
+  // O vigia conferiu que a página mostrada é a do disco: sai o comentário daqui que um build já
+  // publicou e outra pessoa apagou enquanto a aba estava oculta.
+  useEffect(() => onPageConfirmed(builtFrom => setLocal(l => dropDeleted(serverRef.current, l, builtFrom))), [])
+
+  // O último envio de comentário novo ou de resposta. Reenviar o mesmo texto depois de uma falha leva
+  // a mesma chave: se o primeiro pedido chegou a gravar, o servidor devolve o que já existe.
+  const sent = useRef<{ parent: string; body: string; key: string } | null>(null)
+
   const merged = useMemo(() => mergeThreads(server, local), [server, local])
+
+  // O comentário em que o usuário mexia saiu da faixa (outra pessoa o apagou). O texto digitado não
+  // some com ele: o campo passa para o topo. A confirmação de apagar não tem mais o que confirmar.
+  const lost = action !== null && action.kind !== 'new' && findComment(merged, action.path) === null
 
   const dateFormat = useMemo(() => {
     try {
@@ -109,7 +122,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
 
   const normalized = normalizeDraft(draft)
   const tooLong = normalized.length > MAX_COMMENT_CHARS
-  const canSend = !busy && normalized !== '' && !tooLong
+  const canSend = !busy && !lost && normalized !== '' && !tooLong
 
   function open(next: Action, text = '') {
     setAction(next)
@@ -120,11 +133,22 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
   // Fechar tira da tela o controle que tinha o foco (o campo, a confirmação). `target` diz para
   // onde ele vai, para não cair no body.
   function close(target: FocusTarget = null) {
+    sent.current = null
     focusAfter.current = target
     setAction(null)
     setDraft('')
     setErrorKey(null)
   }
+
+  // O campo mudou de lugar, ou a confirmação saiu da tela: se o foco estava ali, caiu no body.
+  useEffect(() => {
+    if (!lost) return
+    const now = document.activeElement
+    if (now && now !== document.body) return
+    const root = sectionRef.current
+    const input = root?.querySelector<HTMLElement>('.vault-comment-input')
+    ;(input ?? root?.querySelector<HTMLElement>('.vault-comments-write'))?.focus()
+  }, [lost])
 
   // Volta a quem abriu, depois de o React tirar o campo da tela. Se o foco já saiu da faixa
   // (a resposta da API demorou e o usuário foi para outro lugar), fica onde está. O botão que
@@ -204,13 +228,16 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
         return
       }
       const parent = action.kind === 'reply' ? action.path : pagePath
-      const res = await postComment(slug, parent, normalized, opts)
+      if (sent.current?.parent !== parent || sent.current.body !== normalized) {
+        sent.current = { parent, body: normalized, key: newCommentKey() }
+      }
+      const res = await postComment(slug, parent, normalized, sent.current.key, opts)
       if (opts.signal.aborted) return
       if (res.ok) {
         // Se o refresh chegou antes desta resposta, o servidor já traz o comentário: guardar
         // a cópia local o faria voltar caso alguém o apagasse depois.
         const known = findComment(serverRef.current, res.comment.path) !== null
-        if (!known) setLocal(l => localAdd(l, res.comment, res.replyTo))
+        if (!known) setLocal(l => localAdd(l, res.comment, res.replyTo, res.writtenAt))
         close(origin(action))
       } else {
         setErrorKey(res.errorKey)
@@ -258,7 +285,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
           i < VISIBLE_THREADS ||
           (pinned !== null && (th.comment.path === pinned || th.replies.some(r => r.path === pinned))),
       )
-  const idle = action === null
+  const idle = action === null || (lost && action.kind === 'delete' && !busy)
 
   function form(kind: 'new' | 'reply' | 'edit') {
     const label = t(kind === 'new' ? 'comments.newLabel' : kind === 'reply' ? 'comments.replyLabel' : 'comments.editLabel')
@@ -281,7 +308,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
           rows={3}
           value={draft}
           readOnly={busy}
-          autoFocus
+          autoFocus={!lost}
           onChange={e => setDraft(e.target.value)}
           onKeyDown={e => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -295,7 +322,9 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
             {t('comments.tooLong', { max: MAX_COMMENT_CHARS, count: normalized.length })}
           </p>
         )}
-        {errorKey && <p className="vault-comment-error" role="alert">{t(errorKey)}</p>}
+        {(lost || errorKey) && (
+          <p className="vault-comment-error" role="alert">{t(lost ? 'comments.error.gone' : errorKey!)}</p>
+        )}
         {waitNote}
         <div className="vault-comment-form-actions">
           <button type="submit" className="vault-comment-btn is-primary" disabled={!canSend}>{sendLabel}</button>
@@ -393,6 +422,7 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
       </div>
 
       {action?.kind === 'new' && form('new')}
+      {lost && action.kind !== 'delete' && form(action.kind)}
 
       {merged.length === 0 && <p className="vault-comments-empty">{t('comments.empty')}</p>}
 
