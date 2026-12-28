@@ -125,7 +125,7 @@ describe('abrir', () => {
   it('mostra a versão anterior à esquerda e a atual, do disco, à direita', async () => {
     await open()
     expect(seen('version')).toContain('dois')
-    expect(label('version')).toBe('Hoje, 11:52 · Ana Lima')
+    expect(label('version')).toBe('Hoje, 11:52 · Ana Lima (@ana)')
     expect(seen('current')).toContain('hoje')
     expect(label('current')).toBe('Atual')
     expect(sent.map(kind).sort()).toEqual(['', '/version:2', '/version:current'])
@@ -138,7 +138,7 @@ describe('abrir', () => {
     await open()
     expect($$('.vault-history-day').map(d => d.textContent)).toEqual(['Hoje', 'Ontem', '12 de dezembro'])
     expect(items().map(i => i.textContent)).toEqual([
-      '11:53 · Ana LimaAtualtexto alterado', '12:00 · fora do apptexto alterado',
+      '11:53 · Ana Lima (@ana)Atualtexto alterado', '12:00 · fora do apptexto alterado',
       '12:00 · início do históricoprimeira versão guardada',
     ])
     expect(items().map(i => i.getAttribute('aria-current'))).toEqual([null, 'true', null])

@@ -22,14 +22,17 @@ vi.mock('@/lib/vault-config', () => ({
       : undefined,
 }))
 
-const dbGetDisplayNames = vi.fn()
-let mockUser: { id: number; is_admin: number } | undefined = { id: 1, is_admin: 1 }
+const ANA = '11111111-1111-4111-8111-111111111111'
+const BIA = '22222222-2222-4222-8222-222222222222'
+const PEOPLE = { [ANA]: { username: 'ana', displayName: 'Ana Souza' }, [BIA]: { username: 'bia', displayName: null } }
+const dbGetPeople = vi.fn()
+let mockUser: { id: number; is_admin: number; uid?: string } | undefined = { id: 1, is_admin: 1, uid: BIA }
 let mockLevel: 'reader' | 'editor' | null = null
 vi.mock('@/lib/db', () => ({
   dbUserHasVaultAccess: () => true,
   dbGetUserById: () => mockUser,
   dbGetUserVaultLevel: () => mockLevel,
-  dbGetDisplayNames: (...a: unknown[]) => dbGetDisplayNames(...a),
+  dbGetPeople: (...a: unknown[]) => dbGetPeople(...a),
 }))
 vi.mock('@/lib/pending-page', async importActual => ({
   ...(await importActual<typeof import('@/lib/pending-page')>()),
@@ -59,7 +62,7 @@ const diskPage: PageMeta = {
   commentable: true,
   comments: [
     {
-      comment: { path: 'c1', author: 'ana', createdAt: null, updatedAt: null, body: 'oi', html: '<p>oi</p>' },
+      comment: { path: 'c1', author: 'ana', authorId: ANA, createdAt: null, updatedAt: null, body: 'oi', html: '<p>oi</p>' },
       replies: [],
     },
   ],
@@ -81,13 +84,13 @@ beforeEach(() => {
   fs.writeFileSync(path.join(base, 'tree.json'), JSON.stringify([]))
   cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(tmp)
   mockComments = true
-  mockUser = { id: 1, is_admin: 1 }
+  mockUser = { id: 1, is_admin: 1, uid: BIA }
   mockLevel = null
   mockManage = undefined
   listOperations.mockReset()
   listOperations.mockReturnValue([{ id: 'op-1', undoable: true }])
-  dbGetDisplayNames.mockReset()
-  dbGetDisplayNames.mockImplementation(() => ({ ana: 'Ana Souza', bia: null }))
+  dbGetPeople.mockReset()
+  dbGetPeople.mockImplementation((uids: string[]) => new Map(Object.entries(PEOPLE).filter(([uid]) => uids.includes(uid))))
 })
 
 afterEach(() => {
@@ -132,16 +135,24 @@ describe('página do vault com comentários', () => {
     const props = await render()
     expect(props.pageVersion).toBe(currentPageVersion('v', 'Notas/Minha Nota'))
     expect(props.pageVersion).not.toBeNull()
-    expect(props.displayNames).toEqual({ ana: 'Ana Souza', bia: null })
+    expect(props).toMatchObject({ people: PEOPLE, userUid: BIA })
     expect(props.page).toEqual(diskPage)
-    expect(Object.keys(props.page as object)).not.toContain('displayNames')
+    expect(Object.keys(props.page as object)).not.toContain('people')
+    expect(JSON.stringify(props.page)).not.toContain('Ana Souza')
+  })
+
+  it('a conta de quem lê foi apagada: a página abre, sem dono de comentário nenhum', async () => {
+    mockUser = undefined
+    const props = await render()
+    expect(props).toMatchObject({ userUid: '', people: { [ANA]: PEOPLE[ANA] } })
+    expect(props.page).toEqual(diskPage)
   })
 
   it('flag desligada: sem consulta de nomes e o page vai ao cliente com comments vazio', async () => {
     mockComments = false
     const props = await render()
-    expect(props.displayNames).toEqual({})
-    expect(dbGetDisplayNames).not.toHaveBeenCalled()
+    expect(props.people).toEqual({})
+    expect(dbGetPeople).not.toHaveBeenCalled()
     expect(props.page).toEqual({ ...diskPage, comments: [] })
     expect(props.pageVersion).toBe(currentPageVersion('v', 'Notas/Minha Nota'))
   })

@@ -35,7 +35,7 @@ export async function POST(request: NextRequest, { params }: Ctx) {
   }
   try {
     const status = await startOperation(session.vault, body.base, body.op, {
-      confirmedLost: lost, username: session.username,
+      confirmedLost: lost, username: session.username, userUid: session.uid,
     })
     return json(status, 202)
   } catch (err) {

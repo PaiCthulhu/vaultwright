@@ -22,6 +22,7 @@ import { breakPages } from './history-corrupt'
 const NOTE = 'Notes/My Note'
 const EXT = { source: 'external' } as const
 const APP = { source: 'app', username: 'ana' } as const
+const [ANA, BIA] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']
 const STAT = { mtimeMs: 1700000000000.123, ctimeMs: 1700000000001.5, size: 7 }
 const b = (s: string) => Buffer.from(s, 'utf8')
 const sha = (s: string) => createHash('sha256').update(b(s)).digest('hex')
@@ -1210,6 +1211,32 @@ describe('operações: arquivos e complete', () => {
   })
 })
 
+describe('id da conta', () => {
+  const APP_ANA = { ...APP, userUid: ANA }
+
+  it('vai da gravação e da intenção para a versão; sem ele, null', () => {
+    expect(write(h => h.record(NOTE, b('a'), APP_ANA))).toMatchObject({ username: 'ana', userUid: ANA })
+    write(h => h.confirmIntent(h.openIntent(NOTE, b('a'), b('b'), { source: 'app', username: 'bia', userUid: BIA })))
+    write(h => h.record(NOTE, b('c'), APP))
+    write(h => h.record(NOTE, b('d'), EXT))
+    expect(all().map(v => [v.username, v.userUid])).toEqual([['ana', ANA], ['bia', BIA], ['ana', null], [null, null]])
+  })
+
+  it('uma leitura do disco que fecha a intenção leva o id dela', () => {
+    write(h => h.openIntent(NOTE, null, b('a'), APP_ANA))
+    expect(write(h => h.record(NOTE, b('a'), EXT))).toMatchObject({ source: 'app', username: 'ana', userUid: ANA })
+  })
+
+  it('a operação guarda o de quem a começou', () => {
+    const o = { base: 'A.base', op: {}, plan: {}, username: 'ana', startedAt: 1 }
+    write(h => {
+      h.beginOperation({ ...o, id: 'com', userUid: ANA })
+      h.beginOperation({ ...o, id: 'sem' })
+    })
+    expect(write(h => h.operations()).map(x => [x.id, x.userUid])).toEqual([['sem', null], ['com', ANA]])
+  })
+})
+
 // O banco como a versão 1 o criava, com uma nota de duas versões e uma intenção de operação aberta.
 function createV1(at: string): void {
   fs.mkdirSync(path.join(at, '.vaultwright'), { recursive: true })
@@ -1259,7 +1286,7 @@ describe('banco da versão 1', () => {
     run('op-1', NOTE, 'por fora', 'cinco')
     expect(pairs('op-1')).toEqual([[NOTE, 'três', 'cinco']])
     expect(write(h => h.operationNotes('op-1'))[0].mixed).toBe(true)
-    expect(sql('PRAGMA user_version')).toEqual([{ user_version: 2 }])
+    expect(sql('PRAGMA user_version')).toEqual([{ user_version: 3 }])
     expect(sql('PRAGMA foreign_key_check')).toEqual([])
   })
 
@@ -1287,7 +1314,9 @@ describe('banco da versão 1', () => {
     expect(readHistory(vault, h => h.operations())).toEqual([])
     const reader = connections()[0][1].db
     begin('op-1')
+    write(h => h.record(NOTE, b('novo'), { ...APP, userUid: ANA }))
     expect(readHistory(vault, h => h.operations())).toHaveLength(1)
+    expect(readHistory(vault, h => h.last(NOTE))).toMatchObject({ username: 'ana', userUid: ANA })
     expect(connections().some(([, c]) => c.db === reader)).toBe(true)
   })
 
@@ -1306,6 +1335,95 @@ describe('banco da versão 1', () => {
     expect(sql<{ name: string }>('PRAGMA table_info(intents)').map(c => c.name)).not.toContain('before_hash')
     outside('DROP TABLE operation_files')
     expect(texts()).toEqual(['um', 'dois'])
+  })
+})
+
+// O banco como a versão 2 o deixava: o da 1 migrado, com uma versão e uma operação da ana.
+function createV2(at: string): void {
+  createV1(at)
+  const db = new Database(historyFile(at))
+  db.exec(`
+    ALTER TABLE intents ADD COLUMN before_hash TEXT REFERENCES blobs(hash);
+    ALTER TABLE intents ADD COLUMN before_version INTEGER;
+    ALTER TABLE intents ADD COLUMN opened_path TEXT;
+    ALTER TABLE intents ADD COLUMN expired INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE operations (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, base TEXT NOT NULL, op TEXT NOT NULL, plan TEXT NOT NULL,
+      username TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER, state TEXT NOT NULL, written TEXT
+    );
+    CREATE TABLE operation_notes (
+      operation_id TEXT NOT NULL, note_id INTEGER NOT NULL REFERENCES notes(id), before_hash TEXT NOT NULL REFERENCES blobs(hash),
+      after_hash TEXT NOT NULL REFERENCES blobs(hash), mixed INTEGER NOT NULL, PRIMARY KEY (operation_id, note_id)
+    );
+    CREATE TABLE operation_paths (operation_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (operation_id, path));
+    CREATE TABLE operation_lost (operation_id TEXT PRIMARY KEY);
+    CREATE TABLE operation_intents_closed (intent_id INTEGER PRIMARY KEY, operation_id TEXT NOT NULL);
+    CREATE TABLE operation_files (
+      operation_id TEXT NOT NULL, file TEXT NOT NULL, path TEXT NOT NULL, before_hash TEXT REFERENCES blobs(hash),
+      has_before INTEGER NOT NULL DEFAULT 0, after_hash TEXT REFERENCES blobs(hash), has_after INTEGER NOT NULL DEFAULT 0,
+      reopened INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (operation_id, file)
+    );
+    UPDATE versions SET source = 'app', username = 'ana' WHERE id = 2;
+    INSERT INTO operations (id, base, op, plan, username, started_at, state) VALUES ('op-2', 'A.base', '{"kind":"delete"}', '{}', 'ana', 5, 'running');
+    PRAGMA user_version = 2;
+  `)
+  db.close()
+}
+
+describe('banco da versão 2', () => {
+  beforeEach(() => createV2(vault))
+
+  const versionsRead = () => readHistory(vault, h => h.versions(NOTE, { limit: 5 }).versions.map(v => [v.username, v.userUid]))
+  const operationsRead = () => readHistory(vault, h => h.operations().map(o => [o.id, o.username, o.userUid]))
+
+  it('a primeira gravação o migra, com tudo o que ele tinha', () => {
+    expect(texts()).toEqual(['um', 'dois'])
+    expect(sql('PRAGMA user_version')).toEqual([{ user_version: 3 }])
+    expect(versionsRead()).toEqual([['ana', null], [null, null]])
+    expect(operationsRead()).toEqual([['op-2', 'ana', null]])
+    // A intenção que já estava aberta.
+    write(h => h.confirmIntent(7))
+    expect(all()[2]).toMatchObject({ source: 'operation', username: 'ana', userUid: null, operationId: 'velha' })
+  })
+
+  it('fica com o mesmo schema de um banco novo', () => {
+    const schema = () => sql<{ name: string }>('SELECT name FROM sqlite_master ORDER BY name').map(({ name }) => [name, sql(`PRAGMA table_info("${name}")`)])
+    write(h => h.live())
+    const migrated = schema()
+    fs.rmSync(historyFile(vault))
+    write(h => h.live())
+    expect(migrated).toEqual(schema())
+  })
+
+  it('readHistory o lê sem mudar o arquivo, com as operações e sem ids', () => {
+    const bytes = fs.readFileSync(historyFile(vault))
+    expect(versionsRead()).toEqual([['ana', null], [null, null]])
+    expect(operationsRead()).toEqual([['op-2', 'ana', null]])
+    expect(readHistory(vault, h => h.openIntents('velha'))).toEqual([NOTE])
+    closeHistory()
+    expect(fs.readFileSync(historyFile(vault)).equals(bytes)).toBe(true)
+  })
+
+  it('uma leitura já aberta passa a ver os ids quando outro migra', () => {
+    expect([versionsRead(), operationsRead()]).toEqual([[['ana', null], [null, null]], [['op-2', 'ana', null]]])
+    const reader = connections()[0][1].db
+    write(h => {
+      h.record(NOTE, b('novo'), { source: 'app', username: 'bia', userUid: BIA })
+      h.beginOperation({ id: 'op-3', base: 'A.base', op: {}, plan: {}, username: 'bia', userUid: BIA, startedAt: 6 })
+    })
+    expect(versionsRead()).toEqual([['bia', BIA], ['ana', null], [null, null]])
+    expect(operationsRead()).toEqual([['op-3', 'bia', BIA], ['op-2', 'ana', null]])
+    expect(connections().some(([, c]) => c.db === reader)).toBe(true)
+  })
+
+  it('a migração que falha no meio não deixa nada', () => {
+    const db = new Database(historyFile(vault))
+    // A última das três colunas já existe.
+    db.exec('ALTER TABLE operations ADD COLUMN user_uid TEXT')
+    db.close()
+    unavailable(() => write(h => h.live()))
+    expect(sql('PRAGMA user_version')).toEqual([{ user_version: 2 }])
+    expect(sql<{ name: string }>('PRAGMA table_info(versions)').map(c => c.name)).not.toContain('user_uid')
   })
 })
 
@@ -1358,7 +1476,7 @@ describe('dois processos', () => {
       try {
         if (mode !== 'lendo') withHistory(v, h => h.live())
         // Lê até ver o que o outro fez: o banco criado, ou migrado.
-        else while (Date.now() < start + (i + 1) * STEP) if (readHistory(v, h => h.live()) && userVersion(v) === 2) break
+        else while (Date.now() < start + (i + 1) * STEP) if (readHistory(v, h => h.live()) && userVersion(v) === 3) break
       } catch (e) {
         errors.push((e as Error).message)
       }

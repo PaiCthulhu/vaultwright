@@ -20,9 +20,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const { version } = data
   if (!isVersionId(version)) return json({ error: 'version ausente ou inválida' }, 400)
 
-  const { username } = session
+  const { username, uid } = session
   try {
-    const restored = await restoreVersion(session.vault, { path, version, username })
+    const restored = await restoreVersion(session.vault, { path, version, username, userUid: uid })
     if (restored.wrote) afterRestore({ slug, username }, restored.path, version)
     return json({ path: restored.path })
   } catch (err) {

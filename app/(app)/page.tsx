@@ -1,6 +1,7 @@
 import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { verifyToken, COOKIE_NAME } from '@/lib/auth'
+import { currentUsername } from '@/lib/db'
 import { getVisibleVaults } from '@/lib/vaults'
 import { getT } from '@/lib/i18n/server'
 import { Topbar } from '@/components/shared/Topbar'
@@ -18,7 +19,7 @@ export default async function VaultListPage() {
 
   return (
     <div className="flex min-h-screen flex-col" style={{ background: 'var(--bg)' }}>
-      <Topbar username={user.username} isAdmin={user.isAdmin} />
+      <Topbar username={currentUsername(user)} isAdmin={user.isAdmin} />
       <div className="relative flex-1">
       <CelestialSky />
       <main className="relative mx-auto w-full max-w-5xl px-8 py-14">

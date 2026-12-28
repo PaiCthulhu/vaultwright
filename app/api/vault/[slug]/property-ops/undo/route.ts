@@ -41,7 +41,7 @@ export async function POST(request: NextRequest, { params }: Ctx) {
   const { id, confirmedDrops } = data
   if (!dropsField(confirmedDrops)) return json({ error: 'confirmedDrops inválido' }, 400)
   try {
-    return json(await startUndo(session.vault, id, { username: session.username, confirmedDrops }), 202)
+    return json(await startUndo(session.vault, id, { username: session.username, userUid: session.uid, confirmedDrops }), 202)
   } catch (err) {
     return opsErrorResponse(err, slug)
   }

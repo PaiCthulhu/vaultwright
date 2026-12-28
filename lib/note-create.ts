@@ -29,6 +29,7 @@ import { baseView, isBaseTarget, matchBasePath } from '@/builder/vaultwright'
 import { expectedValue, formatLines, readFrontmatterData, sameYamlValue, yamlString, type EditNext } from '@/lib/frontmatter-edit'
 import { formatKey } from '@/lib/frontmatter-structure'
 import { captured, tryHistory } from '@/lib/history-capture'
+import type { VersionMeta } from '@/lib/history-store'
 import { findKey, foldKey, nfc, sameKey } from '@/lib/nfc'
 import { isValidNoteName } from '@/lib/note-name'
 import { safePagePath, scannedVaultFile } from '@/lib/pending-page'
@@ -325,7 +326,7 @@ export function withLeftover(e: unknown, leftover: string[]): unknown {
  * devolve os caminhos das que ficaram.
  */
 export async function writePlanned(
-  vault: VaultConfig, notes: PlannedNote[], username?: string,
+  vault: VaultConfig, notes: PlannedNote[], author: Pick<VersionMeta, 'username' | 'userUid'> = {},
 ): Promise<{ undo(): Promise<string[]> }> {
   const ig = loadVaultIgnore(vault.path)
   const written: Written[] = []
@@ -361,7 +362,7 @@ export async function writePlanned(
     const temp: { st: BigIntStats | null } = { st: null }
     let created: boolean
     try {
-      created = await captured(vault.path, note.path, null, note.content, { source: 'app', username }, async () => {
+      created = await captured(vault.path, note.path, null, note.content, { source: 'app', ...author }, async () => {
         await noteHooks.beforeWrite(note.path)
         return (await writeNewFile(abs, note.content, st => { temp.st = st })) || isSameFile(abs, temp.st)
       })

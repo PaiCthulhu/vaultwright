@@ -172,14 +172,18 @@ export function localDelete(local: LocalComments, path: string): LocalComments {
   }
 }
 
+// As contas que a página cita: uid → nomes atuais. Vão à parte do `PageMeta`, porque mudam sem build.
+export type People = Record<string, { username: string; displayName: string | null }>
+
 export interface AuthorLabel {
   name: string // nome de exibição, ou o `author` cru de um autor desconhecido ('' se não há)
   handle: string // '@username', ou '' para um autor desconhecido
 }
 
-// `displayNames`: username → nome de exibição (`null` = usuário sem nome). Quem não está
-// no mapa não é usuário do viewer (arquivo escrito à mão): mostra o `author` como está.
-export function authorLabel(author: string, displayNames: Record<string, string | null>): AuthorLabel {
-  if (!Object.prototype.hasOwnProperty.call(displayNames, author)) return { name: author, handle: '' }
-  return { name: displayNames[author] ?? '', handle: '@' + author }
+// Sem id, ou com o de uma conta que não existe (comentário escrito à mão, conta apagada): mostra o
+// `author` como está no arquivo.
+export function authorLabel(c: Pick<PageComment, 'author' | 'authorId'>, people: People): AuthorLabel {
+  if (c.authorId === undefined || !Object.hasOwn(people, c.authorId)) return { name: c.author, handle: '' }
+  const { username, displayName } = people[c.authorId]
+  return { name: displayName ?? '', handle: '@' + username }
 }

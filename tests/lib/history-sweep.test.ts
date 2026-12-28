@@ -531,10 +531,10 @@ describe('sweepVault', () => {
   it('nota com intenção aberta sai com a meta dela', async () => {
     put('A', 'a')
     await sweep()
-    db(h => h.openIntent('A', Buffer.from('a'), Buffer.from('a2'), { source: 'operation', username: 'ana', operationId: 'op1' }))
+    db(h => h.openIntent('A', Buffer.from('a'), Buffer.from('a2'), { source: 'operation', username: 'ana', userUid: 'uid-ana', operationId: 'op1' }))
     put('A', 'a2')
     await sweep()
-    expect(db(h => h.last('A'))).toMatchObject({ source: 'operation', username: 'ana', operationId: 'op1' })
+    expect(db(h => h.last('A'))).toMatchObject({ source: 'operation', username: 'ana', userUid: 'uid-ana', operationId: 'op1' })
     // E o antes e o depois entram na operação.
     const [pair] = db(h => h.operationNotes('op1').map(n => [n.path, `${h.content(n.before)}`, `${h.content(n.after)}`]))
     expect(pair).toEqual(['A', 'a', 'a2'])

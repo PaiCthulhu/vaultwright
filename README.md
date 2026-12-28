@@ -76,7 +76,7 @@ There are great tools for publishing Obsidian vaults — [Quartz](https://quartz
 ### Hosting & administration
 
 - **Multiple vaults** from one instance, each with its own config.
-- **Accounts** with admin/user roles; **per-vault access** granted per user, as **reader** or **editor** (admins see everything and count as editors in every vault). A user can have a **display name**, set by an admin and shown on their comments.
+- **Accounts** with admin/user roles; **per-vault access** granted per user, as **reader** or **editor** (admins see everything and count as editors in every vault). People choose their own **display name** on their profile page; it shows on their comments and in the history.
 - **Admin panel** to manage users and vaults (create/edit/delete a vault, set its home page, cover/title property, turn comments and property management on, recover deleted notes, and trigger rebuilds — all from the browser).
 - **`.viewerignore`** (gitignore syntax) per vault to hide files/folders from the build.
 
@@ -220,7 +220,7 @@ npx tsx builder/index.ts --all            # all vaults
 
 ### Managing users
 
-In `/admin` → **Users**: create user/admin accounts, set passwords and display names, and grant per-vault access: each vault has a three-way control (no access, reader, editor), and the users table marks the vaults where someone is an editor. An `editor` changes values, not code: the property row, the banner and Dataview show a saved value escaped or sanitized. They can also restore an earlier version of a note, with whatever code its body had then. The vault's own DataviewJS is the exception: a block that writes a value with `innerHTML` (or into a `class` or `style`) writes it raw, so in a vault with such code grant `editor` only to someone you already trust as much as whoever writes the vault's files. The level is read from the database on every edit, so a change applies right away, without the user logging in again. An existing `users.db` gets the level on first start, and grants made before it become reader. The first admin is created with the seed script above.
+In `/admin` → **Users**: create user/admin accounts, set usernames, passwords and display names, and grant per-vault access: each vault has a three-way control (no access, reader, editor), and the users table marks the vaults where someone is an editor. An `editor` changes values, not code: the property row, the banner and Dataview show a saved value escaped or sanitized. They can also restore an earlier version of a note, with whatever code its body had then. The vault's own DataviewJS is the exception: a block that writes a value with `innerHTML` (or into a `class` or `style`) writes it raw, so in a vault with such code grant `editor` only to someone you already trust as much as whoever writes the vault's files. The level is read from the database on every edit, so a change applies right away, without the user logging in again. An existing `users.db` gets the level on first start, and grants made before it become reader. The first admin is created with the seed script above.
 
 ---
 
@@ -268,7 +268,12 @@ order: 1
 Comments are off by default. Turn them on per vault with `"comments": true` in `vaults.config.json`, or with the checkbox in the admin UI. No rebuild is needed to switch them on or off; with the option off the strip is hidden and the API refuses writes, and the files stay where they are.
 
 - The strip shows on notes that have a Properties block (frontmatter) and are not tabs.
-- Each comment is a file at `_comments/<path of the note>/<date time> <username>-<4 chars>.md` in the vault, with frontmatter the server writes (`note_type: comment`, `parent`, `author`, `created_at`, and `updated_at` after the first edit). A reply is a comment whose `parent` is another comment.
+- Each comment is a file at `_comments/<path of the note>/<date time> <username>-<4 chars>.md` in the vault, with frontmatter the server writes (`note_type: comment`, `parent`, `author`, `author_id`, `created_at`, and `updated_at` after the first edit). A reply is a comment whose `parent` is another comment.
+- `author` is the username at the time, for whoever reads the file; `author_id` is the account's permanent id, and it alone decides who can edit and delete the comment. A comment without one (written by hand, or before the ids existed) shows its `author` but belongs to nobody, and only an admin can delete it. To give such comments to an account, run the script below: it only counts them until you add `--yes`, and never touches a comment of an account that exists.
+
+  ```bash
+  npx tsx scripts/link-comments.ts --vault <slug> --author <name in the files> --user <username> [--yes]
+  ```
 - A new comment shows at once for its author; other people get it after the vault's next build, which the app starts by itself. A comment written by hand in Obsidian shows after the next build too.
 - When a note is renamed or moved outside the app, its comments follow it as soon as the app recognizes the change. The comments of a deleted note are kept, and an admin can move them to another note (**Deleted notes**, in the vault's panel).
 - Deleting a comment removes its file for good, and deleting the first comment of a conversation removes its replies with it.
@@ -372,7 +377,7 @@ app/          # Next.js routes (viewer, admin, auth API)
 components/   # viewer + admin React components
 lib/          # auth, db, vault data loaders, helpers
 data/         # build output per vault (gitignored)
-scripts/      # seed-admin, properties
+scripts/      # seed-admin, properties, link-comments
 docs/         # roadmap, properties, history, internals, screenshots
 examples/     # made-up vaults to try the app with
 vaults.config.json   # vault definitions

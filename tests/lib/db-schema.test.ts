@@ -4,6 +4,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import type { VaultLevel } from '@/types'
+import { isAccountId } from '@/lib/account-id'
 
 type DbModule = typeof import('@/lib/db')
 
@@ -285,14 +286,12 @@ describe('nível no banco', () => {
 })
 
 describe('display_name no banco', () => {
-  it('dbGetDisplayNames só devolve usuários existentes', () => {
-    db.dbCreateUser('ana', 'h', false, 'Ana Souza')
-    db.dbCreateUser('bia', 'h')
-    expect(db.dbGetDisplayNames(['ana', 'bia', 'zé', 'ana', ''])).toEqual({
-      ana: 'Ana Souza',
-      bia: null,
-    })
-    expect(db.dbGetDisplayNames([])).toEqual({})
+  it('currentUsername: o nome de agora, ou o do token se a conta não existe mais', () => {
+    const u = db.dbCreateUser('ana', 'h')
+    db.dbUpdateUser(u.id, { username: 'bia' })
+    expect(db.currentUsername({ userId: u.id, username: 'ana' })).toBe('bia')
+    db.dbDeleteUser(u.id)
+    expect(db.currentUsername({ userId: u.id, username: 'ana' })).toBe('ana')
   })
 
   it('dbUpdateUser grava e limpa displayName', () => {
@@ -303,5 +302,117 @@ describe('display_name no banco', () => {
     expect(db.dbGetUserById(u.id)?.display_name).toBe('Ana')
     db.dbUpdateUser(u.id, { displayName: null })
     expect(db.dbGetUserById(u.id)?.display_name).toBeNull()
+  })
+})
+
+describe('uid da conta', () => {
+  const USERS_SEM_UID = `
+    CREATE TABLE users (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      username      TEXT UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      is_admin      INTEGER NOT NULL DEFAULT 0,
+      created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `
+  const uids = (d: Database.Database) =>
+    (d.prepare('SELECT uid FROM users ORDER BY id').all() as { uid: string | null }[]).map((r) => r.uid)
+
+  it('banco antigo ganha a coluna, um id por linha, que não muda na próxima abertura', () => {
+    const mem = new Database(':memory:')
+    mem.exec(USERS_SEM_UID)
+    const ins = mem.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)')
+    ins.run('ana', 'h')
+    ins.run('bia', 'h')
+
+    db.applySchema(mem)
+    const first = uids(mem)
+    expect(first.every(isAccountId)).toBe(true)
+    expect(new Set(first).size).toBe(2)
+
+    db.applySchema(mem)
+    expect(uids(mem)).toEqual(first)
+
+    // linha criada por uma versão antiga do app, sem o uid
+    ins.run('caio', 'h')
+    db.applySchema(mem)
+    expect(uids(mem).slice(0, 2)).toEqual(first)
+    expect(isAccountId(uids(mem)[2])).toBe(true)
+
+    expect(() => mem.prepare('UPDATE users SET uid = ? WHERE username = ?').run(first[0], 'bia')).toThrow(
+      /UNIQUE/,
+    )
+    mem.close()
+  })
+
+  it('a migração pega a trava de escrita antes de olhar o banco', () => {
+    const file = path.join(tmpDir, 'lock.db')
+    const a = new Database(file)
+    db.applySchema(a)
+    const b = new Database(file, { timeout: 0 })
+    a.exec('BEGIN IMMEDIATE')
+    expect(() => db.applySchema(b)).toThrow(/locked/)
+    a.exec('ROLLBACK')
+    b.close()
+    a.close()
+  })
+
+  it('dbCreateUser gera o uid e dbGetUserByUid acha a conta', () => {
+    const u = db.dbCreateUser('uid1', 'h')
+    expect(isAccountId(u.uid)).toBe(true)
+    expect(db.dbGetUserByUid(u.uid)).toEqual(u)
+    expect(db.dbGetUserByUid('nao-existe')).toBeUndefined()
+  })
+
+  it('linha criada sem uid com o banco já aberto: dbGetUserById grava um, e as leituras seguintes dão o mesmo', () => {
+    const id = Number(
+      db.getDb().prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)').run('antiga', 'h').lastInsertRowid,
+    )
+    const first = db.dbGetUserById(id)!
+    expect(isAccountId(first.uid)).toBe(true)
+    expect(first.username).toBe('antiga')
+    expect(db.dbGetUserById(id)).toEqual(first)
+    expect(db.dbGetUserByUid(first.uid)).toEqual(first)
+    expect(db.dbGetUserById(id + 1000)).toBeUndefined()
+  })
+
+  it('outro processo grava o uid entre a leitura e a escrita: vale o que ficou no banco', () => {
+    const conn = db.getDb()
+    const id = Number(conn.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)').run('corrida', 'h').lastInsertRowid)
+    const other = '11111111-1111-4111-8111-111111111111'
+    const real = conn.prepare.bind(conn)
+    const prepare = vi.spyOn(conn, 'prepare').mockImplementation(((sql: string) => {
+      if (sql.startsWith('UPDATE')) real('UPDATE users SET uid = ? WHERE id = ?').run(other, id)
+      return real(sql)
+    }) as typeof conn.prepare)
+    try {
+      expect(db.dbGetUserById(id)?.uid).toBe(other)
+    } finally {
+      prepare.mockRestore()
+    }
+    expect(db.dbGetUserById(id)?.uid).toBe(other)
+  })
+
+  it('dbGetPeople só devolve contas que existem, mesmo com mais ids que o limite do SQLite', () => {
+    const a = db.dbCreateUser('uid2', 'h', false, 'Ana Souza')
+    const b = db.dbCreateUser('uid3', 'h')
+    const unknown = Array.from({ length: 40_000 }, (_, i) => `x${i}`)
+    expect(db.dbGetPeople([a.uid, ...unknown, b.uid, a.uid])).toEqual(
+      new Map([
+        [a.uid, { username: 'uid2', displayName: 'Ana Souza' }],
+        [b.uid, { username: 'uid3', displayName: null }],
+      ]),
+    )
+    const prepare = vi.spyOn(db.getDb(), 'prepare')
+    expect(db.dbGetPeople([])).toEqual(new Map())
+    expect(prepare).not.toHaveBeenCalled()
+    prepare.mockRestore()
+  })
+
+  it('dbFindUsernameConflict compara sem caixa nem composição e poupa a própria conta', () => {
+    const u = db.dbCreateUser('Jos\u00e9', 'h')
+    expect(db.dbFindUsernameConflict('JOSE\u0301')?.id).toBe(u.id)
+    expect(db.dbFindUsernameConflict('jos\u00e9', u.id)).toBeUndefined()
+    expect(db.dbFindUsernameConflict('josias')).toBeUndefined()
   })
 })

@@ -121,6 +121,7 @@ export interface RelationEntry {
 export interface PageComment {
   path: string             // caminho no vault, sem .md
   author: string           // `author` do frontmatter como texto ('' se ausente)
+  authorId?: string        // `author_id`: a conta que o escreveu; só com um id válido
   createdAt: string | null // ISO UTC
   updatedAt: string | null // ISO UTC; null antes da primeira edição
   body: string             // markdown cru, sem frontmatter (para editar)

@@ -9,19 +9,18 @@ import path from 'path'
 import { setImmediate as yieldLoop } from 'timers/promises'
 import type { VaultConfig } from '@/types'
 import { isInCommentsFolder, parentRef } from '@/builder/note-family'
-import { isScannedPath } from '@/builder/scanner'
 import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
+import { readComments, rewriteComment } from '@/lib/comment-scan'
 import {
-  CommentError, isComment, isCommentableInBuild, listMarkdown, locateNote, parentValue, readNote, type Note,
+  CommentError, isComment, isCommentableInBuild, locateNote, parentValue, readNote, type Note,
 } from '@/lib/comment-store'
-import { reasonOf } from '@/lib/error-reason'
 import { editFrontmatterValue } from '@/lib/frontmatter-edit'
 import { normalizeForSearch } from '@/lib/gallery-search'
 import { isShownPath } from '@/lib/history-note'
 import { readHistory } from '@/lib/history-store'
 import { safePagePath } from '@/lib/pending-page'
 import { getPagesIndex } from '@/lib/vault'
-import { codeOf, readBytes, replaceFileIfUnchanged, withVaultLock } from '@/lib/vault-write'
+import { codeOf, withVaultLock } from '@/lib/vault-write'
 
 export interface LostComments {
   /** O caminho em que a nota estava, como o comentário o escreve. */
@@ -43,33 +42,13 @@ function isAbsent(vaultPath: string, note: string): boolean {
   }
 }
 
-async function readComments(vault: VaultConfig, ig: VaultIgnore): Promise<Map<string, Note>> {
-  const files: { abs: string; path: string }[] = []
-  for (const entry of fs.readdirSync(vault.path, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.toLowerCase() !== '_comments') continue
-    listMarkdown(path.join(vault.path, entry.name), entry.name, files)
-  }
-  const comments = new Map<string, Note>()
-  for (const [i, file] of files.entries()) {
-    if (i > 0 && i % 20 === 0) await yieldLoop()
-    if (!isScannedPath(`${file.path}.md`, ig)) continue
-    try {
-      const note = readNote(file.abs, file.path)
-      if (note && isComment(note)) comments.set(keyOf(note.path), note)
-    } catch (e) {
-      console.warn(`[comments] ${JSON.stringify(file.path)} não foi lido: ${reasonOf(e)}`)
-    }
-  }
-  return comments
-}
-
 /**
  * Os comentários sem nota, pelo caminho em que ela estava (em minúsculas). Uma nota escondida pelo
  * `.viewerignore` não entra, nem a resposta cujo principal sumiu: esta não diz de que nota era.
  */
 export async function lostComments(vault: VaultConfig): Promise<Map<string, LostComments>> {
   const ig = loadVaultIgnore(vault.path)
-  const comments = await readComments(vault, ig)
+  const comments = new Map((await readComments(vault, ig)).map(n => [keyOf(n.path), n]))
   const lost = new Map<string, LostComments>()
   const present = new Set<string>()
   for (const start of comments.values()) {
@@ -101,20 +80,11 @@ export async function lostComments(vault: VaultConfig): Promise<Map<string, Lost
 }
 
 // Troca só o `parent`, e só se o arquivo ainda diz `from`. `false` = ficou como estava.
-async function reparent(comment: Note, from: string, parent: string): Promise<boolean> {
-  try {
-    const now = readNote(comment.abs, comment.path)
-    const bytes = await readBytes(comment.abs)
-    if (!now || !bytes || !isComment(now) || keyOf(parentRef(now.frontmatter.parent)!) !== keyOf(from)) return false
-    const text = bytes.toString('utf8')
-    if (!Buffer.from(text, 'utf8').equals(bytes)) return false
-    const edited = editFrontmatterValue(text, 'parent', { type: 'text', value: parent })
-    return edited.ok && (await replaceFileIfUnchanged(comment.abs, Buffer.from(edited.text, 'utf8'), bytes))
-  } catch (e) {
-    console.warn(`[comments] ${JSON.stringify(comment.path)} não mudou de nota: ${reasonOf(e)}`)
-    return false
-  }
-}
+const reparent = (comment: Note, from: string, parent: string): Promise<boolean> =>
+  rewriteComment(comment, (now, text) =>
+    keyOf(parentRef(now.frontmatter.parent)!) === keyOf(from)
+      ? editFrontmatterValue(text, 'parent', { type: 'text', value: parent })
+      : null)
 
 // `moved` e `left` contam conversas: a resposta vai com o principal.
 async function reparentAll(group: LostComments, to: string): Promise<{ moved: number; left: number }> {

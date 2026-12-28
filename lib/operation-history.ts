@@ -62,7 +62,7 @@ export function operationHistory(
   persist: () => Promise<unknown>,
   resumed: boolean,
 ): OperationHistory {
-  const { id, base, op, plan, username, startedAt } = pending
+  const { id, base, op, plan, username, userUid, startedAt } = pending
   if (id === undefined) return NONE
   const paths: [OperationFile, string][] = [
     ['base', base],
@@ -91,7 +91,7 @@ export function operationHistory(
         // O registro só nasce no fim, já com a perda: criado aqui, uma queda antes de a marca chegar à
         // pendência o faria parecer inteiro na rodada seguinte.
         if (resumed && !known) return
-        h.beginOperation({ id, base, op, plan, username, startedAt })
+        h.beginOperation({ id, base, op, plan, username, userUid, startedAt })
       })
       // Retomada sem registro: o que as outras rodadas gravaram não foi todo anotado.
       // Nem o que falta na lista do histórico e a pendência tem como gravado.
@@ -151,7 +151,7 @@ export function operationHistory(
       const { written, lost } = pending.history ?? { ...newRecord(), lost: true }
       tryHistory(vaultPath, h => {
         // O registro do começo pode ter falhado: a operação aparece mesmo assim, incompleta.
-        h.beginOperation({ id, base, op, plan, username, startedAt })
+        h.beginOperation({ id, base, op, plan, username, userUid, startedAt })
         h.finishOperation(id, state, { written, lost })
       })
     },

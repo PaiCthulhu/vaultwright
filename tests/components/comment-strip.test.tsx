@@ -17,15 +17,20 @@ vi.mock('@/components/i18n/I18nProvider', async () => {
 import { CommentStrip } from '@/components/viewer/CommentStrip'
 import { pageConfirmed } from '@/components/viewer/page-change'
 import type { CommentThread, PageComment } from '@/builder/types'
+import type { People } from '@/lib/comment-threads'
 import { commentVersion } from '@/lib/comment-version'
 
 const MOTHER = 'Notas/Minha Nota'
+const ANA = '11111111-1111-4111-8111-111111111111'
+const BIA = '22222222-2222-4222-8222-222222222222'
+const ROOT = '00000000-0000-4000-8000-000000000000'
+const CAIO = '33333333-3333-4333-8333-333333333333'
 const D = (day: number, hour = 12) =>
   `2026-11-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:00:00.000Z`
 
 const c = (name: string, createdAt: string | null, extra: Partial<PageComment> = {}): PageComment => ({
   path: `_comments/${MOTHER}/${name}`,
-  author: 'ana', createdAt, updatedAt: null, body: `texto ${name}`, html: `<p>texto ${name}</p>`, ...extra,
+  author: 'ana', authorId: ANA, createdAt, updatedAt: null, body: `texto ${name}`, html: `<p>texto ${name}</p>`, ...extra,
 })
 const th = (comment: PageComment, ...replies: PageComment[]): CommentThread => ({ comment, replies })
 
@@ -33,18 +38,22 @@ const th = (comment: PageComment, ...replies: PageComment[]): CommentThread => (
 const convs = (n: number): CommentThread[] =>
   Array.from({ length: n }, (_, i) => th(c(`c${n - i}`, D(n - i))))
 
-const NAMES = { ana: 'Ana Souza', bia: null, root: 'Admin' }
+const PEOPLE: People = {
+  [ANA]: { username: 'ana', displayName: 'Ana Souza' },
+  [BIA]: { username: 'bia', displayName: null },
+  [ROOT]: { username: 'root', displayName: 'Admin' },
+}
 
 interface Opts {
   threads?: CommentThread[]
-  username?: string
+  userUid?: string
   isAdmin?: boolean
-  displayNames?: Record<string, string | null>
+  people?: People
 }
-const strip = ({ threads, username = 'ana', isAdmin = false, displayNames = NAMES }: Opts = {}) => (
+const strip = ({ threads, userUid = ANA, isAdmin = false, people = PEOPLE }: Opts = {}) => (
   <CommentStrip
     slug="my-vault" pagePath={MOTHER} threads={threads}
-    displayNames={displayNames} username={username} isAdmin={isAdmin}
+    people={people} userUid={userUid} isAdmin={isAdmin}
   />
 )
 
@@ -152,8 +161,8 @@ describe('CommentStrip: cada comentário', () => {
   it('nome de exibição + @username; só @username; autor desconhecido cru', () => {
     const threads = [
       th(c('a', D(3))),
-      th(c('b', D(2), { author: 'bia' })),
-      th(c('x', D(1), { author: 'Agente Externo' })),
+      th(c('b', D(2), { author: 'bia', authorId: BIA })),
+      th(c('x', D(1), { author: 'Agente Externo', authorId: undefined })),
     ]
     const { container } = render(strip({ threads }))
     const meta = (n: string) => commentEl(container, n).querySelector('.vault-comment-meta')!
@@ -166,7 +175,7 @@ describe('CommentStrip: cada comentário', () => {
   })
 
   it('autor vazio: "Autor desconhecido"', () => {
-    const { container } = render(strip({ threads: [th(c('a', D(1), { author: '' }))] }))
+    const { container } = render(strip({ threads: [th(c('a', D(1), { author: '', authorId: undefined }))] }))
     expect(commentEl(container, 'a').querySelector('.vault-comment-name')!.textContent).toBe('Autor desconhecido')
   })
 
@@ -202,31 +211,46 @@ describe('CommentStrip: cada comentário', () => {
 })
 
 describe('CommentStrip: botões por papel', () => {
-  const threads = [th(c('da-ana', D(2)), c('resp-bia', D(3), { author: 'bia' }), c('resp-ana', D(4)))]
+  const threads = [th(c('da-ana', D(2)), c('resp-bia', D(3), { author: 'bia', authorId: BIA }), c('resp-ana', D(4)))]
 
   it('autor: responder (só no principal), editar e apagar nos seus', () => {
-    const { container } = render(strip({ threads, username: 'ana' }))
+    const { container } = render(strip({ threads, userUid: ANA }))
     expect(actions(container, 'da-ana')).toEqual(['reply', 'edit', 'delete'])
     expect(actions(container, 'resp-ana')).toEqual(['edit', 'delete'])
     expect(actions(container, 'resp-bia')).toEqual([])
   })
 
   it('outro leitor: só responder no principal', () => {
-    const { container } = render(strip({ threads, username: 'caio' }))
+    const { container } = render(strip({ threads, userUid: CAIO }))
     expect(actions(container, 'da-ana')).toEqual(['reply'])
     expect(actions(container, 'resp-bia')).toEqual([])
     expect(actions(container, 'resp-ana')).toEqual([])
   })
 
   it('admin: apaga qualquer um, mas não edita o dos outros', () => {
-    const { container } = render(strip({ threads, username: 'root', isAdmin: true }))
+    const { container } = render(strip({ threads, userUid: ROOT, isAdmin: true }))
     expect(actions(container, 'da-ana')).toEqual(['reply', 'delete'])
     expect(actions(container, 'resp-bia')).toEqual(['delete'])
   })
 
-  it('autoria é o username exato', () => {
-    const { container } = render(strip({ threads, username: 'Ana' }))
-    expect(actions(container, 'da-ana')).toEqual(['reply'])
+  it('autoria é o id: o nome igual não basta, com outro id ou sem nenhum', () => {
+    const named = [th(c('antiga', D(2), { authorId: CAIO }), c('sem-id', D(3), { authorId: undefined }))]
+    const { container } = render(strip({ threads: named }))
+    expect(actions(container, 'antiga')).toEqual(['reply'])
+    expect(actions(container, 'sem-id')).toEqual([])
+    expect(commentEl(container, 'antiga').querySelector('.vault-comment-handle')).toBeNull()
+  })
+
+  it('sem a conta de quem lê (uid vazio), ninguém é dono', () => {
+    const { container } = render(strip({ threads: [th(c('sem-id', D(3), { authorId: undefined }))], userUid: '' }))
+    expect(actions(container, 'sem-id')).toEqual(['reply'])
+  })
+
+  it('a conta renomeada continua dona, com o nome atual', () => {
+    const people = { [ANA]: { username: 'ana2', displayName: 'Ana Lima' } }
+    const { container } = render(strip({ threads, people }))
+    expect(actions(container, 'da-ana')).toEqual(['reply', 'edit', 'delete'])
+    expect(commentEl(container, 'da-ana').querySelector('.vault-comment-meta')!.textContent).toMatch(/^Ana Lima@ana2/)
   })
 
   it('com um campo aberto, os outros botões ficam desligados', () => {
@@ -397,7 +421,7 @@ describe('CommentStrip: escrever', () => {
     fireEvent.click(action(container, 'c1', 'reply'))
     await type(container, 'rascunho em andamento')
     const node = textarea(container)
-    await act(async () => { rerender(strip({ threads: [th(c('de-outro', D(25), { author: 'bia' })), ...convs(2)] })) })
+    await act(async () => { rerender(strip({ threads: [th(c('de-outro', D(25), { author: 'bia', authorId: BIA })), ...convs(2)] })) })
     expect(textarea(container)).toBe(node)
     expect(textarea(container).value).toBe('rascunho em andamento')
   })

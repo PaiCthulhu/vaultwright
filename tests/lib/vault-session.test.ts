@@ -116,6 +116,7 @@ describe('editorSession', () => {
     expect(await mod.editorSession('my-vault')).toEqual({
       vault: VAULTS['my-vault'],
       userId: ids.ana,
+      uid: db.dbGetUserById(ids.ana)!.uid,
       username: 'ana',
       isAdmin: false,
     })
@@ -126,6 +127,7 @@ describe('editorSession', () => {
     expect(await mod.editorSession('test-vault')).toEqual({
       vault: VAULTS['test-vault'],
       userId: ids.root,
+      uid: db.dbGetUserById(ids.root)!.uid,
       username: 'root',
       isAdmin: true,
     })

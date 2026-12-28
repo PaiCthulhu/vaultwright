@@ -8,14 +8,16 @@ import {
 
 const cc = (...codes: number[]) => String.fromCharCode(...codes)
 
+const ANA = '11111111-1111-4111-8111-111111111111'
+
 describe('serializeComment', () => {
   const when = new Date(2026, 10, 16, 15, 30, 12)
 
   it('gera o frontmatter do desenho, com updated_at só quando existe', () => {
-    const base = { parent: 'Notas/Minha Nota', author: 'ana', createdAt: when, updatedAt: null }
+    const base = { parent: 'Notas/Minha Nota', author: 'ana', authorId: ANA, createdAt: when, updatedAt: null }
     const off = isoWithOffset(when).slice(19)
     expect(serializeComment(base, 'oi')).toBe(
-      `---\nnote_type: comment\nparent: "[[Notas/Minha Nota]]"\nauthor: "ana"\ncreated_at: 2026-11-16T15:30:12${off}\n---\noi\n`,
+      `---\nnote_type: comment\nparent: "[[Notas/Minha Nota]]"\nauthor: "ana"\nauthor_id: "${ANA}"\ncreated_at: 2026-11-16T15:30:12${off}\n---\noi\n`,
     )
     expect(serializeComment({ ...base, updatedAt: when }, 'oi')).toContain(`\nupdated_at: 2026-11-16T15:30:12${off}\n---\n`)
     expect(serializeComment({ ...base, createdAt: null }, 'oi')).not.toContain('created_at')
@@ -31,14 +33,14 @@ describe('serializeComment', () => {
     ['acentos e emoji', 'José Ação ' + cc(0xd83d, 0xde00)],
     ['fecha o frontmatter', '---'],
   ])('author hostil volta igual: %s', (_, author) => {
-    const raw = serializeComment({ parent: 'Notas/Minha Nota', author, createdAt: when, updatedAt: when }, 'corpo')
+    const raw = serializeComment({ parent: 'Notas/Minha Nota', author, authorId: ANA, createdAt: when, updatedAt: when }, 'corpo')
     const { frontmatter, body } = extractFrontmatter(raw, 'x')
     expect(frontmatter.author).toBe(author)
     expect(frontmatter.note_type).toBe('comment')
     expect(parentRef(frontmatter.parent)).toBe('Notas/Minha Nota')
     expect(commentTime(frontmatter.created_at)).toBe(when.toISOString())
     expect(commentTime(frontmatter.updated_at)).toBe(when.toISOString())
-    expect(Object.keys(frontmatter).sort()).toEqual(['author', 'created_at', 'note_type', 'parent', 'updated_at'])
+    expect(Object.keys(frontmatter).sort()).toEqual(['author', 'author_id', 'created_at', 'note_type', 'parent', 'updated_at'])
     expect(body).toBe('corpo')
     // Os caracteres que o YAML trata como quebra de linha nunca vão crus para o arquivo.
     expect(raw.split('\n---\n')[0]).not.toMatch(new RegExp(`[${cc(0x85, 0x2028, 0x2029, 0xfeff)}]`))
@@ -51,12 +53,12 @@ describe('serializeComment', () => {
     'Notas/x: y',
     "Notas/aspas ' e acento é",
   ])('o parent volta igual pelo parentRef: %s', parent => {
-    const raw = serializeComment({ parent, author: 'ana', createdAt: when, updatedAt: null }, 'corpo')
+    const raw = serializeComment({ parent, author: 'ana', authorId: ANA, createdAt: when, updatedAt: null }, 'corpo')
     expect(parentRef(extractFrontmatter(raw, 'x').frontmatter.parent)).toBe(parent)
   })
 
   it('recusa um parent que o builder não conseguiria ler de volta', () => {
-    const f = { author: 'ana', createdAt: when, updatedAt: null }
+    const f = { author: 'ana', authorId: ANA, createdAt: when, updatedAt: null }
     expect(() => serializeComment({ ...f, parent: 'Notas/Nota.md' }, 'x')).toThrow(CommentError)
     expect(() => serializeComment({ ...f, parent: ' Notas/x' }, 'x')).toThrow(CommentError)
   })
@@ -68,7 +70,7 @@ describe('serializeComment', () => {
     '```dataviewjs\nx\n```',
     '# título\n\n- item',
   ])('o corpo volta igual e não mexe no frontmatter: %j', body => {
-    const raw = serializeComment({ parent: 'Notas/Minha Nota', author: 'ana', createdAt: when, updatedAt: null }, body)
+    const raw = serializeComment({ parent: 'Notas/Minha Nota', author: 'ana', authorId: ANA, createdAt: when, updatedAt: null }, body)
     const parsed = extractFrontmatter(raw, 'x')
     expect(parsed.body).toBe(body)
     expect(parsed.frontmatter.note_type).toBe('comment')

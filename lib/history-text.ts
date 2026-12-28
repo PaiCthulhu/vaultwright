@@ -5,6 +5,7 @@ import type { HistoryList, VersionItem, VersionOperation, VersionView } from '@/
 import type { VersionChange } from '@/lib/history-view'
 import type { TFunc } from '@/lib/i18n'
 import { nfc } from '@/lib/nfc'
+import { personLabel } from '@/lib/person-label'
 
 /** O tamanho em que um valor ou um nome é cortado no resumo. */
 export const CHANGE_CLIP = 60
@@ -42,9 +43,9 @@ export function groupByDay<T extends { at: number }>(items: readonly T[]): { at:
 
 const SOURCES = new Set<string>(['external', 'operation', 'undo', 'restore', 'baseline'])
 
-/** Quem, ou de onde: numa edição pelo app, só o nome. */
+/** Quem, ou de onde: numa edição pelo app, só a pessoa. */
 export function originText(t: TFunc, v: VersionItem): string {
-  const who = v.displayName ?? v.username
+  const who = v.username === null ? null : personLabel(v.username, v.displayName)
   if (v.source === 'app') return who ?? t('history.source.app')
   const source = t(SOURCES.has(v.source) ? `history.source.${v.source}` : 'history.source.other')
   return who === null ? source : `${source} · ${who}`

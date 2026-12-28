@@ -16,14 +16,15 @@ import { NoteTabs } from './NoteTabs'
 import { CommentStrip } from './CommentStrip'
 import { PropertiesBlock } from './PropertiesBlock'
 import type { CommentThread, PageProperty, PageTab } from '@/builder/types'
+import type { People } from '@/lib/comment-threads'
 import type { OpStatusReply } from '@/lib/property-ops-api'
 
 // O que a faixa de comentários precisa além da página. Presente só quando o vault tem
 // comentários ligados e a página é comentável; a faixa aparece no segmento `comments`.
 export interface ContentPanelComments {
   threads?: CommentThread[]
-  displayNames: Record<string, string | null>
-  username: string
+  people: People
+  userUid: string
   isAdmin: boolean
 }
 
@@ -1002,8 +1003,8 @@ export function ContentPanel({ segments: incoming, css, articleClass, slug, page
                 slug={slug}
                 pagePath={pagePath}
                 threads={comments.threads}
-                displayNames={comments.displayNames}
-                username={comments.username}
+                people={comments.people}
+                userUid={comments.userUid}
                 isAdmin={comments.isAdmin}
               />
             </div>

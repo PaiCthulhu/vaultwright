@@ -24,6 +24,7 @@ import type { TreeNode } from '@/lib/vault-tree'
 import type { VaultConfig } from '@/types'
 import type { HtmlSegment } from '@/lib/parse-html-segments'
 import type { TocEntry } from '@/lib/toc'
+import type { People } from '@/lib/comment-threads'
 import type { OpStatusReply } from '@/lib/property-ops-api'
 import { pageCssClasses } from '@/lib/css-classes'
 
@@ -40,9 +41,10 @@ interface VaultViewerProps {
   pending?: { mode: 'generating' | 'updating'; path: string } | null
   // Versão (sha1) da página renderizada; null/ausente = não vigiar (página pendente).
   pageVersion?: string | null
-  // username → nome de exibição (null = usuário sem nome); ausente do mapa = autor desconhecido.
-  // Vem à parte do `page` para não alterar a versão da página.
-  displayNames?: Record<string, string | null>
+  // As contas dos autores dos comentários e a de quem lê. À parte do `page`, para não alterar a versão dele.
+  people?: People
+  // O uid de quem lê ('' se a conta não existe mais): os comentários com ele são os seus.
+  userUid?: string
   // O usuário edita propriedades neste vault (editor ou admin). Também fora do `page`.
   canEditProperties?: boolean
   // Ele edita e o vault tem `manageProperties` ligado: preenche as chaves da base que a nota não
@@ -68,7 +70,8 @@ export function VaultViewer({
   isAdmin,
   pending,
   pageVersion,
-  displayNames,
+  people,
+  userUid,
   canEditProperties,
   canManageProperties,
   canCreateNotes,
@@ -224,7 +227,7 @@ export function VaultViewer({
                 comments={
                   // A flag do vault é aplicada aqui: o `PageMeta` traz os comentários mesmo com ela desligada.
                   vault.comments === true && page.commentable === true
-                    ? { threads: page.comments, displayNames: displayNames ?? {}, username, isAdmin }
+                    ? { threads: page.comments, people: people ?? {}, userUid: userUid ?? '', isAdmin }
                     : undefined
                 }
                 menu={noteHistory && <NoteMenu onOpenHistory={openHistory} />}

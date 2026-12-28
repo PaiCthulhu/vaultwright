@@ -268,9 +268,9 @@ describe('pasta', () => {
 describe('writePlanned', () => {
   it('grava o conteúdo, e a versão no histórico tem a origem e o autor', async () => {
     const notes = await plan(BASE, ['Gamma', 'World/Cities'])
-    await writePlanned(v.vault, notes, 'ana')
+    await writePlanned(v.vault, notes, { username: 'ana', userUid: 'uid-ana' })
     expect(v.read('World/Cities/Gamma.md')).toBe(text(notes[0]))
-    expect(withHistory(v.dir, h => h.last('World/Cities/Gamma'))).toMatchObject({ source: 'app', username: 'ana' })
+    expect(withHistory(v.dir, h => h.last('World/Cities/Gamma'))).toMatchObject({ source: 'app', username: 'ana', userUid: 'uid-ana' })
   })
 
   it('a nota que aparece entre a conferência e a gravação fica intacta, e a outra sai', async () => {

@@ -26,9 +26,9 @@ vi.mock('@/lib/auth', () => ({
     return null
   },
 }))
-const USERS: Record<number, { id: number; username: string; is_admin: number }> = {
-  1: { id: 1, username: 'root', is_admin: 1 },
-  2: { id: 2, username: 'ana', is_admin: 0 },
+const USERS: Record<number, { id: number; uid?: string; username: string; is_admin: number }> = {
+  1: { id: 1, uid: 'uid-root', username: 'root', is_admin: 1 },
+  2: { id: 2, uid: 'uid-ana', username: 'ana', is_admin: 0 },
   3: { id: 3, username: 'bia', is_admin: 0 },
   4: { id: 4, username: 'caio', is_admin: 0 },
 }
@@ -964,7 +964,7 @@ describe('sucesso', () => {
   it('a edição entra no histórico com o nome do usuário no banco, no caminho canônico', async () => {
     expect((await patch({ path: NOTE, key: 'status', value: 'novo', expected: 'ok' })).status).toBe(200)
     const { versions } = withHistory(vaultDir, h => h.versions(NOTE, { limit: 10 }))
-    expect(versions.map(x => [x.source, x.username])).toEqual([['app', 'ana'], ['external', null]])
+    expect(versions.map(x => [x.source, x.username, x.userUid])).toEqual([['app', 'ana', 'uid-ana'], ['external', null, null]])
   })
 
   it('só a nota muda no vault: nada de temporário nem de _comments/', async () => {
@@ -1712,7 +1712,7 @@ describe('relação: criar a nota junto com o valor', () => {
     expect(read('Mundo/Cidades/Beta')).toBe('---\nTags:\n  - "Cidade"\n---\n')
     expect(read(HERO)).toBe('---\nlocais:\n  - "[[Alfa]]"\n  - "[[Beta]]"\n---\nCorpo.\n')
     expect(runRebuild.mock.calls).toEqual([['v', { first: [HERO, 'Mundo/Cidades/Beta'] }]])
-    expect(withHistory(vaultDir, h => h.last('Mundo/Cidades/Beta'))).toMatchObject({ source: 'app', username: 'ana' })
+    expect(withHistory(vaultDir, h => h.last('Mundo/Cidades/Beta'))).toMatchObject({ source: 'app', username: 'ana', userUid: 'uid-ana' })
     // A linha devolvida já conhece a nota nova, como a do próximo build.
     await build()
     expect(res.json.property).toStrictEqual(builtRow(HERO, 'locais'))

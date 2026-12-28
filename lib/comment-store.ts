@@ -24,6 +24,7 @@ import { frontmatterTooHeavy, parseYamlFrontmatter, withinLimits } from '@/build
 import { renderComment, type CommentRenderOptions } from '@/builder/comment-render'
 import { isScannedPath } from '@/builder/scanner'
 import { loadVaultIgnore, type VaultIgnore } from '@/builder/vault-ignore'
+import { isAccountId } from '@/lib/account-id'
 import { commentVersion } from '@/lib/comment-version'
 import { yamlString } from '@/lib/frontmatter-edit'
 import { safePagePath, scannedVaultFile, type VaultFile } from '@/lib/pending-page'
@@ -92,7 +93,8 @@ export function parentValue(ref: string): string | null {
 
 export interface CommentFields {
   parent: string // caminho no vault, sem `.md`
-  author: string
+  author: string // o username da conta quando gravou, para quem lê o arquivo
+  authorId: string // o `uid` da conta: é ele que diz de quem é o comentário
   createdAt: Date | null
   updatedAt: Date | null
   // Só na edição: o `parent` como está escrito no arquivo, mantido tal qual.
@@ -102,7 +104,7 @@ export interface CommentFields {
 }
 
 // As chaves que o servidor escreve. Qualquer outra é "extra".
-const SERVER_KEYS = new Set(['note_type', 'parent', 'author', 'created_at', 'updated_at'])
+const SERVER_KEYS = new Set(['note_type', 'parent', 'author', 'author_id', 'created_at', 'updated_at'])
 
 // As chaves extras em YAML, pelo serializador do gray-matter (o `safeDump` do js-yaml, que
 // põe aspas no que precisa). `''` sem extras.
@@ -117,7 +119,10 @@ function extraYaml(extra: Record<string, unknown> | undefined): string {
 export function serializeComment(f: CommentFields, body: string): string {
   const parent = f.rawParent ?? parentValue(f.parent)
   if (parent === null) throw new CommentError(400, 'Caminho de nota não suportado')
-  const lines = ['---', 'note_type: comment', `parent: ${yamlString(parent)}`, `author: ${yamlString(f.author)}`]
+  const lines = [
+    '---', 'note_type: comment', `parent: ${yamlString(parent)}`,
+    `author: ${yamlString(f.author)}`, `author_id: ${yamlString(f.authorId)}`,
+  ]
   if (f.createdAt) lines.push(`created_at: ${isoWithOffset(f.createdAt)}`)
   if (f.updatedAt) lines.push(`updated_at: ${isoWithOffset(f.updatedAt)}`)
   const extra = extraYaml(f.extra)
@@ -201,7 +206,7 @@ export function readNote(abs: string, notePath: string): Note | null {
 // vira `{}` com o arquivo inteiro como corpo, como no `extractFrontmatter`. O pesado demais também
 // (sem chegar ao parser, ou sem que o que ele leu siga adiante). O build ainda o lê, então quem diz se a nota aceita comentário é a página
 // dela no build: um comentário pesado não tem página, e não vira mãe de ninguém.
-function parseNote(text: string, abs: string, notePath: string): Note {
+export function parseNote(text: string, abs: string, notePath: string): Note {
   const raw = text.replace(/\r\n/g, '\n')
   const heavy: Note = { path: notePath, abs, frontmatter: {}, body: raw.trim(), heavy: true }
   if (frontmatterTooHeavy(raw)) return heavy
@@ -278,11 +283,10 @@ function commentTarget(vault: VaultConfig, ig: VaultIgnore, p: string, invalidSt
   return note
 }
 
-// Autoria para editar e apagar: o `author` do arquivo igual ao username, sem trim (um
-// usuário `ana` não é o autor do que `" ana"` escreveu).
-function isAuthor(n: Note, username: string): boolean {
-  const a = n.frontmatter.author
-  return (typeof a === 'string' || typeof a === 'number') && String(a) === username
+// Autoria para editar e apagar: só pelo id. O nome muda, e uma conta nova pode ter o de uma apagada.
+function isAuthor(n: Note, uid: string): boolean {
+  const id = n.frontmatter.author_id
+  return isAccountId(id) && id === uid
 }
 
 export const wroteMother = wroteFirst
@@ -303,16 +307,16 @@ export interface CreatedComment {
   writtenAt: number
 }
 
-// O comentário que um pedido anterior com os mesmos sufixos já gravou em `relDir`: do mesmo autor,
+// O comentário que um pedido anterior com os mesmos sufixos já gravou em `relDir`: da mesma conta,
 // no mesmo alvo e com o mesmo corpo. O sufixo é curto, então sozinho não basta para dizer que é ele.
 function findRepeat(
   vault: VaultConfig, ig: VaultIgnore, dir: string, relDir: string, suffixes: string[],
-  wanted: { parent: string; body: string; author: string },
+  wanted: { parent: string; body: string; authorId: string },
 ): Note | null {
   for (const file of fs.readdirSync(dir)) {
     if (!suffixes.some(s => file.endsWith(`-${s}.md`))) continue
     const note = findNote(vault, ig, `${relDir}/${file.slice(0, -3)}`)
-    if (!note || !isComment(note) || !isAuthor(note, wanted.author) || note.body !== wanted.body) continue
+    if (!note || !isComment(note) || !isAuthor(note, wanted.authorId) || note.body !== wanted.body) continue
     if (sameNote(parentRef(note.frontmatter.parent)!, wanted.parent)) return note
   }
   return null
@@ -325,9 +329,11 @@ function findRepeat(
 // já existe em vez de criar outro.
 export function createComment(
   vault: VaultConfig,
-  input: { parent: string; body: string; author: string; key?: string },
+  input: { parent: string; body: string; author: string; authorId: string; key?: string },
 ): Promise<CreatedComment> {
   return withVaultLock(vault.slug, async () => {
+    // Sem um id válido o comentário nasceria sem dono.
+    if (!isAccountId(input.authorId)) throw new Error('conta sem uid válido')
     if (!safePagePath(input.parent)) throw new CommentError(400, 'Caminho inválido')
     const ig = loadVaultIgnore(vault.path)
     const target = findNote(vault, ig, input.parent)
@@ -353,7 +359,7 @@ export function createComment(
     const now = commentHooks.now()
     const parent = replyTo ?? mother
     const content = serializeComment(
-      { parent, author: input.author, createdAt: now, updatedAt: null },
+      { parent, author: input.author, authorId: input.authorId, createdAt: now, updatedAt: null },
       input.body,
     )
 
@@ -381,7 +387,7 @@ export function createComment(
     const dir = ensureCommentDir(vault.path, relDir)
     const repeat = key === undefined
       ? null
-      : findRepeat(vault, ig, dir, relDir, suffixes, { parent, body: input.body, author: input.author })
+      : findRepeat(vault, ig, dir, relDir, suffixes, { parent, body: input.body, authorId: input.authorId })
     if (repeat) return { comment: toComment(repeat, opts), replyTo, mother, writtenAt: Date.now() }
     for (const name of names) {
       // O comentário vale só para o rastreio de arquivos do build: sem ele todo `.md` do projeto
@@ -417,17 +423,18 @@ export interface EditedComment {
 
 // Edita o corpo de um comentário. Só o autor; `version` é a `commentVersion` do comentário
 // que o cliente leu, e a edição é recusada (409, com o comentário atual) se o arquivo mudou
-// desde então. O frontmatter é regravado pelo serializador, mantendo `parent`, `author` e as
-// chaves extras escritas à mão. Um arquivo que não é um comentário válido (frontmatter
-// ilegível, `note_type` ou `parent` trocados) é recusado com 422, sem regravar.
+// desde então. O frontmatter é regravado pelo serializador, mantendo `parent` e as chaves extras
+// escritas à mão; o `author` passa a ser o username atual da conta. Um arquivo que não é um
+// comentário válido (frontmatter ilegível, `note_type` ou `parent` trocados) é recusado com 422,
+// sem regravar.
 export function editComment(
   vault: VaultConfig,
-  input: { path: string; body: string; version: string; username: string },
+  input: { path: string; body: string; version: string; username: string; uid: string },
 ): Promise<EditedComment> {
   return withVaultLock(vault.slug, async () => {
     const ig = loadVaultIgnore(vault.path)
     const note = commentTarget(vault, ig, input.path, 422)
-    if (!isAuthor(note, input.username)) throw new CommentError(403, 'Só o autor edita o comentário')
+    if (!isAuthor(note, input.uid)) throw new CommentError(403, 'Só o autor edita o comentário')
     const mother = climb(vault, ig, note).mother
 
     const opts = renderOptions(vault, ig)
@@ -452,6 +459,7 @@ export function editComment(
         {
           parent: parentRef(rawParent)!,
           author: input.username,
+          authorId: input.uid,
           createdAt,
           updatedAt: commentHooks.now(),
           rawParent: typeof rawParent === 'string' ? rawParent : undefined,
@@ -534,12 +542,12 @@ export interface DeletedComment {
 // algo falhar no meio, o que sobrou continua numa conversa visível.
 export function deleteComment(
   vault: VaultConfig,
-  input: { path: string; username: string; isAdmin: boolean },
+  input: { path: string; uid: string; isAdmin: boolean },
 ): Promise<DeletedComment> {
   return withVaultLock(vault.slug, async () => {
     const ig = loadVaultIgnore(vault.path)
     const note = commentTarget(vault, ig, input.path)
-    if (!input.isAdmin && !isAuthor(note, input.username)) {
+    if (!input.isAdmin && !isAuthor(note, input.uid)) {
       throw new CommentError(403, 'Só o autor ou um admin apaga o comentário')
     }
 

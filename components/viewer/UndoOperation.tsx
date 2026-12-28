@@ -9,6 +9,7 @@ import { useI18n } from '@/components/i18n/I18nProvider'
 import type { Flow, FlowSpec } from '@/components/viewer/PropertyOperation'
 import type { OpPreview, PropertyOp } from '@/lib/property-ops'
 import type { OpStatusReply } from '@/lib/property-ops-api'
+import { personLabel } from '@/lib/person-label'
 import { previewUndo, startUndo, type BlockedBy, type UndoPreviewReply } from '@/lib/property-ops-client'
 
 type TFunc = (key: string, vars?: Record<string, string | number>) => string
@@ -174,7 +175,7 @@ export function UndoConfirm({ flow, onConfirm, onCancel, onOpen }: {
   const refusal = p?.refusal
   const blocked = refusal?.blockedBy
   const made = (o: Pick<BlockedBy, 'username' | 'displayName' | 'at' | 'base'>) =>
-    t(KEY + 'made', { user: clip(o.displayName ?? o.username), date: dateText(locale, o.at), base: clip(o.base, MAX_PATH) })
+    t(KEY + 'made', { user: personLabel(clip(o.username), o.displayName && clip(o.displayName)), date: dateText(locale, o.at), base: clip(o.base, MAX_PATH) })
   return (
     <div className="vault-prop-op-confirm" aria-busy={flow.phase === 'confirm' ? undefined : 'true'}>
       <p className="vault-prop-op-title">{undoTitle(t, p?.op)}</p>

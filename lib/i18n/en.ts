@@ -13,8 +13,24 @@ export const en: Record<string, string> = {
   'topbar.logout': 'Log out',
   'topbar.admin': 'Admin',
   'topbar.userBadge': '👤 {username}',
+  'topbar.profile': 'Profile of {username}',
   'topbar.openSidebar': 'Open sidebar',
   'topbar.openGraph': 'Open graph',
+
+  // ── Profile ──
+  'profile.title': 'Your profile',
+  'profile.back': 'Back to vaults',
+  'profile.username': 'Username',
+  'profile.usernameHelp': 'Only the admin changes the username.',
+  'profile.displayName': 'Display name',
+  'profile.displayNameHelp': 'Shown before your @username on comments and in the history. Empty = only the username.',
+  'profile.saved': 'Profile saved.',
+  'profile.waiting': 'The server is busy. Trying again…',
+  'profile.error.session': 'Your session expired. Sign in again.',
+  'profile.error.invalid': 'This display name is not valid: use up to 80 characters, with no control or invisible characters.',
+  'profile.error.busy': 'The server is busy. Try again in a moment.',
+  'profile.error.network': "Couldn't save: no connection. Try again.",
+  'profile.error.generic': "Couldn't save. Try again.",
 
   // ── Side panels (resize / collapse) ──
   'panel.resize': 'Drag to resize',
@@ -631,7 +647,7 @@ export const en: Record<string, string> = {
   'admin.userDetail.newTitle': 'New user',
   'admin.userDetail.username': 'Username',
   'admin.userDetail.displayName': 'Display name',
-  'admin.userDetail.displayNameHelp': 'Shown on comments before @username. Empty = only @username.',
+  'admin.userDetail.displayNameHelp': 'Shown before @username on comments and in the history. Empty = only the username.',
   'admin.userDetail.newPassword': 'New password (blank = keep)',
   'admin.userDetail.password': 'Password',
   'admin.userDetail.vaultsAccess': 'Vault access',
@@ -646,6 +662,12 @@ export const en: Record<string, string> = {
   'admin.userDetail.permissionsFailed': 'Vault access was not saved: {error}',
   'admin.userDetail.createdPermissionsFailed': 'User created, but vault access was not saved: {error}',
   'admin.userDetail.saveNetworkError': 'Network error while saving',
+  'admin.userDetail.error.username-required': 'Username is required',
+  'admin.userDetail.error.username-too-long': 'Username can have at most {max} characters',
+  'admin.userDetail.error.username-edge-space': 'Username cannot start or end with a space',
+  'admin.userDetail.error.username-invisible': 'Username cannot have control or invisible characters',
+  'admin.userDetail.error.username-taken': 'This username is already taken',
+  'admin.userDetail.error.display-name-invalid': 'This display name is not valid: use up to 80 characters, with no control or invisible characters.',
 
   // ── Admin: vaults ──
   'admin.vaults.title': 'Vaults',

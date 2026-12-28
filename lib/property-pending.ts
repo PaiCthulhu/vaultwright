@@ -99,6 +99,8 @@ export interface PendingOperation {
   /** O que o início decidiu e Continuar tem de repetir igual (nome da cópia, tipos, opções). */
   plan: Record<string, unknown>
   username: string
+  /** O id da conta de `username`; ausente quando quem começou não o informou (o script) ou numa pendência de antes do campo. */
+  userUid?: string
   /** O grupo congelado no início (caminhos sem `.md`). */
   notes: string[]
   /** As que ainda não foram tratadas, ou que falharam. */
@@ -202,6 +204,7 @@ function parsePending(text: string): PendingOperation | null {
     isRecord(x.op) &&
     isRecord(x.plan) &&
     typeof x.username === 'string' &&
+    (x.userUid === undefined || typeof x.userUid === 'string') &&
     isStringList(x.notes) &&
     isStringList(x.remaining) &&
     Array.isArray(x.failures) &&

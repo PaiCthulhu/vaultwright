@@ -41,6 +41,7 @@ function isComment(v: unknown): v is PageComment {
   return (
     typeof c.path === 'string' && typeof c.author === 'string' && typeof c.body === 'string' &&
     typeof c.html === 'string' &&
+    (c.authorId === undefined || typeof c.authorId === 'string') &&
     (c.createdAt === null || typeof c.createdAt === 'string') &&
     (c.updatedAt === null || typeof c.updatedAt === 'string')
   )

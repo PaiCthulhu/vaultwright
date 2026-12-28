@@ -107,12 +107,12 @@ async function recreate(vaultPath: string, note: string, content: Buffer, meta: 
  * `NotHistoryNote`, sempre com a nota como estava.
  */
 export function restoreVersion(
-  vault: VaultConfig, input: { path: string; version: number; username: string },
+  vault: VaultConfig, input: { path: string; version: number; username: string; userUid?: string },
 ): Promise<{ path: string; wrote: boolean }> {
   return withVaultLock(vault.slug, async () => {
     const busy = await pendingRefusal(vault.slug)
     if (busy) throw new HistoryError(409, busy, REFUSAL_MESSAGES[busy])
-    const meta: VersionMeta = { source: 'restore', username: input.username }
+    const meta: VersionMeta = { source: 'restore', username: input.username, userUid: input.userUid }
 
     for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt++) {
       const note = await openNote(vault, input.path)

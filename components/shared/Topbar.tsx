@@ -78,7 +78,13 @@ export function Topbar({ username, isAdmin, vaultName, vaultSlug, pageName }: To
             {t('topbar.admin')}
           </a>
         )}
-        <span className="text-xs text-[var(--text-muted)] md:text-sm">{t('topbar.userBadge', { username })}</span>
+        <Link
+          href="/profile"
+          title={t('topbar.profile', { username })}
+          className="max-w-[60vw] truncate text-xs text-[var(--text-muted)] transition hover:text-[var(--text)] md:max-w-[16rem] md:text-sm"
+        >
+          {t('topbar.userBadge', { username })}
+        </Link>
         <button
           onClick={handleLogout}
           data-leaves-page

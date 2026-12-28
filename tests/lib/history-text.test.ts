@@ -31,7 +31,8 @@ describe('datas', () => {
 
 describe('origem', () => {
   it.each([
-    [{ source: 'app', username: 'ana', displayName: 'Ana' }, 'Ana'],
+    [{ source: 'app', username: 'ana', displayName: 'Ana' }, 'Ana (@ana)'],
+    [{ source: 'restore', username: 'ana', displayName: 'Ana' }, 'restauração · Ana (@ana)'],
     [{ source: 'app', username: 'ana' }, 'ana'],
     [{ source: 'app' }, 'pelo app'],
     [{ source: 'external' }, 'fora do app'],

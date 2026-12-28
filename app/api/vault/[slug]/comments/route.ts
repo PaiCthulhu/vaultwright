@@ -27,7 +27,9 @@ export async function POST(request: NextRequest, { params }: Ctx) {
   if (body instanceof NextResponse) return body
 
   try {
-    const created = await createComment(session.vault, { parent, body, author: session.username, key })
+    const created = await createComment(session.vault, {
+      parent, body, author: session.username, authorId: session.uid, key,
+    })
     requestRebuild(slug, created.mother)
     return json({ comment: created.comment, replyTo: created.replyTo, writtenAt: created.writtenAt }, 201)
   } catch (err) {
@@ -55,7 +57,7 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
 
   try {
     const edited = await editComment(session.vault, {
-      path, body, version: data.version, username: session.username,
+      path, body, version: data.version, username: session.username, uid: session.uid,
     })
     requestRebuild(slug, edited.mother)
     return json({ comment: edited.comment })
@@ -79,7 +81,7 @@ export async function DELETE(request: NextRequest, { params }: Ctx) {
 
   try {
     const removed = await deleteComment(session.vault, {
-      path, username: session.username, isAdmin: session.isAdmin,
+      path, uid: session.uid, isAdmin: session.isAdmin,
     })
     requestRebuild(slug, removed.mother)
     return json({ deleted: removed.deleted })

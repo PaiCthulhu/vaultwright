@@ -78,6 +78,18 @@ describe('pendência', () => {
     }
   })
 
+  it('o id da conta: opcional, e só texto', async () => {
+    await createPending('v', sample({ userUid: 'uid-ana' }))
+    const r = await readPending('v')
+    expect(r.kind === 'ok' && r.pending.userUid).toBe('uid-ana')
+    fs.writeFileSync(pendingFile('v'), JSON.stringify(sample()))
+    expect((await readPending('v')).kind).toBe('ok')
+    for (const userUid of [1, null, ['x'], {}]) {
+      fs.writeFileSync(pendingFile('v'), JSON.stringify({ ...sample(), userUid }))
+      expect([userUid, readPendingSync('v').kind]).toEqual([userUid, 'malformed'])
+    }
+  })
+
   it('regrava, lê de forma síncrona e apaga (ausente não é erro)', async () => {
     await createPending('v', sample())
     await writePending('v', sample({ remaining: [] }))

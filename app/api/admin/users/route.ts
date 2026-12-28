@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { dbGetAllUsers, dbCreateUser, dbGetUserVaultPermissions } from '@/lib/db'
+import { dbGetAllUsers, dbCreateUser, dbGetUserVaultPermissions, dbFindUsernameConflict } from '@/lib/db'
 import { hashPassword } from '@/lib/auth'
 import { requireAdmin } from '@/lib/admin-guard'
-import { validateDisplayName } from '@/lib/display-name'
+import { validateDisplayName, DISPLAY_NAME_INVALID } from '@/lib/display-name'
+import { validateUsername, isUniqueViolation, USERNAME_TAKEN } from '@/lib/username'
 import type { UserPublic } from '@/types'
 
 export async function GET() {
@@ -26,21 +27,26 @@ export async function POST(request: NextRequest) {
   if (denied) return denied
 
   const body = await request.json().catch(() => null)
-  if (!body?.username || !body?.password) {
-    return NextResponse.json({ error: 'username e password são obrigatórios' }, { status: 400 })
+  const username = validateUsername(body?.username)
+  if ('error' in username) return NextResponse.json(username, { status: 400 })
+  if (typeof body.password !== 'string' || !body.password) {
+    return NextResponse.json({ error: 'password é obrigatório e deve ser texto' }, { status: 400 })
   }
 
   let displayName: string | null = null
   if (body.displayName !== undefined) {
     const checked = validateDisplayName(body.displayName)
-    if ('error' in checked) return NextResponse.json({ error: checked.error }, { status: 400 })
+    if ('error' in checked) return NextResponse.json({ error: checked.error, code: DISPLAY_NAME_INVALID }, { status: 400 })
     displayName = checked.value
   }
 
   const passwordHash = await hashPassword(body.password)
 
+  // Depois do hash: sem `await` entre a conferência e o INSERT, dois pedidos não passam juntos
+  if (dbFindUsernameConflict(username.value)) return NextResponse.json(USERNAME_TAKEN, { status: 409 })
+
   try {
-    const user = dbCreateUser(body.username, passwordHash, Boolean(body.isAdmin), displayName)
+    const user = dbCreateUser(username.value, passwordHash, Boolean(body.isAdmin), displayName)
     const result: UserPublic = {
       id: user.id,
       username: user.username,
@@ -50,7 +56,8 @@ export async function POST(request: NextRequest) {
       vaults: [],
     }
     return NextResponse.json({ user: result }, { status: 201 })
-  } catch {
-    return NextResponse.json({ error: 'Username já existe' }, { status: 409 })
+  } catch (e) {
+    if (!isUniqueViolation(e)) throw e
+    return NextResponse.json(USERNAME_TAKEN, { status: 409 })
   }
 }

@@ -4,7 +4,7 @@ import { setImmediate as yieldLoop } from 'timers/promises'
 import type { NextResponse } from 'next/server'
 import type { VaultConfig } from '@/types'
 import { loadVaultIgnore } from '@/builder/vault-ignore'
-import { dbGetDisplayNames } from '@/lib/db'
+import { dbGetPeople } from '@/lib/db'
 import { lostComments } from '@/lib/comment-move'
 import { reasonOf } from '@/lib/error-reason'
 import { yamlString } from '@/lib/frontmatter-edit'
@@ -15,6 +15,7 @@ import {
 } from '@/lib/history-store'
 import { renderVersion, valueMarks, versionChanges, versionTitle, type RenderedVersion, type VersionChange } from '@/lib/history-view'
 import { operationRecords } from '@/lib/operation-list'
+import { personOf } from '@/lib/person-label'
 import type { PropertyOp } from '@/lib/property-ops'
 import { parseOp } from '@/lib/property-ops-api'
 import { runRebuild } from '@/lib/rebuild'
@@ -45,8 +46,9 @@ export interface VersionItem {
   id: number
   at: number
   source: VersionSource
+  /** O de agora, se a conta que gravou existe; senão, o gravado. */
   username: string | null
-  /** null = sem nome de exibição, sem usuário, ou de um usuário que não existe mais. */
+  /** null = sem nome de exibição, sem usuário, ou sem conta conhecida. */
   displayName: string | null
   operationId: string | null
   /** Só na versão de origem `operation` que tem registro (a do desfazer não tem). */
@@ -223,12 +225,12 @@ function operationsOf(vault: VaultConfig, versions: HistoryVersion[]): Map<strin
 }
 
 async function itemsOf(vault: VaultConfig, versions: HistoryVersion[]): Promise<VersionItem[]> {
-  const names = dbGetDisplayNames(versions.flatMap(v => v.username ?? []))
+  const people = dbGetPeople(versions.flatMap(v => v.userUid ?? []))
   const operations = operationsOf(vault, versions)
   const items: VersionItem[] = []
   for (const v of versions) {
-    const { id, at, source, username, operationId } = v
-    const displayName = username !== null && Object.hasOwn(names, username) ? names[username] : null
+    const { id, at, source, operationId } = v
+    const { username, displayName } = personOf(people, v)
     const summary = await changesOf(vault, v, inHistory(vault, h => h.previous(v)))
     const operation = source === 'operation' && operationId !== null ? operations.get(operationId) : undefined
     items.push({ id, at, source, username, displayName, operationId, ...(operation && { operation }), ...summary })

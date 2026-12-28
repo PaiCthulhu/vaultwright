@@ -10,17 +10,18 @@ import type { RebuildResult } from '@/lib/rebuild'
 import { agePending, forgetOpsState, makeRoot, makeVault, note, removeRoot, tree, type TestVault } from '../lib/property-ops-fixture'
 
 let mockToken: string | undefined
-let displayNames: Record<string, string | null> = {}
+// Os nomes de agora da ana; null = a conta foi apagada.
+let ana: { username: string; displayName: string | null } | null = { username: 'ana', displayName: null }
 vi.mock('next/headers', () => ({
   cookies: async () => ({
     get: (name: string) => (mockToken !== undefined ? { name, value: mockToken } : undefined),
   }),
 }))
-const USERS: Record<string, { id: number; username: string; is_admin: number }> = {
-  root: { id: 1, username: 'root', is_admin: 1 },
-  ana: { id: 2, username: 'ana', is_admin: 0 },
-  bia: { id: 3, username: 'bia', is_admin: 0 },
-  caio: { id: 4, username: 'caio', is_admin: 0 },
+const USERS: Record<string, { id: number; uid: string; username: string; is_admin: number }> = {
+  root: { id: 1, uid: 'uid-root', username: 'root', is_admin: 1 },
+  ana: { id: 2, uid: 'uid-ana', username: 'ana', is_admin: 0 },
+  bia: { id: 3, uid: 'uid-bia', username: 'bia', is_admin: 0 },
+  caio: { id: 4, uid: 'uid-caio', username: 'caio', is_admin: 0 },
 }
 vi.mock('@/lib/auth', () => ({
   COOKIE_NAME: 'vault_session',
@@ -30,7 +31,7 @@ vi.mock('@/lib/db', () => ({
   dbGetUserById: (id: number) => Object.values(USERS).find(u => u.id === id),
   dbUserHasVaultAccess: (userId: number) => userId === 2 || userId === 3,
   dbGetUserVaultLevel: (userId: number) => (userId === 2 ? 'editor' : userId === 3 ? 'reader' : null),
-  dbGetDisplayNames: () => displayNames,
+  dbGetPeople: (uids: string[]) => new Map(ana && uids.includes('uid-ana') ? [['uid-ana', ana]] : []),
 }))
 let v: TestVault
 let other: TestVault
@@ -61,7 +62,7 @@ import { POST as resume } from '@/app/api/vault/[slug]/property-ops/resume/route
 import { GET as undoPreview, POST as undo } from '@/app/api/vault/[slug]/property-ops/undo/route'
 import { forgetSummaries } from '@/lib/history-api'
 import Database from 'better-sqlite3'
-import { closeHistory, historyFile } from '@/lib/history-store'
+import { closeHistory, historyFile, readHistory } from '@/lib/history-store'
 import { opHooks, operationDone } from '@/lib/property-ops'
 import { opsErrorResponse } from '@/lib/property-ops-api'
 import { WRITE_BURST, resetWriteLimit } from '@/lib/write-limit'
@@ -384,26 +385,46 @@ describe('recusas', () => {
 
 describe('nome de exibição', () => {
   afterEach(() => {
-    displayNames = {}
+    ana = { username: 'ana', displayName: null }
   })
 
   it('vai na prévia, em quem vem antes e nas recusas; sem nome, null; nunca na pendência', async () => {
     const id = await run()
     expect((await see(id)).json).toMatchObject({ username: 'ana', displayName: null })
-    displayNames = { ana: 'Ana Lima' }
-    expect((await see(id)).json).toMatchObject({ username: 'ana', displayName: 'Ana Lima' })
+    ana = { username: 'ana.lima', displayName: 'Ana Lima' }
+    expect((await see(id)).json).toMatchObject({ username: 'ana.lima', displayName: 'Ana Lima' })
     const newer = await run({ kind: 'create', key: 'mood', format: 'select' })
-    const block = { id: newer, username: 'ana', displayName: 'Ana Lima' }
+    const block = { id: newer, username: 'ana.lima', displayName: 'Ana Lima' }
     expect((await see(id)).json).toMatchObject({ displayName: 'Ana Lima', refusal: { blockedBy: block } })
     expect((await undoIt(id)).json).toMatchObject({ code: 'not-latest', blockedBy: block })
     const c = JSON.parse(v.read('.vaultwright/properties.json'))
     c.bases[BASE].properties.mood.options = [{ name: 'minha' }]
     v.write('.vaultwright/properties.json', JSON.stringify(c))
     expect((await undoIt(newer)).json).toMatchObject({ code: 'settings-changed', preview: { displayName: 'Ana Lima' } })
+    for (const r of [await see(id), await undoIt(id), await undoIt(newer)]) expect(JSON.stringify(r.json)).not.toMatch(/uid/i)
+  })
+
+  it('conta apagada, ou operação sem o id: o nome gravado, sem nome de exibição', async () => {
+    const id = await run()
+    ana = null
+    expect((await see(id)).json).toMatchObject({ username: 'ana', displayName: null })
+    ana = { username: 'ana', displayName: 'Outra Ana' }
+    alter('UPDATE operations SET user_uid = NULL')
+    expect((await see(id)).json).toMatchObject({ username: 'ana', displayName: null })
+  })
+
+  it('as rotas de começar, desfazer e continuar gravam o id de quem pediu', async () => {
+    const { undoId } = await stopped()
+    mockToken = 'root'
+    expect((await post(resume, { action: 'continue', confirmedLost: 0, id: undoId })).status).toBe(202)
+    await operationDone('v')
+    const who = (p: string) => readHistory(v.dir, h => h.versions(p, { limit: 9 }))!.versions.map(x => [x.source, x.username, x.userUid])
+    expect(who('Games/N1').slice(0, 2)).toEqual([['undo', 'ana', 'uid-ana'], ['operation', 'ana', 'uid-ana']])
+    expect(who('Games/N3')[0]).toEqual(['undo', 'root', 'uid-root'])
   })
 
   it('nem no estado, nem na pendência de um desfazer parado', async () => {
-    displayNames = { ana: 'Ana Lima' }
+    ana = { username: 'ana', displayName: 'Ana Lima' }
     await stopped()
     expect(JSON.stringify(await status())).not.toContain('Ana Lima')
     expect(fs.readFileSync(path.join(root, 'data', 'v', 'pending-operation.json'), 'utf8')).not.toContain('Ana Lima')

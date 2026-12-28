@@ -5,7 +5,12 @@ import { useI18n } from '@/components/i18n/I18nProvider'
 import { useReturnFocus } from './useReturnFocus'
 import { DeleteConfirm, useDeleteConfirm } from './DeleteConfirm'
 import { LeaveConfirm, PendingNotice, useLeaveGuard, usePanelRequest, type PendingKind } from './LeaveGuard'
+import { USERNAME_ERRORS, USERNAME_MAX, USERNAME_TAKEN } from '@/lib/username'
+import { DISPLAY_NAME_INVALID } from '@/lib/display-name'
 import type { UserPublic, VaultConfig, VaultLevel } from '@/types'
+
+// Códigos de erro da API com texto próprio nos dicionários
+const ERROR_CODES: string[] = [...Object.keys(USERNAME_ERRORS), USERNAME_TAKEN.code, DISPLAY_NAME_INVALID]
 
 // Map e não objeto: um slug como `constructor` ou `__proto__` não pode cair no protótipo
 function levelsOf(user: UserPublic | null): Map<string, VaultLevel> {
@@ -83,6 +88,7 @@ export function UserDetailPanel({ user, vaults, onClose, onSaved, onRefresh, onB
 
   async function errorOf(res: Response): Promise<string> {
     const data = await res.json().catch(() => ({}))
+    if (ERROR_CODES.includes(data?.code)) return t(`admin.userDetail.error.${data.code}`, { max: USERNAME_MAX })
     return data?.error ?? String(res.status)
   }
 

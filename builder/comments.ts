@@ -3,6 +3,7 @@
 // (`comment-render.ts`), nunca pelo render completo da página (que roda dataviewjs).
 import type { CommentThread, PageComment } from './types'
 import type { NoteFamilies } from './note-family'
+import { isAccountId } from '@/lib/account-id'
 import { renderComment, renderCommentFallback, type CommentRenderOptions } from './comment-render'
 
 // Onde o viewer encaixa a área de comentários: logo depois das Propriedades.
@@ -26,10 +27,11 @@ export function toPageComment(
   note: { path: string; frontmatter: Record<string, unknown>; body: string },
   opts: CommentRenderOptions,
 ): PageComment {
-  const a = note.frontmatter.author
+  const { author: a, author_id: id } = note.frontmatter
   return {
     path: note.path,
     author: typeof a === 'string' || typeof a === 'number' ? String(a).trim() : '',
+    ...(isAccountId(id) && { authorId: id }),
     createdAt: commentTime(note.frontmatter.created_at),
     updatedAt: commentTime(note.frontmatter.updated_at),
     body: note.body,

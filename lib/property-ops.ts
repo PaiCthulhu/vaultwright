@@ -383,6 +383,7 @@ export interface BlockingOperation {
   op: Record<string, unknown>
   /** Quem a fez, e quando ela terminou. */
   username: string
+  userUid: string | null
   at: number
 }
 
@@ -1338,7 +1339,7 @@ interface NoteContext extends RunContext {
 }
 
 async function applyToNote(ctx: NoteContext, p: string): Promise<NoteOutcome> {
-  const meta = { source: 'operation', username: ctx.by ?? ctx.pending.username, operationId: ctx.pending.id } as const
+  const meta = { source: 'operation', ...authorOf(ctx.pending, ctx.by), operationId: ctx.pending.id } as const
   try {
     for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
       const note = await readNote(ctx.vault.path, p, ctx.ig)
@@ -1710,8 +1711,8 @@ interface RunContext {
   slot: Slot
   /** As que não se leram na análise, com o motivo: não se aplicam. Ausente (Continuar): confere antes. */
   unread?: Map<string, Unread>
-  /** Quem pediu a rodada, para o log; ausente = quem começou. */
-  by?: string
+  /** Quem pediu a rodada; ausente = quem começou. */
+  by?: Author
 }
 
 // A pendência ainda é deste dono? Ausente ou de outro dono, não. Uma que não se lê (JSON pela
@@ -2070,13 +2071,25 @@ function describe(plan: OpPlan): string {
   }
 }
 
+/** Quem pediu uma rodada: o id é sempre o da conta de `username`, e falta quando não se sabe (o script). */
+export type Author = Pick<PendingOperation, 'username' | 'userUid'>
+
+/** O autor do que a rodada grava. Os dois campos saem da mesma pessoa. */
+export const authorOf = (pending: PendingOperation, by: Author | undefined): Author => {
+  const { username, userUid } = by ?? pending
+  return { username, userUid }
+}
+
+const askedBy = ({ username, userUid }: Partial<Author>): Author | undefined =>
+  username === undefined ? undefined : { username, userUid }
+
 // Fim de uma rodada (início, Continuar, Abandonar): uma linha de log e um build só.
 // `by`: quem pediu esta rodada (Continuar e Abandonar, pela tela ou pelo `--user` do script); sem ele, quem começou a operação.
 export function finishRun(
-  vault: VaultConfig, slot: Slot, pending: PendingOperation, plan: OpPlan | null, what: string, failures: number, by?: string,
+  vault: VaultConfig, slot: Slot, pending: PendingOperation, plan: OpPlan | null, what: string, failures: number, by?: Author,
 ): void {
   console.log(
-    `[properties] ${what} ${yamlString(by ?? pending.username)} ${yamlString(vault.slug)} ${yamlString(pending.base)} ${plan ? describe(plan) : '(plano ilegível)'} ` +
+    `[properties] ${what} ${yamlString(authorOf(pending, by).username)} ${yamlString(vault.slug)} ${yamlString(pending.base)} ${plan ? describe(plan) : '(plano ilegível)'} ` +
       `${pending.written.length}/${pending.notes.length} falhas ${failures}`,
   )
   // `wait`: quem lê este build (o script) recebe o resultado do build que cobre a operação, mesmo
@@ -2265,7 +2278,7 @@ async function prepareStart(vault: VaultConfig, base: string, op: PropertyOp, co
 
 /** A pendência de uma rodada que começa agora: nada decidido ainda (`preparing`). */
 export function newPending(
-  fields: Pick<PendingOperation, 'base' | 'op' | 'plan' | 'username' | 'undoOf' | 'undo'>,
+  fields: Pick<PendingOperation, 'base' | 'op' | 'plan' | 'username' | 'userUid' | 'undoOf' | 'undo'>,
 ): PendingOperation & { id: string } {
   const now = Date.now()
   return {
@@ -2328,14 +2341,14 @@ export function startOperation(
   vault: VaultConfig,
   base: string,
   op: PropertyOp,
-  opts: { confirmedLost: number; username: string },
+  opts: { confirmedLost: number; username: string; userUid?: string },
 ): Promise<OpStatus> {
   return launch(vault, async (slot, started) => {
     const basePath = resolveBasePath(readBases(vault.path, loadVaultIgnore(vault.path)).all, base)
     const busy = await busyRefusal(vault.slug, slot)
     if (busy) throw new OperationRefused(busy.code)
     await opHooks.beforePending(basePath)
-    const pending = newPending({ base: basePath, op: { ...op } as unknown as Record<string, unknown>, plan: {}, username: opts.username })
+    const pending = newPending({ base: basePath, op: { ...op } as unknown as Record<string, unknown>, plan: {}, username: opts.username, userUid: opts.userUid })
     const ready = await prepared(vault, slot, pending, async () => {
       await followMoved(vault)
       return prepareStart(vault, base, op, opts.confirmedLost)
@@ -2582,7 +2595,7 @@ async function remainingPreview(vault: VaultConfig, p: PendingOperation): Promis
  * pendência sem identidade, texto é a pendência com esse `id`; diferente, `other-operation`, sem
  * mudar nada.
  */
-export function continueOperation(vault: VaultConfig, opts: { username?: string; confirmedLost: number; confirmedDrops?: boolean; id?: string | null }): Promise<OpStatus> {
+export function continueOperation(vault: VaultConfig, opts: { username?: string; userUid?: string; confirmedLost: number; confirmedDrops?: boolean; id?: string | null }): Promise<OpStatus> {
   return launch(vault, async (slot, started) => {
     let context: Awaited<ReturnType<typeof runContext>> | undefined
     let undoing: Undoing | undefined
@@ -2607,7 +2620,7 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
     if (undoing) {
       pending.failures = []
       started(statusOf(pending, 'running'))
-      return runUndo({ vault, slot, pending, undoing, by: opts.username, resumed: true })
+      return runUndo({ vault, slot, pending, undoing, by: askedBy(opts), resumed: true })
     }
     if (pending.preparing || !context) {
       // Interrompida ainda no início: não há plano para retomar nem nada gravado no vault.
@@ -2618,7 +2631,7 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
       })
     }
     pending.failures = []
-    const ctx: RunContext = { vault, ...context, pending, slot, by: opts.username }
+    const ctx: RunContext = { vault, ...context, pending, slot, by: askedBy(opts) }
     started(statusOf(pending, 'running'))
     return execute(ctx, 'continue')
   }, opts.id)
@@ -2632,7 +2645,7 @@ export function continueOperation(vault: VaultConfig, opts: { username?: string;
  * vault. `id` confere a identidade como em `continueOperation`. Um desfazer só solta a pendência
  * (`abandonUndo`).
  */
-export function abandonOperation(vault: VaultConfig, opts: { username?: string; id?: string | null } = {}): Promise<OpStatus> {
+export function abandonOperation(vault: VaultConfig, opts: { username?: string; userUid?: string; id?: string | null } = {}): Promise<OpStatus> {
   return launch(vault, async slot => {
     const pending = await takeOver(vault.slug, 'null', undefined, opts.id)
     slot.target = pending?.id ?? null
@@ -2645,7 +2658,7 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
       await removePending(vault.slug)
       return { ...statusOf(pending, 'done'), ...(pending.undoOf !== undefined && { abandoned: true as const }) }
     }
-    if (pending.undoOf !== undefined) return abandonUndo(vault, slot, pending, opts.username)
+    if (pending.undoOf !== undefined) return abandonUndo(vault, slot, pending, askedBy(opts))
     let plan: OpPlan
     try {
       plan = parsePlan(pending.plan)
@@ -2660,7 +2673,7 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
         { path: pending.base, reason: 'plan-unreadable' satisfies FailureCode },
         ...pending.remaining.map(p => ({ path: p, reason: 'unchecked' satisfies FailureCode })),
       ]
-      finishRun(vault, slot, pending, null, 'abandon', failures.length, opts.username)
+      finishRun(vault, slot, pending, null, 'abandon', failures.length, askedBy(opts))
       return { ...statusOf(pending, 'done'), failures }
     }
     const ig = loadVaultIgnore(vault.path)
@@ -2725,12 +2738,12 @@ export function abandonOperation(vault: VaultConfig, opts: { username?: string; 
         pending.failures = failures
         pending.stamp = STOPPED_STAMP
         await writePending(vault.slug, pending)
-        finishRun(vault, slot, pending, plan, 'abandon', pending.failures.length, opts.username)
+        finishRun(vault, slot, pending, plan, 'abandon', pending.failures.length, askedBy(opts))
         return statusOf(pending, 'incomplete')
       }
       history.finish('abandoned')
       await removePending(vault.slug)
-      finishRun(vault, slot, pending, plan, 'abandon', failures.length, opts.username)
+      finishRun(vault, slot, pending, plan, 'abandon', failures.length, askedBy(opts))
       return { ...statusOf(pending, 'done'), failures }
     } finally {
       await persist.close()

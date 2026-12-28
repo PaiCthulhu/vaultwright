@@ -16,6 +16,7 @@ import { POST } from '@/app/api/auth/login/route'
 
 const ana = {
   id: 1,
+  uid: '01234567-89ab-cdef-0123-456789abcdef',
   username: 'ana',
   password_hash: 'ana-hash',
   is_admin: 0,
@@ -272,5 +273,22 @@ describe('POST /api/auth/login', () => {
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn).toHaveBeenCalledWith('[login] conta em espera por 5 s: nome desconhecido')
     expect(JSON.stringify(warn.mock.calls)).not.toContain('senha-colada-aqui')
+  })
+})
+
+describe('nome digitado em outra composição', () => {
+  const jose = { ...ana, username: 'Jos\u00e9' }
+
+  it('acha a conta em NFC quando o nome como veio não existe', async () => {
+    vi.mocked(db.dbGetUserByUsername).mockImplementation(name => (name === jose.username ? jose : undefined))
+    expect((await login('Jose\u0301', 'right')).status).toBe(200)
+    expect(vi.mocked(db.dbGetUserByUsername).mock.calls).toEqual([['Jose\u0301'], ['Jos\u00e9']])
+  })
+
+  it('o nome como veio vem primeiro', async () => {
+    const nfd = { ...ana, username: 'Jose\u0301' }
+    vi.mocked(db.dbGetUserByUsername).mockImplementation(name => (name === nfd.username ? nfd : undefined))
+    expect((await login('Jose\u0301', 'right')).status).toBe(200)
+    expect(db.dbGetUserByUsername).toHaveBeenCalledTimes(1)
   })
 })

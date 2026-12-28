@@ -7,7 +7,7 @@ import { useBusyOptions } from '@/components/shared/useBusyOptions'
 import type { CommentThread, PageComment } from '@/builder/types'
 import {
   NO_LOCAL, authorLabel, dropDeleted, findComment, localAdd, localDelete, localEdit, mergeThreads, pruneLocal,
-  type LocalComments,
+  type LocalComments, type People,
 } from '@/lib/comment-threads'
 import {
   MAX_COMMENT_CHARS, deleteComment, newCommentKey, normalizeDraft, patchComment, postComment,
@@ -20,9 +20,10 @@ export interface CommentStripProps {
   pagePath: string
   // Conversas do `PageMeta`, na ordem do build; ausente = nenhuma.
   threads?: CommentThread[]
-  // username → nome de exibição (`null` = sem nome); fora do mapa = autor desconhecido.
-  displayNames: Record<string, string | null>
-  username: string
+  // uid → nomes da conta; fora do mapa = autor desconhecido.
+  people: People
+  // O uid de quem lê, '' se a conta não existe mais.
+  userUid: string
   isAdmin: boolean
 }
 
@@ -58,7 +59,7 @@ const CommentBody = memo(function CommentBody({ html }: { html: string }) {
   return <div ref={ref} className="vault-comment-body" dangerouslySetInnerHTML={inner} />
 })
 
-export function CommentStrip({ slug, pagePath, threads, displayNames, username, isAdmin }: CommentStripProps) {
+export function CommentStrip({ slug, pagePath, threads, people, userUid, isAdmin }: CommentStripProps) {
   const { t, locale } = useI18n()
   // A data local do navegador não pode sair no HTML do servidor (outro fuso daria erro de hidratação).
   const hydrated = useHydrated()
@@ -336,8 +337,8 @@ export function CommentStrip({ slug, pagePath, threads, displayNames, username, 
 
   function comment(c: PageComment, replyCount: number | null) {
     const isPrincipal = replyCount !== null
-    const { name, handle } = authorLabel(c.author, displayNames)
-    const mine = c.author === username
+    const { name, handle } = authorLabel(c, people)
+    const mine = c.authorId === userUid
     const editing = action?.kind === 'edit' && action.path === c.path
     const deleting = action?.kind === 'delete' && action.path === c.path
     const n = replyCount ?? 0

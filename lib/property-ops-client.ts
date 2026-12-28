@@ -41,7 +41,7 @@ export interface BlockedBy {
 }
 
 /** A prévia de um desfazer, como a rota a entrega e já com o `op` conferido. */
-export type UndoPreviewReply = Omit<UndoPreview, 'op' | 'refusal'> & {
+export type UndoPreviewReply = Omit<UndoPreview, 'op' | 'refusal' | 'userUid'> & {
   op: PropertyOp | null
   displayName?: string | null
   refusal?: { code: string; blockedBy?: BlockedBy }

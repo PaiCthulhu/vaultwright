@@ -32,13 +32,13 @@ const pageHtml = (body = BODY) => `<article class="vault-content">${PROPS}${COMM
 
 const comment = (name: string, extra: Partial<PageComment> = {}): PageComment => ({
   path: `_comments/${PAGE}/${name}`,
-  author: 'ana', createdAt: '2026-11-10T12:00:00.000Z', updatedAt: null,
+  author: 'ana', authorId: '11111111-1111-4111-8111-111111111111', createdAt: '2026-11-10T12:00:00.000Z', updatedAt: null,
   body: name, html: `<p>${name}</p>`, ...extra,
 })
 const th = (c: PageComment, ...replies: PageComment[]): CommentThread => ({ comment: c, replies })
 
 const on = (threads?: CommentThread[]): ContentPanelComments => ({
-  threads, displayNames: { ana: 'Ana Souza' }, username: 'ana', isAdmin: false,
+  threads, people: { '11111111-1111-4111-8111-111111111111': { username: 'ana', displayName: 'Ana Souza' } }, userUid: '11111111-1111-4111-8111-111111111111', isAdmin: false,
 })
 
 // Cada chamada parte de um parse novo, como um router.refresh() entrega.

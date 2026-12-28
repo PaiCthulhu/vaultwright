@@ -1,24 +1,15 @@
 import type { PageMeta } from '@/builder/types'
-import { dbGetDisplayNames } from '@/lib/db'
+import type { People } from '@/lib/comment-threads'
+import { dbGetPeople } from '@/lib/db'
 
-// Usernames para resolver: autores de todos os comentários e respostas + o usuário logado;
-// sem vazios, sem repetição.
-export function commentUsernames(page: PageMeta, viewer: string): string[] {
-  const names = new Set<string>()
-  if (viewer) names.add(viewer)
-  for (const thread of page.comments ?? []) {
-    if (thread.comment.author) names.add(thread.comment.author)
-    for (const reply of thread.replies) {
-      if (reply.author) names.add(reply.author)
-    }
-  }
-  return [...names]
-}
-
-// Nomes de exibição vão ao viewer à parte do PageMeta: pageVersion(page) tem de continuar sendo o
+// As contas dos autores dos comentários da página e a de quem lê (`viewerUid`, '' se ela não existe
+// mais). Os nomes vão ao viewer à parte do PageMeta: pageVersion(page) tem de continuar sendo o
 // hash do JSON do disco, senão a aba aberta veria versão diferente e daria refresh em laço.
 // {} quando a página não é comentável.
-export function pageDisplayNames(page: PageMeta, viewer: string): Record<string, string | null> {
+export function pagePeople(page: PageMeta, viewerUid: string): People {
   if (page.commentable !== true) return {}
-  return dbGetDisplayNames(commentUsernames(page, viewer))
+  const comments = (page.comments ?? []).flatMap(t => [t.comment, ...t.replies])
+  const uids = new Set([viewerUid, ...comments.map(c => c.authorId ?? '')])
+  uids.delete('')
+  return Object.fromEntries(dbGetPeople([...uids]))
 }

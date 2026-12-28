@@ -29,9 +29,9 @@ vi.mock('@/lib/auth', () => ({
     return null
   },
 }))
-const USERS: Record<number, { id: number; username: string; is_admin: number }> = {
-  1: { id: 1, username: 'root', is_admin: 1 },
-  2: { id: 2, username: 'ana', is_admin: 0 },
+const USERS: Record<number, { id: number; uid?: string; username: string; is_admin: number }> = {
+  1: { id: 1, uid: 'uid-root', username: 'root', is_admin: 1 },
+  2: { id: 2, uid: 'uid-ana', username: 'ana', is_admin: 0 },
   3: { id: 3, username: 'bia', is_admin: 0 },
   4: { id: 4, username: 'caio', is_admin: 0 },
 }
@@ -40,8 +40,8 @@ vi.mock('@/lib/db', () => ({
   dbUserHasVaultAccess: (userId: number, slug: string) => slug === 'v' && (userId === 2 || userId === 3),
   dbGetUserVaultLevel: (userId: number, slug: string) =>
     slug !== 'v' ? null : userId === 2 ? 'editor' : userId === 3 ? 'reader' : null,
-  dbGetDisplayNames: (names: string[]) =>
-    Object.fromEntries(names.filter(n => n === 'ana' || n === 'root').map(n => [n, n === 'ana' ? 'Ana Lima' : null])),
+  dbGetPeople: (uids: string[]) =>
+    new Map(Object.values(USERS).filter(u => u.uid && uids.includes(u.uid)).map(u => [u.uid, { username: u.username, displayName: u.id === 2 ? 'Ana Lima' : null }])),
 }))
 let v: TestVault
 vi.mock('@/lib/vault-config', () => ({
@@ -264,8 +264,8 @@ describe('listar', () => {
   it('da mais nova para a mais velha, com o que mudou e o nome de exibição', async () => {
     const [a, c, d] = [
       record(V1, { source: 'baseline' }),
-      record(V2, { source: 'app', username: 'ana' }),
-      record(V3, { source: 'operation', username: 'root', operationId: 'op-1' }),
+      record(V2, { source: 'app', username: 'nome-antigo', userUid: 'uid-ana' }),
+      record(V3, { source: 'operation', username: 'root', userUid: 'uid-root', operationId: 'op-1' }),
     ]
     v.write(FILE, V3)
     const res = await list()
@@ -285,9 +285,13 @@ describe('listar', () => {
     })
   })
 
-  it('usuário com nome de membro do Object: displayName null', async () => {
-    record(V1, { source: 'app', username: 'constructor' })
-    expect((await list()).json.versions[0]).toMatchObject({ username: 'constructor', displayName: null })
+  it('sem o id, ou de conta que não existe mais: o nome gravado, mesmo com outra conta com ele hoje', async () => {
+    record(V1, { source: 'app', username: 'ana' })
+    record(V2, { source: 'app', username: 'ana', userUid: 'uid-apagada' })
+    const { versions } = (await list()).json
+    for (const x of versions) expect(x).toMatchObject({ username: 'ana', displayName: null })
+    expect(versions).toHaveLength(2)
+    expect(JSON.stringify(versions)).not.toMatch(/uid/i)
   })
 
   it('uma mudança que não se vê sai com a lista vazia', async () => {
@@ -834,7 +838,7 @@ describe('restaurar', () => {
     expect(res.headers.get('Cache-Control')).toBe('no-store')
     expect(res.json).toEqual({ path: NOTE })
     expect(bytes()).toEqual(old)
-    expect(versionsOf().map(x => [x.source, x.username])).toEqual([['restore', 'ana'], ['external', null], ['external', null]])
+    expect(versionsOf().map(x => [x.source, x.username, x.userUid])).toEqual([['restore', 'ana', 'uid-ana'], ['external', null, null], ['external', null, null]])
     expect(contentsOf()[1]).toBe(V3)
     expect(runRebuild.mock.calls).toEqual([['v', { first: [NOTE] }]])
     expect((await list()).json.current).toBe('saved')

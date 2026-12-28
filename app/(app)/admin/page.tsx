@@ -2,7 +2,7 @@ import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { verifyToken, COOKIE_NAME } from '@/lib/auth'
 import { AdminPageClient } from '@/components/admin/AdminPageClient'
-import { dbGetAllUsers, dbGetUserVaultPermissions } from '@/lib/db'
+import { currentUsername, dbGetAllUsers, dbGetUserVaultPermissions } from '@/lib/db'
 import { getVaultsConfig } from '@/lib/vault-config'
 import type { UserPublic } from '@/types'
 
@@ -24,5 +24,5 @@ export default async function AdminPage() {
 
   const { vaults } = getVaultsConfig()
 
-  return <AdminPageClient initialUsers={users} vaults={vaults} currentUsername={user.username} isAdmin={user.isAdmin} />
+  return <AdminPageClient initialUsers={users} vaults={vaults} currentUsername={currentUsername(user)} isAdmin={user.isAdmin} />
 }

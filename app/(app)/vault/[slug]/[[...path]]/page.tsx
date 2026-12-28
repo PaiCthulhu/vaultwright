@@ -2,7 +2,7 @@ import { notFound } from 'next/navigation'
 import { cookies } from 'next/headers'
 import { verifyToken, COOKIE_NAME } from '@/lib/auth'
 import { getVaultBySlug } from '@/lib/vault-config'
-import { dbUserHasVaultAccess } from '@/lib/db'
+import { dbGetUserById, dbUserHasVaultAccess } from '@/lib/db'
 import { canEditVault } from '@/lib/vault-session'
 import { getOperation } from '@/lib/property-ops'
 import { isCanvasOnly } from '@/lib/history-note'
@@ -13,7 +13,7 @@ import { getFolderPage } from '@/lib/folder-page'
 import { pageVersion } from '@/lib/page-version'
 import { parseHtmlSegments } from '@/lib/parse-html-segments'
 import { extractToc } from '@/lib/toc'
-import { pageDisplayNames } from '@/lib/comment-authors'
+import { pagePeople } from '@/lib/comment-authors'
 import { VaultViewer } from '@/components/viewer/VaultViewer'
 
 interface Props {
@@ -91,8 +91,11 @@ export default async function VaultPage({ params }: Props) {
   })
   const toc = extractToc(page.html)
 
+  // Quem lê, pelo banco: o token pode ser de uma conta apagada, que não é dona de comentário nenhum.
+  const account = dbGetUserById(user.userId)
+  const userUid = account?.uid ?? ''
   // Nomes dos autores dos comentários: à parte, nunca dentro do `page` (a versão é o hash do JSON do disco).
-  const displayNames = vault.comments === true ? pageDisplayNames(page, user.username) : {}
+  const people = vault.comments === true ? pagePeople(page, userUid) : {}
 
   // Quem edita propriedades: lido do banco e passado à parte, como os nomes; fora do `page`.
   const canEdit = canEditVault(user.userId, slug)
@@ -118,11 +121,12 @@ export default async function VaultPage({ params }: Props) {
       pagesIndex={pagesIndex}
       tree={tree}
       graphData={graphData}
-      username={user.username}
+      username={account?.username ?? user.username}
       isAdmin={user.isAdmin}
       pending={pending}
       pageVersion={version}
-      displayNames={displayNames}
+      people={people}
+      userUid={userUid}
       canEditProperties={canEdit}
       canManageProperties={canManage}
       canCreateNotes={canCreateNotes}

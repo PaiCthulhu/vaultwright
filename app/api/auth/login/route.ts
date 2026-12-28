@@ -41,7 +41,9 @@ export async function POST(request: NextRequest) {
     // keeps a failure from going unhandled on the paths that don't use the hash.
     const dummy = dummyHash()
     const settled = dummy.then(() => undefined, () => undefined)
-    user = dbGetUserByUsername(username)
+    // Como veio primeiro (conta antiga fora de NFC); depois em NFC, como os nomes são gravados.
+    const nfc = username.normalize('NFC')
+    user = dbGetUserByUsername(username) ?? (nfc !== username ? dbGetUserByUsername(nfc) : undefined)
     let hash: string
     if (user) {
       await settled

@@ -32,10 +32,10 @@ export async function POST(request: NextRequest, { params }: Ctx) {
   try {
     if (data.action === 'continue') {
       return json(await continueOperation(session.vault, {
-        username: session.username, confirmedLost: lost as number, confirmedDrops: data.confirmedDrops === true, id: data.id as string | null,
+        username: session.username, userUid: session.uid, confirmedLost: lost as number, confirmedDrops: data.confirmedDrops === true, id: data.id as string | null,
       }), 202)
     }
-    const status = await abandonOperation(session.vault, { username: session.username, id: data.id as string | null })
+    const status = await abandonOperation(session.vault, { username: session.username, userUid: session.uid, id: data.id as string | null })
     return json(statusReply(session.vault, status))
   } catch (err) {
     return opsErrorResponse(err, slug)

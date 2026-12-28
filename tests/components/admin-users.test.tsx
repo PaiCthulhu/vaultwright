@@ -276,3 +276,21 @@ describe('AdminPageClient', () => {
     await waitFor(() => expect(calls.some((c) => c.url === '/api/admin/users/8/permissions')).toBe(true))
   })
 })
+
+describe('erro com código na resposta', () => {
+  it('mostra o texto traduzido do código conhecido e o `error` nos outros', async () => {
+    const { container } = render(<UserDetailPanel user={null} vaults={vaults} onClose={() => {}} onSaved={() => {}} />)
+    fillNewUser(container, 'ana', 'pw')
+    respond = () => ({ status: 409, json: { error: 'do servidor', code: 'username-taken' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar' }))
+    await screen.findByText('Este nome de usuário já está em uso')
+
+    respond = () => ({ status: 400, json: { error: 'do servidor', code: 'display-name-invalid' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar' }))
+    await screen.findByText(/Este nome de exibição não é válido/)
+
+    respond = () => ({ status: 400, json: { error: 'do servidor', code: 'constructor' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar' }))
+    await screen.findByText('do servidor')
+  })
+})

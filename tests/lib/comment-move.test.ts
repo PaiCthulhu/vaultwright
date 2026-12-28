@@ -23,7 +23,7 @@ const move = (from: string, to: string) => {
   fs.renameSync(abs(from), abs(to))
 }
 const comment = (parent: string, body = 'Oi.') =>
-  `---\nnote_type: comment\nparent: "[[${parent}]]"\nauthor: "ana"\ncreated_at: 2026-12-01T10:00:00-03:00\n---\n${body}\n`
+  `---\nnote_type: comment\nparent: "[[${parent}]]"\nauthor: "ana"\nauthor_id: "11111111-1111-4111-8111-111111111111"\ncreated_at: 2026-12-01T10:00:00-03:00\n---\n${body}\n`
 const NOTE = '---\nstatus: ok\n---\nCorpo.\n'
 const FIRST = '_comments/Notas/Minha/2026-12-01 100000 ana-aaaa.md'
 const REPLY = '_comments/Notas/Minha/2026-12-01 110000 bia-bbbb.md'
@@ -116,9 +116,9 @@ describe('moveComments', () => {
   })
 
   it('leva a conversa, com CRLF e chaves a mais preservados', async () => {
-    put(FIRST, comment('Notas/Minha').replace('author', 'cor: azul\nauthor').replace(/\n/g, '\r\n'))
+    put(FIRST, comment('Notas/Minha').replace('author:', 'cor: azul\nauthor:').replace(/\n/g, '\r\n'))
     expect(await moveComments(vault, { from: 'Notas/Minha', to: 'Notas/Outra' })).toEqual({ to: 'Notas/Outra', moved: 1, left: 0 })
-    expect(read(FIRST)).toBe(comment('Notas/Outra').replace('author', 'cor: azul\nauthor').replace(/\n/g, '\r\n'))
+    expect(read(FIRST)).toBe(comment('Notas/Outra').replace('author:', 'cor: azul\nauthor:').replace(/\n/g, '\r\n'))
     expect(await counts()).toEqual([])
   })
 

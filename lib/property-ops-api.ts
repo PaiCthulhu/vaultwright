@@ -12,7 +12,8 @@ import { reasonOf } from '@/lib/error-reason'
 import { HistoryUnavailable, readHistory } from '@/lib/history-store'
 import { PropertyError } from '@/lib/property-messages'
 import { UndoSettingsChanged, listOperations, type UndoPreview } from '@/lib/property-undo'
-import { dbGetDisplayNames } from '@/lib/db'
+import { dbGetPeople } from '@/lib/db'
+import { personOf } from '@/lib/person-label'
 import { parseRelationSetting } from '@/lib/relation-target'
 import { isValidOptionName } from '@/builder/vaultwright'
 import { nfc } from '@/lib/nfc'
@@ -135,19 +136,18 @@ export function statusReply(vault: VaultConfig, status: OpStatus): OpStatusReply
 const CONFLICTS: ReadonlySet<RefusalCode> = new Set<RefusalCode>(['running', 'pending', 'other-operation', 'not-undoable', 'not-latest'])
 
 /** A operação que trava outra, como as rotas a entregam: `op` null = o pedido guardado não se lê. */
-const blockedByReply = (b: BlockingOperation) => ({ ...b, displayName: displayNameOf(b.username), op: parseOp(b.op) })
+const blockedByReply = (b: BlockingOperation) => ({ ...withPerson(b), op: parseOp(b.op) })
 
-// O nome de exibição de agora, lido a cada resposta como nas rotas do histórico; null = sem nome, ou sem usuário.
-function displayNameOf(username: string): string | null {
-  const names = dbGetDisplayNames([username])
-  return Object.hasOwn(names, username) ? names[username] : null
+// Os nomes de agora de quem fez a operação, lidos a cada resposta como nas rotas do histórico, no lugar do
+// id da conta, que não vai ao cliente.
+function withPerson<T extends { username: string; userUid: string | null }>({ userUid, ...rest }: T) {
+  return { ...rest, ...personOf(dbGetPeople(userUid === null ? [] : [userUid]), { username: rest.username, userUid }) }
 }
 
-/** A prévia de um desfazer como as rotas a entregam: com o nome de exibição de quem fez cada operação. */
+/** A prévia de um desfazer como as rotas a entregam: com os nomes de agora de quem fez cada operação. */
 export function undoPreviewReply({ refusal, ...preview }: UndoPreview) {
   return {
-    ...preview,
-    displayName: displayNameOf(preview.username),
+    ...withPerson(preview),
     ...(refusal && { refusal: { code: refusal.code, ...(refusal.blockedBy && { blockedBy: blockedByReply(refusal.blockedBy) }) } }),
   }
 }

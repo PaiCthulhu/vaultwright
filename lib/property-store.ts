@@ -299,13 +299,13 @@ async function planCreate(
 /**
  * Troca o valor de `key`, uma propriedade que já existe na nota `path`. `expected` é o valor
  * que o cliente viu (a linha do build); se o disco tem outro, é 409 com a linha atual.
- * `confirm` libera a troca de um valor que não é do tipo da propriedade (mismatch). `username` é
- * quem editou, para o histórico. `create` são os itens do valor cujas notas devem nascer junto; o link
+ * `confirm` libera a troca de um valor que não é do tipo da propriedade (mismatch). `username` e
+ * `userUid` são de quem editou, para o histórico. `create` são os itens do valor cujas notas devem nascer junto; o link
  * final de cada uma toma o lugar do item.
  */
 export function editProperty(
   vault: VaultConfig,
-  input: { path: string; key: string; value: unknown; expected: unknown; confirm: boolean; username?: string; create?: NoteRequest[] },
+  input: { path: string; key: string; value: unknown; expected: unknown; confirm: boolean; username?: string; userUid?: string; create?: NoteRequest[] },
 ): Promise<EditedProperty> {
   // A nota de uma troca que lançou com o disco já mudado: nada mais se grava, só se relê a linha, e
   // qualquer erro daí em diante leva a nota, para a rota pedir o build.
@@ -330,7 +330,7 @@ export function editProperty(
     // resolver com elas.
     const writeNotes = async (): Promise<void> => {
       if (written || plans.length === 0) return
-      written = await writePlanned(vault, plans, input.username)
+      written = await writePlanned(vault, plans, { username: input.username, userUid: input.userUid })
       general = renderContext(vault, ig, config)
     }
     const created = () => plans.map(p => p.path)
@@ -483,7 +483,7 @@ export function editProperty(
       await writeNotes()
       const abs = file.abs
       const content = Buffer.from(output, 'utf8')
-      const meta = { source: 'app', username: input.username } as const
+      const meta = { source: 'app', username: input.username, userUid: input.userUid } as const
       let replaced: boolean
       try {
         replaced = await captured(vault.path, notePath, original, content, meta, () =>

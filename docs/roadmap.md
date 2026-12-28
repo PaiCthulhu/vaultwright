@@ -23,7 +23,7 @@ The first steps away from a read-only viewer:
 - **Child notes.** A note with a recognized `note_type` and a `parent` pointing at another note belongs to that note. It is left out of the tree, the search and the graph, so a note can have satellites without cluttering the vault's navigation. Membership is by `parent` alone; the folder is only a habit.
 - **Tabs.** A child note with `note_type: tab` is a page of its own, reached through a tab bar that its mother and all its sibling tabs share. Each tab has its own URL.
 - **Comments.** A note with a Properties block gets a comment strip between its properties and its body, on vaults that turn the `comments` option on. People who can see the vault can comment and reply (one level of replies), edit their own comments and delete them; an admin can delete any comment. Each comment is a markdown file under `_comments/` in the vault, rendered through a restricted pipeline (no raw HTML, no Dataview execution, no images). This is the first time the app writes into a vault.
-- **Display names.** A user can have a display name, shown next to the username on comments. For now only an admin can set it.
+- **Display names.** A user can have a display name, shown next to the username on comments and in the history.
 - **Reader and editor levels.** Each per-vault grant is either `reader` (sees the vault) or `editor` (may also change it). Admins count as editors in every vault.
 - **Property values.** The Properties block knows each property's type (from Obsidian's `types.json` or inferred from the value), and an editor changes the value of an existing property right on the page: text, number, checkbox, date, date and time, and lists with suggestions from the values already used in the vault. The app rewrites only that key's lines in the note's own file, refuses to overwrite a change made elsewhere since the editor opened, never changes a property's type, and rebuilds the vault in the background. Keys marked read-only, nested values and images stay locked. The page banner no longer takes any frontmatter value raw, since an editor now writes those keys.
 - **Single select, chosen colors and relations.** A vault's `.vaultwright/properties.json` can make a text property a single choice from a list of options, pick the chip color of a value, and make a list property cite the notes of a folder, or of a base, through a Notion-style picker whose notes show by their titles. On a base, the relation is set up from the property menu, target and one-page limit included, and on vaults that turn the `createNotes` option on the picker creates the note that is missing.
@@ -61,10 +61,6 @@ None of these exists yet. They are the reason the rest is being built, and each 
 - **Comparing any two versions.** Today one side is always the current note.
 - **Restoring only part of a note,** such as one property or only the body.
 - **Redo.** An operation that was undone has to be made again.
-
-### People
-
-- **Profile page.** Let users edit their own display name instead of asking an admin.
 
 ### Comments
 

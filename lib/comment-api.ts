@@ -18,6 +18,7 @@ const fail = (status: number, error: string): NextResponse => json({ error }, st
 export interface CommentSession {
   vault: VaultConfig
   userId: number
+  uid: string
   username: string
   isAdmin: boolean
 }
@@ -28,7 +29,7 @@ export async function commentSession(slug: string): Promise<CommentSession | Nex
   const session = await vaultSession(slug)
   if (session instanceof NextResponse) return session
   if (session.vault.comments !== true) return fail(403, 'Comentários desligados neste vault')
-  return { vault: session.vault, userId: session.userId, username: session.username, isAdmin: session.isAdmin }
+  return session
 }
 
 // Campo de caminho: texto não vazio e de tamanho razoável. A validação de verdade

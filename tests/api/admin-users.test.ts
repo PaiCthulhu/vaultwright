@@ -12,10 +12,12 @@ vi.mock('@/lib/db', () => ({
   dbGetUserById: vi.fn(),
   dbUpdateUser: vi.fn(),
   dbDeleteUser: vi.fn(),
+  dbFindUsernameConflict: vi.fn(),
 }))
 
 import * as db from '@/lib/db'
 import { requireAdmin } from '@/lib/admin-guard'
+import { hashPassword } from '@/lib/auth'
 import { NextResponse } from 'next/server'
 import { GET, POST } from '@/app/api/admin/users/route'
 import { PUT } from '@/app/api/admin/users/[id]/route'
@@ -31,6 +33,7 @@ function req(body: unknown, method = 'POST'): NextRequest {
 
 const row = (extra: object = {}) => ({
   id: 1,
+  uid: '01234567-89ab-cdef-0123-456789abcdef',
   username: 'ana',
   password_hash: 'h',
   is_admin: 0,
@@ -40,7 +43,10 @@ const row = (extra: object = {}) => ({
 })
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
+  vi.mocked(requireAdmin).mockResolvedValue(null)
+  vi.mocked(db.dbGetUserVaultPermissions).mockReturnValue([])
+  vi.mocked(hashPassword).mockResolvedValue('hash')
 })
 
 describe('admin/users', () => {
@@ -65,6 +71,7 @@ describe('admin/users', () => {
     vi.mocked(db.dbCreateUser).mockClear()
     const bad = await POST(req({ username: 'ana', password: 'x', displayName: 'a'.repeat(81) }))
     expect(bad.status).toBe(400)
+    expect((await bad.json()).code).toBe('display-name-invalid')
     expect(db.dbCreateUser).not.toHaveBeenCalled()
   })
 
@@ -208,5 +215,109 @@ describe('admin/users/[id]/permissions', () => {
     vi.mocked(db.dbGetUserById).mockReturnValue(undefined)
     expect((await putPerms({ vaults: [] })).status).toBe(404)
     expect(db.dbSetUserPermissions).not.toHaveBeenCalled()
+  })
+})
+
+describe('nome de usuário no painel', () => {
+  const put = (body: unknown) => PUT(req(body, 'PUT'), { params: Promise.resolve({ id: '1' }) })
+  const taken = { error: 'Username já existe', code: 'username-taken' }
+  const sqlite = (code: string) => Object.assign(new Error(code), { code })
+
+  it('POST: nome recusado responde 400 com o código', async () => {
+    for (const [username, code] of [[' ana', 'username-edge-space'], ['a\nb', 'username-invisible'], [5, 'username-required'], ['a'.repeat(65), 'username-too-long']]) {
+      const res = await POST(req({ username, password: 'x' }))
+      expect(res.status).toBe(400)
+      expect(await res.json()).toEqual({ error: expect.any(String), code })
+    }
+    expect(db.dbCreateUser).not.toHaveBeenCalled()
+  })
+
+  it('POST: conflito responde 409 e grava o nome em NFC', async () => {
+    vi.mocked(db.dbFindUsernameConflict).mockReturnValueOnce(row())
+    const res = await POST(req({ username: 'Ana', password: 'x' }))
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual(taken)
+    expect(db.dbCreateUser).not.toHaveBeenCalled()
+
+    vi.mocked(db.dbCreateUser).mockReturnValue(row())
+    await POST(req({ username: 'Jose\u0301', password: 'x' }))
+    expect(db.dbCreateUser).toHaveBeenCalledWith('Jos\u00e9', 'hash', false, null)
+  })
+
+  it('POST: password ausente ou que não é texto responde 400', async () => {
+    for (const password of [undefined, '', 5, ['x'], {}]) {
+      const res = await POST(req({ username: 'ana', password }))
+      expect(res.status, JSON.stringify(password)).toBe(400)
+    }
+    expect((await POST(req(null))).status).toBe(400)
+    expect(db.dbCreateUser).not.toHaveBeenCalled()
+  })
+
+  it('POST: só a violação de unicidade vira 409', async () => {
+    vi.mocked(db.dbCreateUser).mockImplementation(() => {
+      throw sqlite('SQLITE_CONSTRAINT_UNIQUE')
+    })
+    const res = await POST(req({ username: 'ana', password: 'x' }))
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual(taken)
+
+    vi.mocked(db.dbCreateUser).mockImplementation(() => {
+      throw sqlite('SQLITE_FULL')
+    })
+    await expect(POST(req({ username: 'ana', password: 'x' }))).rejects.toThrow('SQLITE_FULL')
+  })
+
+  it('PUT: o nome atual reenviado não é validado, mesmo fora da regra', async () => {
+    vi.mocked(db.dbGetUserById).mockReturnValue(row({ username: ' ana' }))
+    expect((await put({ username: ' ana', displayName: 'Ana' })).status).toBe(200)
+    expect(db.dbUpdateUser).toHaveBeenLastCalledWith(1, { displayName: 'Ana' })
+    expect(db.dbFindUsernameConflict).not.toHaveBeenCalled()
+  })
+
+  it('PUT: outro nome é validado e o conflito ignora a própria conta', async () => {
+    vi.mocked(db.dbGetUserById).mockReturnValue(row())
+    expect((await put({ username: 'Ana' })).status).toBe(200)
+    expect(db.dbFindUsernameConflict).toHaveBeenLastCalledWith('Ana', 1)
+    expect(db.dbUpdateUser).toHaveBeenLastCalledWith(1, { username: 'Ana' })
+  })
+
+  it('PUT: nada é gravado quando um campo é recusado', async () => {
+    vi.mocked(db.dbGetUserById).mockReturnValue(row())
+    for (const username of ['', ' bia', null]) {
+      expect((await put({ username, displayName: 'Ana', password: 'x' })).status).toBe(400)
+    }
+    expect((await put({ username: 'bia', displayName: 5 })).status).toBe(400)
+    expect((await put({ username: 'bia', password: 5 })).status).toBe(400)
+    vi.mocked(db.dbFindUsernameConflict).mockReturnValue(row({ id: 2, username: 'bia' }))
+    const res = await put({ username: 'Bia', displayName: 'Ana', password: 'x' })
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual(taken)
+    expect(db.dbUpdateUser).not.toHaveBeenCalled()
+  })
+
+  it('PUT: só a violação de unicidade vira 409', async () => {
+    vi.mocked(db.dbGetUserById).mockReturnValue(row())
+    vi.mocked(db.dbUpdateUser).mockImplementation(() => {
+      throw sqlite('SQLITE_CONSTRAINT_UNIQUE')
+    })
+    expect((await put({ username: 'bia' })).status).toBe(409)
+    vi.mocked(db.dbUpdateUser).mockImplementation(() => {
+      throw sqlite('SQLITE_FULL')
+    })
+    await expect(put({ username: 'bia' })).rejects.toThrow('SQLITE_FULL')
+  })
+})
+
+describe('nome de exibição já gravado', () => {
+  const put = (body: unknown) => PUT(req(body, 'PUT'), { params: Promise.resolve({ id: '1' }) })
+
+  it('PUT: o valor atual reenviado não é validado nem trocado', async () => {
+    vi.mocked(db.dbGetUserById).mockReturnValue(row({ display_name: 'Ana\u200b' }))
+    expect((await put({ displayName: 'Ana\u200b', password: 'x' })).status).toBe(200)
+    expect(db.dbUpdateUser).toHaveBeenLastCalledWith(1, { passwordHash: 'hash' })
+
+    vi.mocked(db.dbUpdateUser).mockClear()
+    expect((await put({ displayName: 'Bia\u200b' })).status).toBe(400)
+    expect(db.dbUpdateUser).not.toHaveBeenCalled()
   })
 })

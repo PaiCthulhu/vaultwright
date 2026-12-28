@@ -17,6 +17,7 @@ const fail = (status: number, error: string): NextResponse => json({ error }, st
 export interface VaultSession {
   vault: VaultConfig
   userId: number
+  uid: string
   username: string
   isAdmin: boolean
 }
@@ -38,7 +39,7 @@ export async function vaultSession(slug: string): Promise<VaultSession | NextRes
   const vault = getVaultBySlug(slug)
   if (!vault) return fail(404, 'Vault não encontrado')
 
-  return { vault, userId: user.id, username: user.username, isAdmin }
+  return { vault, userId: user.id, uid: user.uid, username: user.username, isAdmin }
 }
 
 // Mesma regra do editorSession, sem sessão HTTP: a linha do usuário existe e ele é admin ou

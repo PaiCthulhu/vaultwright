@@ -30,3 +30,22 @@ describe('validateDisplayName', () => {
     expect(validateDisplayName(undefined)).toHaveProperty('error')
   })
 })
+
+describe('validateDisplayName: invisíveis', () => {
+  it('recusa separadores de linha, surrogate solto e caracteres de formato', () => {
+    for (const name of ['a\u2028b', 'a\u2029b', 'a\ud800b', 'a\u200bb', 'a\u202eb', 'a\u2066b']) {
+      expect(validateDisplayName(name), JSON.stringify(name)).toHaveProperty('error')
+    }
+  })
+
+  it('recusa texto só de espaço e invisíveis', () => {
+    for (const name of ['\u200d', '\u200c \u200d', '\u3164', '\ufe0f']) {
+      expect(validateDisplayName(name), JSON.stringify(name)).toHaveProperty('error')
+    }
+  })
+
+  it('aceita os juntadores de emoji e de escrita', () => {
+    expect(validateDisplayName('👩‍👩‍👧')).toEqual({ value: '👩‍👩‍👧' })
+    expect(validateDisplayName('a\u200cb')).toEqual({ value: 'a\u200cb' })
+  })
+})

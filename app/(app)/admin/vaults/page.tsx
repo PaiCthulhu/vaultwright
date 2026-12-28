@@ -2,6 +2,7 @@ import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { verifyToken, COOKIE_NAME } from '@/lib/auth'
 import { VaultsPageClient } from '@/components/admin/VaultsPageClient'
+import { currentUsername } from '@/lib/db'
 import { getVaultsConfig } from '@/lib/vault-config'
 import { readVaultBuildMeta, type VaultRow } from '@/lib/vault-admin'
 
@@ -15,5 +16,5 @@ export default async function AdminVaultsPage() {
   const { vaults } = getVaultsConfig()
   const rows: VaultRow[] = vaults.map((v) => ({ ...v, ...readVaultBuildMeta(v.slug) }))
 
-  return <VaultsPageClient initialVaults={rows} currentUsername={user.username} isAdmin={user.isAdmin} />
+  return <VaultsPageClient initialVaults={rows} currentUsername={currentUsername(user)} isAdmin={user.isAdmin} />
 }

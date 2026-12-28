@@ -35,6 +35,14 @@ describe('comment-client', () => {
     expect(JSON.parse(init.body as string)).toEqual({ parent: 'Notas/Minha Nota', body: 'oi', key: KEY })
   })
 
+  it('authorId é opcional, e só texto', async () => {
+    const authorId = '11111111-1111-4111-8111-111111111111'
+    mockFetch(201, { comment: { ...COMMENT, authorId }, replyTo: null })
+    expect(await postComment('v', 'N', 'oi', KEY)).toMatchObject({ ok: true, comment: { authorId } })
+    mockFetch(201, { comment: { ...COMMENT, authorId: 5 }, replyTo: null })
+    expect((await postComment('v', 'N', 'oi', KEY)).ok).toBe(false)
+  })
+
   it('POST de resposta devolve o principal', async () => {
     mockFetch(201, { comment: COMMENT, replyTo: '_comments/N/p' })
     const res = await postComment('v', '_comments/N/p', 'oi', KEY)

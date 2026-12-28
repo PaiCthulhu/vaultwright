@@ -12,8 +12,24 @@ export const ptBR: Record<string, string> = {
   'topbar.logout': 'Sair',
   'topbar.admin': 'Admin',
   'topbar.userBadge': '👤 {username}',
+  'topbar.profile': 'Perfil de {username}',
   'topbar.openSidebar': 'Abrir sidebar',
   'topbar.openGraph': 'Abrir grafo',
+
+  // ── Perfil ──
+  'profile.title': 'Seu perfil',
+  'profile.back': 'Voltar aos vaults',
+  'profile.username': 'Nome de usuário',
+  'profile.usernameHelp': 'Só o admin troca o nome de usuário.',
+  'profile.displayName': 'Nome de exibição',
+  'profile.displayNameHelp': 'Aparece antes do seu @usuário nos comentários e no histórico. Vazio = só o nome de usuário.',
+  'profile.saved': 'Perfil salvo.',
+  'profile.waiting': 'O servidor está ocupado. Tentando de novo…',
+  'profile.error.session': 'Sua sessão expirou. Entre de novo.',
+  'profile.error.invalid': 'Este nome de exibição não é válido: use até 80 caracteres, sem caracteres de controle ou invisíveis.',
+  'profile.error.busy': 'O servidor está ocupado. Tente de novo em instantes.',
+  'profile.error.network': 'Não deu para salvar: sem conexão. Tente de novo.',
+  'profile.error.generic': 'Não foi possível salvar. Tente de novo.',
 
   // ── Side panels (resize / collapse) ──
   'panel.resize': 'Arraste para redimensionar',
@@ -630,7 +646,7 @@ export const ptBR: Record<string, string> = {
   'admin.userDetail.newTitle': 'Novo usuário',
   'admin.userDetail.username': 'Nome de usuário',
   'admin.userDetail.displayName': 'Nome de exibição',
-  'admin.userDetail.displayNameHelp': 'Aparece nos comentários antes do @username. Vazio = só @username.',
+  'admin.userDetail.displayNameHelp': 'Aparece antes do @username nos comentários e no histórico. Vazio = só o nome de usuário.',
   'admin.userDetail.newPassword': 'Nova senha (em branco = manter)',
   'admin.userDetail.password': 'Senha',
   'admin.userDetail.vaultsAccess': 'Acesso aos vaults',
@@ -645,6 +661,12 @@ export const ptBR: Record<string, string> = {
   'admin.userDetail.permissionsFailed': 'O acesso aos vaults não foi salvo: {error}',
   'admin.userDetail.createdPermissionsFailed': 'Usuário criado, mas o acesso aos vaults não foi salvo: {error}',
   'admin.userDetail.saveNetworkError': 'Erro de rede ao salvar',
+  'admin.userDetail.error.username-required': 'Informe o nome de usuário',
+  'admin.userDetail.error.username-too-long': 'O nome de usuário pode ter no máximo {max} caracteres',
+  'admin.userDetail.error.username-edge-space': 'O nome de usuário não pode começar nem terminar com espaço',
+  'admin.userDetail.error.username-invisible': 'O nome de usuário não pode ter caracteres de controle ou invisíveis',
+  'admin.userDetail.error.username-taken': 'Este nome de usuário já está em uso',
+  'admin.userDetail.error.display-name-invalid': 'Este nome de exibição não é válido: use até 80 caracteres, sem caracteres de controle ou invisíveis.',
 
   // ── Admin: vaults ──
   'admin.vaults.title': 'Vaults',

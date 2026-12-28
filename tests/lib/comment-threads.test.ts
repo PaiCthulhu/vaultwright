@@ -168,22 +168,25 @@ describe('pruneLocal', () => {
 })
 
 describe('authorLabel', () => {
-  const names = { ana: 'Ana Souza', bia: null }
+  const ANA = '11111111-1111-4111-8111-111111111111'
+  const BIA = '22222222-2222-4222-8222-222222222222'
+  const people = { [ANA]: { username: 'ana2', displayName: 'Ana Souza' }, [BIA]: { username: 'bia', displayName: null } }
 
-  it('nome de exibição + @username', () => {
-    expect(authorLabel('ana', names)).toEqual({ name: 'Ana Souza', handle: '@ana' })
+  it('nome de exibição e @username atuais, e não o nome gravado no arquivo', () => {
+    expect(authorLabel({ author: 'ana', authorId: ANA }, people)).toEqual({ name: 'Ana Souza', handle: '@ana2' })
   })
 
   it('usuário sem nome: só @username', () => {
-    expect(authorLabel('bia', names)).toEqual({ name: '', handle: '@bia' })
+    expect(authorLabel({ author: 'bia', authorId: BIA }, people)).toEqual({ name: '', handle: '@bia' })
   })
 
-  it('autor desconhecido: o valor cru', () => {
-    expect(authorLabel('Agente X', names)).toEqual({ name: 'Agente X', handle: '' })
-    expect(authorLabel('', names)).toEqual({ name: '', handle: '' })
+  it('sem id, ou com id de conta que não existe: o valor cru, sem @', () => {
+    expect(authorLabel({ author: 'bia' }, people)).toEqual({ name: 'bia', handle: '' })
+    expect(authorLabel({ author: 'bia', authorId: ANA.replace('1', '9') }, people)).toEqual({ name: 'bia', handle: '' })
+    expect(authorLabel({ author: '' }, people)).toEqual({ name: '', handle: '' })
   })
 
   it('não confunde com propriedades herdadas do objeto', () => {
-    expect(authorLabel('constructor', names)).toEqual({ name: 'constructor', handle: '' })
+    expect(authorLabel({ author: 'x', authorId: 'constructor' }, people)).toEqual({ name: 'x', handle: '' })
   })
 })

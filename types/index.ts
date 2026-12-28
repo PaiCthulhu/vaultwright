@@ -45,6 +45,7 @@ export interface JWTPayload {
 
 export interface UserRow {
   id: number
+  uid: string // identidade estável (lib/account-id.ts)
   username: string
   password_hash: string
   is_admin: number // SQLite stores boolean as 0 or 1

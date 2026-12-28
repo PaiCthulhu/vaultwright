@@ -30,7 +30,7 @@ vi.mock('@/lib/history-store', async importActual => {
 
 import { buildVault } from '@/builder/pipeline'
 import { NotHistoryNote, PAUSE_MS, captured, capturedStrict, flushCaptures, isHistoryNote, strictHistory } from '@/lib/history-capture'
-import { HistoryUnavailable, closeHistory, historyFile, withHistory, type VersionMeta } from '@/lib/history-store'
+import { HistoryUnavailable, closeHistory, historyFile, readHistory, withHistory, type VersionMeta } from '@/lib/history-store'
 import { continueOperation, opHooks, operationDone, startOperation } from '@/lib/property-ops'
 import { editProperty, propertyHooks } from '@/lib/property-store'
 import { breakPages } from './history-corrupt'
@@ -701,6 +701,27 @@ describe('operação em massa', () => {
     expect(NOTES.map(p => history(p)[1])).toEqual([
       operation(NOTES[0], id), operation(NOTES[1], id, 'bia'), operation(NOTES[2], id, 'bia'),
     ])
+  })
+
+  // O id é sempre o da pessoa do `username` da versão.
+  it.each([
+    ['por outra conta', { username: 'bia', userUid: 'uid-bia' }, ['bia', 'uid-bia']],
+    ['por quem não informa o id (o script)', { username: 'script' }, ['script', null]],
+    ['sem dizer quem', {}, ['ana', 'uid-ana']],
+  ])('continuada %s: o id da conta acompanha o nome', async (_, by, want) => {
+    opHooks.beforeNote = p => {
+      if (p === NOTES[1]) throw new Error('caiu')
+    }
+    await startOperation(v.vault, BASE, { kind: 'delete', key: 'status' }, { confirmedLost: 1000, username: 'ana', userUid: 'uid-ana' })
+    await operationDone('v').catch(() => undefined)
+    opHooks.beforeNote = () => {}
+    agePending(root, 'v')
+    forgetOpsState()
+    expect(pending()).toMatchObject({ username: 'ana', userUid: 'uid-ana' })
+    await continueOperation(v.vault, { confirmedLost: 1000, ...by })
+    expect((await operationDone('v')).state).toBe('done')
+    expect(NOTES.map(p => readHistory(v.dir, h => h.last(p))).map(x => [x!.username, x!.userUid])).toEqual([['ana', 'uid-ana'], want, want])
+    expect(readHistory(v.dir, h => h.operations())).toMatchObject([{ username: 'ana', userUid: 'uid-ana' }])
   })
 
   it('pendência antiga, sem id: guarda sem operationId, com quem começou', async () => {

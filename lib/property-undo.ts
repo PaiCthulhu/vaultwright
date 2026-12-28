@@ -39,10 +39,10 @@ import { TYPES_CHANGED } from '@/lib/obsidian-types'
 import { CONFIG_FILE, TYPES_FILE } from '@/lib/operation-history'
 import { CONFIG_UNREADABLE, PropertyError } from '@/lib/property-messages'
 import {
-  BASE_CHANGED, OWNERSHIP_LOST, OperationRefused, busyRefusal, failureOf, finishRun, launch,
+  BASE_CHANGED, OWNERSHIP_LOST, OperationRefused, authorOf, busyRefusal, failureOf, finishRun, launch,
   newPending, noteFields, noteUsesKey, opHooks, otherBasesWith, parsePlan, persistQueue, prepared, readBases, readNoteBytes, slicer, state,
   statusOf, stillOwner, vaultNotes,
-  type BlockingOperation, type Failed, type FailureCode, type NoteBytes, type OpPlan, type OpPreview, type OpStatus, type PropertyOp, type RefusalCode,
+  type Author, type BlockingOperation, type Failed, type FailureCode, type NoteBytes, type OpPlan, type OpPreview, type OpStatus, type PropertyOp, type RefusalCode,
   type Slot, type VaultNote,
 } from '@/lib/property-ops'
 import {
@@ -62,6 +62,7 @@ export interface UndoPreview {
   op: PropertyOp
   /** Quem fez a operação, e quando ela terminou. */
   username: string
+  userUid: string | null
   at: number
   /** Notas que voltam inteiras, e que voltam só nas chaves da operação. */
   whole: number
@@ -200,8 +201,8 @@ function refusalOf(h: HistoryDb, op: StoredOperation, pending: string | null | u
   if (!isUndoable(op, pending)) return { code: 'not-undoable' }
   const first = firstToUndo(h, op, pending)
   if (!first) return null
-  const { id, base, op: asked, username } = first
-  return { code: 'not-latest', blockedBy: { id, base, op: asked, username, at: endOf(first) } }
+  const { id, base, op: asked, username, userUid } = first
+  return { code: 'not-latest', blockedBy: { id, base, op: asked, username, userUid, at: endOf(first) } }
 }
 
 // O histórico se abre para gravar, e isso criaria o banco que falta: um vazio não serve a um desfazer.
@@ -597,6 +598,7 @@ const emptyPreview = (op: StoredOperation): UndoPreview => ({
   base: op.base,
   op: op.op as unknown as PropertyOp,
   username: op.username,
+  userUid: op.userUid,
   at: endOf(op),
   whole: 0, keys: 0, kept: 0, keptNotes: [], deleted: 0, done: 0, failing: 0, files: [],
 })
@@ -767,7 +769,7 @@ async function sweptNotes(vault: VaultConfig, load: () => OperationNote[]): Prom
  * que saem também os ajustes feitos depois na propriedade; sem isso, se eles saíssem agora, recusa com
  * a prévia nova (`UndoSettingsChanged`).
  */
-export function startUndo(vault: VaultConfig, id: string, opts: { username: string; confirmedDrops?: boolean }): Promise<OpStatus> {
+export function startUndo(vault: VaultConfig, id: string, opts: { username: string; userUid?: string; confirmedDrops?: boolean }): Promise<OpStatus> {
   return launch(vault, async (slot, started) => {
     const busy = await busyRefusal(vault.slug, slot)
     if (busy) throw new OperationRefused(busy.code)
@@ -775,7 +777,7 @@ export function startUndo(vault: VaultConfig, id: string, opts: { username: stri
     const { op } = chosen(vault, id)
     await opHooks.beforePending(op.base)
     const undo: PendingUndo = { notes: [], kept: [], deleted: [], files: [], writing: { notes: [], files: [] } }
-    const pending = newPending({ base: op.base, op: op.op, plan: { ...UNDO_PLAN }, username: opts.username, undoOf: id, undo })
+    const pending = newPending({ base: op.base, op: op.op, plan: { ...UNDO_PLAN }, username: opts.username, userUid: opts.userUid, undoOf: id, undo })
     const undoing = await prepared(vault, slot, pending, async () => {
       await sweptNotes(vault, () => chosen(vault, id).notes)
       const ready = chosen(vault, id)
@@ -800,7 +802,7 @@ interface UndoRound {
   pending: PendingOperation
   undoing: Undoing
   /** Quem pediu a rodada; ausente = quem começou o desfazer. */
-  by?: string
+  by?: Author
   resumed: boolean
 }
 
@@ -841,7 +843,7 @@ async function undoOne(
   }
   let announced = false
   let unsure = false
-  const meta: VersionMeta = { source: 'undo', username: r.by ?? pending.username, operationId: pending.id }
+  const meta: VersionMeta = { source: 'undo', ...authorOf(pending, r.by), operationId: pending.id }
   const onMissed = async (e?: unknown) => {
     throw e instanceof HistoryUnavailable ? e : new HistoryUnavailable(e)
   }
@@ -1086,7 +1088,7 @@ function merged(before: UndoneFile | undefined, now: UndoneFile): UndoneFile {
  * que falta conta como por voltar. `abandoned` só falta quando a operação já estava desfeita, e a
  * pendência era tudo o que restava.
  */
-export async function abandonUndo(vault: VaultConfig, slot: Slot, pending: PendingOperation, by?: string): Promise<OpStatus> {
+export async function abandonUndo(vault: VaultConfig, slot: Slot, pending: PendingOperation, by?: Author): Promise<OpStatus> {
   const persist = persistQueue(vault.slug, pending)
   try {
     let undoing: Undoing | null = null

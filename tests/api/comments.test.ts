@@ -26,11 +26,13 @@ vi.mock('@/lib/auth', () => ({
     return null
   },
 }))
-const USERS: Record<number, { id: number; username: string; is_admin: number }> = {
-  1: { id: 1, username: 'root', is_admin: 1 },
-  2: { id: 2, username: 'ana', is_admin: 0 },
-  3: { id: 3, username: 'bia', is_admin: 0 },
-  4: { id: 4, username: 'caio', is_admin: 0 },
+const ANA = '11111111-1111-4111-8111-111111111111'
+const BIA = '22222222-2222-4222-8222-222222222222'
+const USERS: Record<number, { id: number; uid: string; username: string; is_admin: number }> = {
+  1: { id: 1, uid: '00000000-0000-4000-8000-000000000000', username: 'root', is_admin: 1 },
+  2: { id: 2, uid: ANA, username: 'ana', is_admin: 0 },
+  3: { id: 3, uid: BIA, username: 'bia', is_admin: 0 },
+  4: { id: 4, uid: '33333333-3333-4333-8333-333333333333', username: 'caio', is_admin: 0 },
 }
 vi.mock('@/lib/db', () => ({
   dbGetUserById: (id: number) => USERS[id],
@@ -170,13 +172,14 @@ describe('POST: criar', () => {
     expect(res.json.replyTo).toBeNull()
     expect(c.path).toMatch(/^_comments\/Notas\/Minha Nota\/2026-11-16 153012 ana-[a-z0-9]{4}$/)
     expect(c.author).toBe('ana')
+    expect(c.authorId).toBe(ANA)
     expect(c.body).toBe('Olá, **mundo**')
     expect(c.html).toContain('<strong>mundo</strong>')
     expect(c.createdAt).toBe(new Date(2026, 10, 16, 15, 30, 12).toISOString())
     expect(c.updatedAt).toBeNull()
 
     expect(written(c.path)).toMatch(
-      /^---\nnote_type: comment\nparent: "\[\[Notas\/Minha Nota\]\]"\nauthor: "ana"\ncreated_at: 2026-11-16T15:30:12[+-]\d\d:\d\d\n---\nOlá, \*\*mundo\*\*\n$/,
+      /^---\nnote_type: comment\nparent: "\[\[Notas\/Minha Nota\]\]"\nauthor: "ana"\nauthor_id: "11111111-1111-4111-8111-111111111111"\ncreated_at: 2026-11-16T15:30:12[+-]\d\d:\d\d\n---\nOlá, \*\*mundo\*\*\n$/,
     )
     // Só o comentário foi escrito, e nada de temporário ficou para trás.
     expect(allFiles().sort()).toEqual(
@@ -445,6 +448,20 @@ describe('POST: criar', () => {
     }
   })
 
+  it('sessão sem um id de conta que valha: 500, sem criar pasta nem arquivo', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const before = allFiles()
+    USERS[2].uid = null as unknown as string
+    try {
+      expect((await call('POST', { parent: MOTHER, body: 'oi' })).status).toBe(500)
+    } finally {
+      USERS[2].uid = ANA
+    }
+    expect(allFiles()).toEqual(before)
+    expect(fs.existsSync(path.join(vaultDir, '_comments'))).toBe(false)
+    expect(runRebuild).not.toHaveBeenCalled()
+  })
+
   it('nota com # no nome: o parent é gravado de um jeito que o builder lê', async () => {
     write('Notas/C# e [x].md', '---\nstatus: ok\n---\nNota.\n')
     await build()
@@ -465,12 +482,12 @@ describe('PATCH: editar', () => {
     expect(res.status).toBe(200)
     const e: PageComment = res.json.comment
     expect(e).toMatchObject({
-      path: c.path, author: 'ana', body: 'depois [[Outra]]', createdAt: c.createdAt,
+      path: c.path, author: 'ana', authorId: ANA, body: 'depois [[Outra]]', createdAt: c.createdAt,
       updatedAt: new Date(2026, 10, 17, 9, 2, 0).toISOString(),
     })
     expect(e.html).toContain('href="/vault/v/Notas/Outra"')
     expect(read(c.path)).toMatch(
-      /^---\nnote_type: comment\nparent: "\[\[Notas\/Minha Nota\]\]"\nauthor: "ana"\ncreated_at: 2026-11-16T15:30:12[+-]\d\d:\d\d\nupdated_at: 2026-11-17T09:02:00[+-]\d\d:\d\d\n---\ndepois \[\[Outra\]\]\n$/,
+      /^---\nnote_type: comment\nparent: "\[\[Notas\/Minha Nota\]\]"\nauthor: "ana"\nauthor_id: "11111111-1111-4111-8111-111111111111"\ncreated_at: 2026-11-16T15:30:12[+-]\d\d:\d\d\nupdated_at: 2026-11-17T09:02:00[+-]\d\d:\d\d\n---\ndepois \[\[Outra\]\]\n$/,
     )
     expect(runRebuild).toHaveBeenCalledWith('v', { first: [MOTHER] })
     expect(allFiles().filter(f => f.endsWith('.tmp'))).toEqual([])
@@ -535,26 +552,48 @@ describe('PATCH: editar', () => {
     }
   })
 
-  it('o autor é o do banco: quem trocou de nome não edita o que era do nome antigo', async () => {
+  it('a conta que trocou de nome edita e apaga o que escreveu, e a edição grava o nome atual', async () => {
     const c = await create(MOTHER, 'da ana')
-    USERS[2].username = 'ana2'
+    USERS[2].username = 'bia2'
     try {
-      expect((await call('PATCH', { path: c.path, body: 'x', version: commentVersion(c) })).status).toBe(403)
+      const res = await call('PATCH', { path: c.path, body: 'x', version: commentVersion(c) })
+      expect(res.status).toBe(200)
+      expect(res.json.comment).toMatchObject({ author: 'bia2', authorId: ANA })
+      expect(fm(c.path).frontmatter).toMatchObject({ author: 'bia2', author_id: ANA, parent: `[[${MOTHER}]]` })
+      expect((await call('DELETE', { path: c.path })).status).toBe(200)
     } finally {
       USERS[2].username = 'ana'
     }
   })
 
+  // `author: ana` escrito por outra conta: a `ana` de agora é uma conta nova com o nome da antiga.
+  it.each([
+    ['com o id da conta antiga', `author_id: "${BIA}"\n`],
+    ['sem id', ''],
+    ['com um id que não vale', `author_id: [${ANA}]\n`],
+  ])('o nome sozinho não dá autoria: comentário %s', async (_, line) => {
+    const p = `_comments/${MOTHER}/antigo`
+    const text = `---\nnote_type: comment\nparent: "[[${MOTHER}]]"\nauthor: ana\n${line}---\nantigo\n`
+    write(`${p}.md`, text)
+    const version = commentVersion({ body: 'antigo', createdAt: null, updatedAt: null })
+    expect((await call('PATCH', { path: p, body: 'x', version })).status).toBe(403)
+    expect((await call('DELETE', { path: p })).status).toBe(403)
+    expect(read(p)).toBe(text)
+    mockToken = 'admin'
+    expect((await call('PATCH', { path: p, body: 'x', version })).status).toBe(403)
+    expect((await call('DELETE', { path: p })).status).toBe(200)
+  })
+
   it('edita um comentário escrito à mão: mantém as chaves extras, o parent e o instante da criação', async () => {
     const p = `_comments/${MOTHER}/na mao`
-    write(`${p}.md`, `---\nnote_type: comment\nparent: ${MOTHER}\nauthor: ana\ncreated_at: "2026-11-16T10:00:00+02:00"\ntags: [x, "a: b"]\nresolvido: true\nnota: "linha 1\\nlinha 2 --- # fim"\naninhado:\n  n: 3\n---\nà mão\n`)
+    write(`${p}.md`, `---\nnote_type: comment\nparent: ${MOTHER}\nauthor: ana\nauthor_id: ${ANA}\ncreated_at: "2026-11-16T10:00:00+02:00"\ntags: [x, "a: b"]\nresolvido: true\nnota: "linha 1\\nlinha 2 --- # fim"\naninhado:\n  n: 3\n---\nà mão\n`)
     const current = { body: 'à mão', createdAt: '2026-11-16T08:00:00.000Z', updatedAt: null }
     const res = await call('PATCH', { path: p, body: 'editado', version: commentVersion(current) })
     expect(res.status).toBe(200)
     expect(res.json.comment.createdAt).toBe('2026-11-16T08:00:00.000Z')
     const parsed = fm(p).frontmatter
     expect(Object.keys(parsed).sort()).toEqual([
-      'aninhado', 'author', 'created_at', 'nota', 'note_type', 'parent', 'resolvido', 'tags', 'updated_at',
+      'aninhado', 'author', 'author_id', 'created_at', 'nota', 'note_type', 'parent', 'resolvido', 'tags', 'updated_at',
     ])
     expect(parsed.parent).toBe(MOTHER)
     expect(parsed.author).toBe('ana')
@@ -600,7 +639,7 @@ describe('PATCH: editar', () => {
 
   it('comentário com o motor YAML declarado (---YAML) continua comentário', async () => {
     const p = `_comments/${MOTHER}/yaml`
-    write(`${p}.md`, `---YAML\nnote_type: comment\nparent: "[[${MOTHER}]]"\nauthor: ana\n---\ncorpo\n`)
+    write(`${p}.md`, `---YAML\nnote_type: comment\nparent: "[[${MOTHER}]]"\nauthor: ana\nauthor_id: ${ANA}\n---\ncorpo\n`)
     const res = await call('PATCH', { path: p, body: 'editado', version: commentVersion({ body: 'corpo', createdAt: null, updatedAt: null }) })
     expect(res.status).toBe(200)
     expect(fm(p).body).toBe('editado')
@@ -722,7 +761,7 @@ describe('frontmatter pesado demais para o parser', () => {
   it('a edição não deixa o comentário pesado demais: 422, sem gravar', async () => {
     const p = '_comments/Notas/Minha Nota/y'
     // Regravada em bloco, a lista de itens curtos triplica de tamanho.
-    const text = `---\nnote_type: comment\nparent: "[[${MOTHER}]]"\nauthor: ana\nm: [${'z,'.repeat(12_500)}z]\n---\ncorpo\n`
+    const text = `---\nnote_type: comment\nparent: "[[${MOTHER}]]"\nauthor: ana\nauthor_id: ${ANA}\nm: [${'z,'.repeat(12_500)}z]\n---\ncorpo\n`
     write(`${p}.md`, text)
     const version = commentVersion({ body: 'corpo', createdAt: null, updatedAt: null })
     const res = await call('PATCH', { path: p, body: 'novo', version })
@@ -854,14 +893,14 @@ describe('DELETE: apagar', () => {
   })
 
   it('comentário órfão em _comments/: o autor apaga, e o build é pedido sem frente', async () => {
-    write('_comments/x/orfao.md', '---\nnote_type: comment\nparent: "[[Nao/Existe]]"\nauthor: ana\n---\noi\n')
+    write('_comments/x/orfao.md', `---\nnote_type: comment\nparent: "[[Nao/Existe]]"\nauthor: ana\nauthor_id: ${ANA}\n---\noi\n`)
     const res = await call('DELETE', { path: '_comments/x/orfao' })
     expect(res.json).toEqual({ deleted: 1 })
     expect(runRebuild).toHaveBeenCalledWith('v', { first: [] })
   })
 
   it('ciclo de parent escrito à mão não trava', async () => {
-    write('_comments/x/a.md', '---\nnote_type: comment\nparent: "[[_comments/x/b]]"\nauthor: ana\n---\na\n')
+    write('_comments/x/a.md', `---\nnote_type: comment\nparent: "[[_comments/x/b]]"\nauthor: ana\nauthor_id: ${ANA}\n---\na\n`)
     write('_comments/x/b.md', '---\nnote_type: comment\nparent: "[[_comments/x/a]]"\nauthor: ana\n---\nb\n')
     expect((await call('POST', { parent: '_comments/x/a', body: 'oi' })).status).toBe(400)
     expect((await call('DELETE', { path: '_comments/x/a' })).status).toBe(200)
@@ -997,15 +1036,6 @@ describe('quem pode', () => {
       USERS[3].is_admin = 0
     }
   })
-  it('autor com espaço nas pontas não é o mesmo usuário', async () => {
-    const p = `_comments/${MOTHER}/espaco`
-    write(`${p}.md`, `---\nnote_type: comment\nparent: "[[${MOTHER}]]"\nauthor: " ana"\n---\nde outro\n`)
-    mockToken = 'ana'
-    const version = commentVersion({ body: 'de outro', createdAt: null, updatedAt: null })
-    expect((await call('PATCH', { path: p, body: 'x', version })).status).toBe(403)
-    expect((await call('DELETE', { path: p })).status).toBe(403)
-    expect(exists(p)).toBe(true)
-  })
   it('leitor com acesso comenta e responde; admin sem permissão explícita também', async () => {
     mockToken = 'bia'
     expect((await call('POST', { parent: target.path, body: 'resposta' })).status).toBe(201)
@@ -1108,6 +1138,20 @@ describe('POST: chave de idempotência', () => {
     await post({ parent: MOTHER, body: 'oi', key }, 'bia')
     await post({ parent: MOTHER, body: 'oi', key: 'z'.repeat(32) })
     expect(paths.size).toBe(5)
+  })
+
+  it('a repetição é da conta, não do nome: renomeada, acha a sua; outra conta com o nome dela, não', async () => {
+    const first = await call('POST', { parent: MOTHER, body: 'oi', key })
+    USERS[2].username = 'bia2'
+    USERS[3].username = 'ana'
+    try {
+      expect((await call('POST', { parent: MOTHER, body: 'oi', key })).json.comment.path).toBe(first.json.comment.path)
+      mockToken = 'bia'
+      expect((await call('POST', { parent: MOTHER, body: 'oi', key })).json.comment.path).not.toBe(first.json.comment.path)
+    } finally {
+      USERS[2].username = 'ana'
+      USERS[3].username = 'bia'
+    }
   })
 
   it.each([[''], ['curta'], ['a'.repeat(65)], ['../'.repeat(8)], [123], [null]])('chave inválida é 400: %j', async bad => {

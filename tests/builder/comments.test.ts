@@ -126,6 +126,26 @@ describe('toPageComment', () => {
   })
 })
 
+describe('toPageComment: author_id', () => {
+  const uid = '11111111-1111-4111-8111-111111111111'
+  const read = (author_id: unknown) => toPageComment(
+    { path: 'c/P', frontmatter: { author: 'ana', author_id }, body: 'x' }, { vaultSlug: 'v', resolveLink: () => undefined },
+  )
+
+  it('um id de conta vira authorId', () => {
+    expect(read(uid).authorId).toBe(uid)
+  })
+
+  it.each([
+    ['número', 42], ['lista', [uid]], ['mapa', { a: uid }], ['nulo', null], ['data', new Date(0)], ['vazio', ''],
+    ['maiúsculas', 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'], ['espaço na ponta', `${uid} `], ['texto', 'ana'],
+  ])('%s: sem a chave, e o comentário continua', (_, value) => {
+    const c = read(value)
+    expect(c).not.toHaveProperty('authorId')
+    expect(c.author).toBe('ana')
+  })
+})
+
 describe('sortThreads', () => {
   const c = (path: string, createdAt: string | null, updatedAt: string | null = null): PageComment => ({
     path, author: '', createdAt, updatedAt, body: '', html: '',

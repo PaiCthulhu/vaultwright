@@ -186,7 +186,7 @@ describe('a prévia', () => {
     const made = (el: HTMLElement) => [...strip(el)!.querySelectorAll('.vault-prop-op-made')].map(p => p.textContent!.split(' em ')[0])
     expect(made(await previewed({
       ...PREVIEW, displayName: 'Ana Lima', refusal: { code: 'not-latest', blockedBy: { ...BLOCK, displayName: 'Leo Dias' } },
-    }))).toEqual(['Feita por Ana Lima', 'Feita por Leo Dias'])
+    }))).toEqual(['Feita por Ana Lima (@ana)', 'Feita por Leo Dias (@leo)'])
     cleanup()
     expect(made(await previewed({ ...PREVIEW, displayName: null }))).toEqual(['Feita por ana'])
   })

@@ -21,6 +21,8 @@ export type VersionSource = 'baseline' | 'app' | 'external' | 'operation' | 'res
 export interface VersionMeta {
   source: VersionSource
   username?: string
+  /** O id da conta de `username` (`users.uid`). */
+  userUid?: string
   operationId?: string
 }
 
@@ -34,6 +36,8 @@ export interface HistoryVersion {
   at: number
   source: VersionSource
   username: string | null
+  /** null = sem conta, ou gravada antes de o id existir. */
+  userUid: string | null
   operationId: string | null
 }
 
@@ -61,6 +65,7 @@ export interface StoredOperation {
   op: Record<string, unknown>
   plan: Record<string, unknown>
   username: string
+  userUid: string | null
   startedAt: number
   finishedAt: number | null
   state: OperationState
@@ -128,7 +133,7 @@ export interface HistoryDb {
   // Os pares antes/depois das notas entram sozinhos, com as versões de origem `operation`.
 
   /** Registra a operação, em andamento. Já registrada, não muda nada. */
-  beginOperation(o: Pick<StoredOperation, 'id' | 'base' | 'op' | 'plan' | 'username' | 'startedAt'>): void
+  beginOperation(o: Pick<StoredOperation, 'id' | 'base' | 'op' | 'plan' | 'username' | 'startedAt'> & { userUid?: string }): void
   /**
    * `written` = as notas que a operação gravou, em todas as rodadas, com o caminho que cada uma
    * tinha na hora: todas precisam de par. `lost` = alguma gravação não passou pelo histórico, e a
@@ -288,7 +293,7 @@ function ignoreHistory(file: string): void {
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 
 // A versão 1. Não muda mais: um banco novo nasce nela e passa pela mesma migração de um antigo.
 // `AUTOINCREMENT` nas intenções: fechar uma apaga a linha, e um número reusado faria a
@@ -398,14 +403,23 @@ const SCHEMA_2 = `
   );
 `
 
+// A versão 3: o id da conta ao lado de cada `username`.
+const SCHEMA_3 = `
+  ALTER TABLE versions ADD COLUMN user_uid TEXT;
+  ALTER TABLE intents ADD COLUMN user_uid TEXT;
+  ALTER TABLE operations ADD COLUMN user_uid TEXT;
+`
+
+const versionOf = (db: Database.Database): number => db.pragma('user_version', { simple: true }) as number
+
 // 0 = banco ainda vazio (outro processo o está criando, ou caiu antes do schema).
 // Um banco com tabelas e sem a nossa versão é de outro programa: não se toca.
 // As duas leituras vão numa transação só: soltas, outro processo poderia criar o schema entre
 // elas, e o nosso próprio banco passaria por alheio.
 function schemaOf(db: Database.Database): number {
   return db.transaction(() => {
-    const version = db.pragma('user_version', { simple: true })
-    if (version === 1 || version === SCHEMA_VERSION) return version
+    const version = versionOf(db)
+    if (version >= 1 && version <= SCHEMA_VERSION) return version
     if (version !== 0) throw new Refused('versão desconhecida do banco')
     if (db.prepare('SELECT 1 FROM sqlite_master').get()) throw new Refused('banco de outro programa')
     return 0
@@ -451,8 +465,9 @@ function connect(file: string, mode: Mode, timeout = BUSY_MS): Database.Database
         db.transaction(() => {
           const current = schemaOf(db)
           if (current === SCHEMA_VERSION) return
-          if (current === 0) db.exec(SCHEMA)
-          db.exec(SCHEMA_2)
+          if (current < 1) db.exec(SCHEMA)
+          if (current < 2) db.exec(SCHEMA_2)
+          db.exec(SCHEMA_3)
           db.pragma(`user_version = ${SCHEMA_VERSION}`)
         }).immediate()
         version = SCHEMA_VERSION
@@ -603,7 +618,7 @@ function dropOrphans(db: Database.Database): void {
  * Como `withHistory`, só para ler: não cria nem grava nada. `null` = o vault não tem histórico.
  * Se um processo caiu no meio de um commit, o journal que sobrou só pode ser desfeito por quem
  * grava: até o próximo `withHistory` (a varredura, no máximo), a leitura é `HistoryUnavailable`.
- * Um banco da versão 1 se lê sem migrar, e nele não há operações.
+ * Um banco de versão anterior se lê sem migrar: no da 1 não há operações, e nenhum dos dois tem `userUid`.
  *
  * Síncrona, ela para o processo enquanto outro segura o banco: até uns 7 s, ou o que resta da
  * paciência de quem a chama (`withPatience`). Com `wait: false` o banco travado é `HistoryUnavailable`
@@ -674,6 +689,7 @@ interface IntentRow {
   hash: string
   source: VersionSource
   username: string | null
+  userUid: string | null
   operationId: string | null
   beforeHash: string | null
   beforeVersion: number | null
@@ -694,36 +710,41 @@ interface OperationFileRow {
   reopened: number
 }
 
-type Meta = Pick<HistoryVersion, 'source' | 'username' | 'operationId'>
+type Meta = Pick<HistoryVersion, 'source' | 'username' | 'userUid' | 'operationId'>
 
-const EXTERNAL: Meta = { source: 'external', username: null, operationId: null }
+const EXTERNAL: Meta = { source: 'external', username: null, userUid: null, operationId: null }
 
-const apis = new WeakMap<Database.Database, HistoryDb>()
+const apis = new WeakMap<Database.Database, { version: number; api: HistoryDb }>()
 
+// As consultas dependem da versão do banco, e outro processo pode migrá-lo com esta conexão aberta: até a
+// última versão, ela se confere a cada chamada.
 function apiOf(db: Database.Database): HistoryDb {
-  let api = apis.get(db)
-  if (!api) {
-    api = guarded(() => createApi(db))
-    apis.set(db, api)
-  }
-  return api
+  const known = apis.get(db)
+  if (known?.version === SCHEMA_VERSION) return known.api
+  return guarded(() => {
+    const version = versionOf(db)
+    if (known?.version === version) return known.api
+    const api = createApi(db, version)
+    apis.set(db, { version, api })
+    return api
+  })
 }
 
-function createApi(db: Database.Database): HistoryDb {
-  const VERSION = `SELECT id, note_id AS noteId, path, hash, at, source, username, operation_id AS operationId FROM versions`
-  const INTENT = `SELECT id, path, hash, source, username, operation_id AS operationId, before_hash AS beforeHash,
+function createApi(db: Database.Database, version: number): HistoryDb {
+  const hasOperations = version >= 2
+  const USER_UID = version >= 3 ? 'user_uid' : 'NULL'
+  const VERSION = `SELECT id, note_id AS noteId, path, hash, at, source, username, ${USER_UID} AS userUid,
+                          operation_id AS operationId FROM versions`
+  const INTENT = `SELECT id, path, hash, source, username, ${USER_UID} AS userUid, operation_id AS operationId, before_hash AS beforeHash,
                          before_version AS beforeVersion, opened_path AS openedPath FROM intents`
   const LAST_ID = 'SELECT MAX(id) FROM versions WHERE note_id = n.id'
 
-  // O que usa uma tabela ou coluna da versão 2 só se prepara no primeiro uso: um leitor pode estar
-  // num banco ainda na versão 1, onde preparar falharia.
+  // O que usa uma tabela ou coluna que a versão 1 não tem só se prepara no primeiro uso: um leitor pode
+  // estar num banco ainda não migrado, onde preparar falharia.
   const lazy = <P extends unknown[], R = unknown>(source: string) => {
     let statement: Database.Statement<P, R> | undefined
     return () => (statement ??= db.prepare<P, R>(source))
   }
-  // Conferido a cada leitura até dar certo: outro processo pode migrar com esta conexão aberta.
-  let migrated = false
-  const hasOperations = () => (migrated ||= db.pragma('user_version', { simple: true }) === SCHEMA_VERSION)
 
   const noteByPath = db.prepare<[string], NoteRow>('SELECT id, path FROM notes WHERE path = ?')
   const addNote = db.prepare<[string], NoteRow>('INSERT INTO notes (path) VALUES (?) RETURNING id, path')
@@ -736,17 +757,17 @@ function createApi(db: Database.Database): HistoryDb {
     `${VERSION} WHERE note_id = ? AND id < ? ORDER BY id DESC LIMIT ?`,
   )
   const versionById = db.prepare<[number], HistoryVersion>(`${VERSION} WHERE id = ?`)
-  const addVersion = db.prepare(
-    `INSERT INTO versions (note_id, path, hash, at, source, username, operation_id)
-     VALUES (@noteId, @path, @hash, @at, @source, @username, @operationId)`,
+  const addVersion = lazy<[Omit<HistoryVersion, 'id'>]>(
+    `INSERT INTO versions (note_id, path, hash, at, source, username, user_uid, operation_id)
+     VALUES (@noteId, @path, @hash, @at, @source, @username, @userUid, @operationId)`,
   )
   const putBlob = db.prepare<[string, Buffer]>(
     'INSERT INTO blobs (hash, data) VALUES (?, ?) ON CONFLICT (hash) DO UPDATE SET data = excluded.data',
   )
   const blob = db.prepare<[string], { data: Buffer }>('SELECT data FROM blobs WHERE hash = ?')
   const addIntent = lazy<[Omit<IntentRow, 'id'> & { openedAt: number }]>(
-    `INSERT INTO intents (path, hash, source, username, operation_id, opened_at, before_hash, before_version, opened_path)
-     VALUES (@path, @hash, @source, @username, @operationId, @openedAt, @beforeHash, @beforeVersion, @openedPath)`,
+    `INSERT INTO intents (path, hash, source, username, user_uid, operation_id, opened_at, before_hash, before_version, opened_path)
+     VALUES (@path, @hash, @source, @username, @userUid, @operationId, @openedAt, @beforeHash, @beforeVersion, @openedPath)`,
   )
   const intentById = lazy<[number], IntentRow>(`${INTENT} WHERE id = ?`)
   const intentsFor = lazy<[string, string], IntentRow>(`${INTENT} WHERE path = ? AND hash = ? ORDER BY id DESC`)
@@ -794,7 +815,7 @@ function createApi(db: Database.Database): HistoryDb {
   // Pode dar falso por engano, e nunca verdadeiro. Uma intenção aberta é uma escrita que pode ter
   // acontecido (o processo caiu no meio): segura até a varredura decidir.
   const OPERATION = `
-    SELECT id, base, op, plan, username, started_at AS startedAt, finished_at AS finishedAt, state,
+    SELECT id, base, op, plan, username, ${USER_UID} AS userUid, started_at AS startedAt, finished_at AS finishedAt, state,
            o.written IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM json_each(o.written) w WHERE NOT EXISTS (
              SELECT 1 FROM operation_paths WHERE operation_id = o.id AND path = w.value))
@@ -803,9 +824,9 @@ function createApi(db: Database.Database): HistoryDb {
            AND (SELECT COUNT(*) FROM operation_files
                  WHERE operation_id = o.id AND has_before AND has_after AND NOT reopened) = 3 AS complete
       FROM operations o`
-  const addOperation = lazy<[Pick<OperationRow, 'id' | 'base' | 'op' | 'plan' | 'username' | 'startedAt'>]>(
-    `INSERT INTO operations (id, base, op, plan, username, started_at, state)
-     VALUES (@id, @base, @op, @plan, @username, @startedAt, 'running') ON CONFLICT (id) DO NOTHING`,
+  const addOperation = lazy<[Pick<OperationRow, 'id' | 'base' | 'op' | 'plan' | 'username' | 'userUid' | 'startedAt'>]>(
+    `INSERT INTO operations (id, base, op, plan, username, user_uid, started_at, state)
+     VALUES (@id, @base, @op, @plan, @username, @userUid, @startedAt, 'running') ON CONFLICT (id) DO NOTHING`,
   )
   const endOperation = lazy<[{ id: string; state: OperationState; written: string; at: number }]>(
     `UPDATE operations SET state = @state, written = @written, finished_at = @at WHERE id = @id AND state <> 'undone'`,
@@ -877,6 +898,7 @@ function createApi(db: Database.Database): HistoryDb {
   const metaOf = (m: VersionMeta): Meta => ({
     source: m.source,
     username: m.username ?? null,
+    userUid: m.userUid ?? null,
     operationId: m.operationId ?? null,
   })
 
@@ -886,9 +908,9 @@ function createApi(db: Database.Database): HistoryDb {
   // corrige sozinho uma confirmação que chega depois de outra edição já vista.
   const insert = (note: NoteRow, hash: string | null, at: number, meta: Meta): HistoryVersion => {
     putStat.run(null, null, null, note.id)
-    const { source, username, operationId } = meta
-    const row = { noteId: note.id, path: note.path, hash, at: Math.trunc(at), source, username, operationId }
-    return { id: Number(addVersion.run(row).lastInsertRowid), ...row }
+    const { source, username, userUid, operationId } = meta
+    const row = { noteId: note.id, path: note.path, hash, at: Math.trunc(at), source, username, userUid, operationId }
+    return { id: Number(addVersion().run(row).lastInsertRowid), ...row }
   }
 
   const append = (p: string, hash: string, at: number, meta: Meta): HistoryVersion | null => {
@@ -1056,7 +1078,7 @@ function createApi(db: Database.Database): HistoryDb {
       }),
 
     openIntents: operationId =>
-      guarded(() => (hasOperations() ? intentPaths().all(operationId).map(i => i.path) : [])),
+      guarded(() => (hasOperations ? intentPaths().all(operationId).map(i => i.path) : [])),
 
     dropStaleIntents: olderThan =>
       writes(() => {
@@ -1137,10 +1159,10 @@ function createApi(db: Database.Database): HistoryDb {
         return moved
       }),
 
-    beginOperation: ({ id, base, op, plan, username, startedAt }) =>
+    beginOperation: ({ id, base, op, plan, username, userUid = null, startedAt }) =>
       writes(() => {
         addOperation().run({
-          id, base, op: JSON.stringify(op), plan: JSON.stringify(plan), username, startedAt: Math.trunc(startedAt),
+          id, base, op: JSON.stringify(op), plan: JSON.stringify(plan), username, userUid, startedAt: Math.trunc(startedAt),
         })
       }),
 
@@ -1160,22 +1182,22 @@ function createApi(db: Database.Database): HistoryDb {
 
     operation: id =>
       guarded(() => {
-        const row = hasOperations() ? operationById().get(id) : undefined
+        const row = hasOperations ? operationById().get(id) : undefined
         return row ? operationOf(row) : null
       }),
 
     // -1 = sem limite.
     operations: ({ base = null, limit = -1 }: { base?: string | null; limit?: number } = {}) =>
-      guarded(() => (hasOperations() ? listOperations().all({ base, limit }).map(operationOf) : [])),
+      guarded(() => (hasOperations ? listOperations().all({ base, limit }).map(operationOf) : [])),
 
     operationNotes: id =>
-      guarded(() => (hasOperations() ? pairsOf().all(id).map(n => ({ ...n, deleted: n.deleted === 1, mixed: n.mixed === 1 })) : [])),
+      guarded(() => (hasOperations ? pairsOf().all(id).map(n => ({ ...n, deleted: n.deleted === 1, mixed: n.mixed === 1 })) : [])),
 
     putOperationFile: (id, file, side, p, bytes) => writes(() => putFile(id, file, side, p, bytes)),
 
     operationFile: (id, file) =>
       guarded(() => {
-        const row = hasOperations() ? fileOf().get(id, file) : undefined
+        const row = hasOperations ? fileOf().get(id, file) : undefined
         return row ? { path: row.path, before: row.before, after: row.after } : null
       }),
   }

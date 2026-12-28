@@ -132,7 +132,7 @@ describe('admin abaixo do md', () => {
       expect(cls(el).has('w-[220px]'), 'w-[220px] fora do md').toBe(false)
       hasAll(el, ['w-full', 'md:w-[220px]'])
     }
-    hasAll(screen.getByText(/Aparece nos comentários/), ['w-full', 'md:w-[220px]'])
+    hasAll(screen.getByText(/Aparece antes do @username/), ['w-full', 'md:w-[220px]'])
     for (const group of screen.getAllByRole('radiogroup')) {
       const name = group.getAttribute('aria-label') ?? ''
       hasAll(group.previousElementSibling, ['w-full', 'md:w-[140px]'])

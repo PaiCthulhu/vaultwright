@@ -409,7 +409,7 @@ describe('ContentPanel: segmento de Propriedades', () => {
   })
 
   it('com a faixa de comentários, a ordem é Propriedades, faixa, corpo', () => {
-    const comments: ContentPanelComments = { threads: [], displayNames: {}, username: 'ana', isAdmin: false }
+    const comments: ContentPanelComments = { threads: [], people: {}, userUid: '', isAdmin: false }
     const html = pageHtml(BODY, COMMENTS_SLOT)
     const { container } = render(panel(html, PROPS, { comments }))
     const props = container.querySelector('.vault-properties')!

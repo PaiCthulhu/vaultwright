@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
 import path from 'path'
 import type { UserRow, VaultLevel, VaultPermission } from '@/types'
+import { usernameKey } from '@/lib/username'
 
 const DB_PATH = path.join(process.cwd(), 'users.db')
 
@@ -49,11 +51,27 @@ export function applySchema(db: Database.Database): void {
     );
   `)
 
+  // Dois processos podem abrir o banco juntos: `immediate` pega a trava de escrita antes de olhar
+  // as colunas, e o segundo já vê o que o primeiro migrou.
+  db.transaction(() => migrate(db)).immediate()
+}
+
+function migrate(db: Database.Database): void {
   // Banco antigo: acrescenta a coluna do nome de exibição (nula = sem nome)
   const cols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[]
   if (!cols.some((c) => c.name === 'display_name')) {
     db.exec('ALTER TABLE users ADD COLUMN display_name TEXT')
   }
+
+  // Identidade estável da conta. Preenche a cada abertura: uma versão antiga do app cria a linha
+  // sem ela. O `ADD COLUMN` não aceita UNIQUE, por isso o índice.
+  if (!cols.some((c) => c.name === 'uid')) {
+    db.exec('ALTER TABLE users ADD COLUMN uid TEXT')
+  }
+  const setUid = db.prepare('UPDATE users SET uid = ? WHERE id = ?')
+  const missing = db.prepare('SELECT id FROM users WHERE uid IS NULL').all() as { id: number }[]
+  for (const { id } of missing) setUid.run(randomUUID(), id)
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_uid ON users (uid)')
 
   // Banco antigo: acrescenta o nível de acesso; os acessos que já existiam viram reader
   const permCols = db.prepare('PRAGMA table_info(vault_permissions)').all() as { name: string }[]
@@ -72,10 +90,46 @@ export function dbGetUserByUsername(username: string) {
     .get(username) as UserRow | undefined
 }
 
-export function dbGetUserById(id: number) {
-  return getDb()
-    .prepare('SELECT * FROM users WHERE id = ?')
-    .get(id) as UserRow | undefined
+// Toda sessão passa por aqui. Uma versão antiga do app com o banco já aberto cria a linha sem uid: a
+// conta ganha o seu agora, e a releitura traz o que outro processo tenha gravado antes.
+export function dbGetUserById(id: number): UserRow | undefined {
+  const read = () => getDb().prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined
+  const user = read()
+  if (!user || user.uid) return user
+  getDb().prepare('UPDATE users SET uid = ? WHERE id = ? AND uid IS NULL').run(randomUUID(), id)
+  return read()
+}
+
+// O nome que a barra mostra: o de agora. O do token pode ter até 7 dias.
+export const currentUsername = (user: { userId: number; username: string }): string =>
+  dbGetUserById(user.userId)?.username ?? user.username
+
+export function dbGetUserByUid(uid: string): UserRow | undefined {
+  return getDb().prepare('SELECT * FROM users WHERE uid = ?').get(uid) as UserRow | undefined
+}
+
+// Conta com o mesmo nome a menos de caixa e composição. Compara aqui: o NOCASE do SQLite só
+// conhece ASCII.
+export function dbFindUsernameConflict(username: string, exceptId?: number): UserRow | undefined {
+  const key = usernameKey(username)
+  return dbGetAllUsers().find((u) => u.id !== exceptId && usernameKey(u.username) === key)
+}
+
+// Bem abaixo do limite de parâmetros de um comando do SQLite
+const PEOPLE_BATCH = 500
+
+// uid → nomes, só para contas que existem
+export function dbGetPeople(uids: string[]): Map<string, { username: string; displayName: string | null }> {
+  const unique = [...new Set(uids)]
+  const out = new Map<string, { username: string; displayName: string | null }>()
+  for (let i = 0; i < unique.length; i += PEOPLE_BATCH) {
+    const batch = unique.slice(i, i + PEOPLE_BATCH)
+    const rows = getDb()
+      .prepare(`SELECT uid, username, display_name FROM users WHERE uid IN (${batch.map(() => '?').join(', ')})`)
+      .all(...batch) as { uid: string; username: string; display_name: string | null }[]
+    for (const r of rows) out.set(r.uid, { username: r.username, displayName: r.display_name ?? null })
+  }
+  return out
 }
 
 export function dbGetAllUsers(): UserRow[] {
@@ -92,23 +146,9 @@ export function dbCreateUser(
 ): UserRow {
   return getDb()
     .prepare(
-      'INSERT INTO users (username, password_hash, is_admin, display_name) VALUES (?, ?, ?, ?) RETURNING *',
+      'INSERT INTO users (username, password_hash, is_admin, display_name, uid) VALUES (?, ?, ?, ?, ?) RETURNING *',
     )
-    .get(username, passwordHash, isAdmin ? 1 : 0, displayName) as UserRow
-}
-
-// username → display_name, só para usernames que existem (null = usuário sem nome)
-export function dbGetDisplayNames(usernames: string[]): Record<string, string | null> {
-  const unique = [...new Set(usernames.filter((u) => u !== ''))]
-  if (unique.length === 0) return {}
-  const rows = getDb()
-    .prepare(
-      `SELECT username, display_name FROM users WHERE username IN (${unique.map(() => '?').join(', ')})`,
-    )
-    .all(...unique) as { username: string; display_name: string | null }[]
-  const out: Record<string, string | null> = {}
-  for (const r of rows) out[r.username] = r.display_name ?? null
-  return out
+    .get(username, passwordHash, isAdmin ? 1 : 0, displayName, randomUUID()) as UserRow
 }
 
 export function dbUpdateUser(

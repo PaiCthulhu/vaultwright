@@ -1209,6 +1209,26 @@ describe('configuração', () => {
 })
 
 describe('Continuar e Abandonar', () => {
+  it.each([
+    ['outra conta', { username: 'caio', userUid: 'uid-caio' }, ['caio', 'uid-caio']],
+    ['o script', { username: 'script' }, ['script', null]],
+    ['sem dizer quem', {}, ['bia', 'uid-bia']],
+  ])('Continuar um desfazer (%s): cada versão leva o id da conta do nome dela', async (_, by, want) => {
+    const id = await run(RENAME)
+    opHooks.afterNote = p => {
+      if (p === 'Games/N1') throw new Error('queda simulada')
+    }
+    await startUndo(v.vault, id, { username: 'bia', userUid: 'uid-bia' })
+    await expect(operationDone('v')).rejects.toThrow('queda simulada')
+    opHooks.afterNote = () => {}
+    forget()
+    agePending(root, 'v')
+    await continueOperation(v.vault, { confirmedLost: 0, ...by })
+    expect((await operationDone('v')).state).toBe('done')
+    const last = ['Games/N1', 'Games/N2', 'Games/N3'].map(n => readHistory(v.dir, h => h.last(n))!)
+    expect(last.map(x => [x.source, x.username, x.userUid])).toEqual([['undo', 'bia', 'uid-bia'], ['undo', ...want], ['undo', ...want]])
+  })
+
   it('Abandonar não toca na configuração, diz quantas voltaram, e dá para desfazer de novo', async () => {
     const before = tree(v.dir)
     const id = await run(RENAME)
